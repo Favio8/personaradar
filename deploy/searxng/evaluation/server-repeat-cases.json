@@ -1,0 +1,8 @@
+[
+  ["ddg_materials_repeat", "in-sensor computing materials", "duckduckgo", "general", "en"],
+  ["ddg_systems_repeat", "near-sensor computing architecture", "duckduckgo", "general", "en"],
+  ["ddg_cn_repeat", "感算一体 材料 研究进展", "duckduckgo", "general", "zh-CN"],
+  ["ddg_news_repeat", "in-sensor computing", "duckduckgo news", "news", "en"],
+  ["crossref_materials", "in-sensor computing materials", "crossref", "science", "en"],
+  ["crossref_systems", "near-sensor computing architecture", "crossref", "science", "en"]
+]

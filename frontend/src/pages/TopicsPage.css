@@ -1,0 +1,41 @@
+.topic-filters { margin-bottom: 20px; max-width: 100%; }
+.topic-title-link { white-space: normal; height: auto; padding-left: 0; text-align: left; }
+.topic-reading { display: flex; flex-direction: column; gap: 18px; }
+.topic-prose { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.85; margin-top: 12px; }
+/* Markdown is block-structured, so it must not inherit pre-wrap from plain-text prose. */
+.topic-markdown { overflow-wrap: anywhere; line-height: 1.85; margin-top: 12px; }
+.topic-markdown > :first-child { margin-top: 0; }
+.topic-markdown p { margin: 0 0 12px; }
+.topic-markdown :is(h1, h2, h3, h4) { margin: 18px 0 10px; font-size: 15px; line-height: 1.6; }
+.topic-markdown :is(ul, ol) { margin: 0 0 12px; padding-left: 22px; }
+.topic-markdown li { margin-bottom: 6px; }
+.topic-markdown li > p { margin-bottom: 6px; }
+.topic-markdown blockquote { margin: 12px 0; padding: 8px 14px; border-left: 3px solid #d9d9d9; color: #667085; }
+.topic-markdown code { padding: 1px 5px; background: rgba(0, 0, 0, 0.05); border-radius: 4px; font-size: 13px; }
+.topic-markdown pre { padding: 12px; background: rgba(0, 0, 0, 0.05); border-radius: 6px; overflow-x: auto; }
+.topic-markdown pre code { padding: 0; background: none; }
+.topic-markdown table { width: 100%; margin-bottom: 12px; border-collapse: collapse; }
+.topic-markdown :is(th, td) { padding: 6px 10px; border: 1px solid #e5e7eb; text-align: left; }
+.topic-markdown hr { margin: 16px 0; border: none; border-top: 1px solid #e5e7eb; }
+.topic-usage { margin-bottom: 16px; }
+.topic-usage b { font-weight: 600; }
+.topic-source { margin-bottom: 18px; overflow-wrap: anywhere; }
+.topic-source > div { margin-top: 6px; }
+.topic-ai-answer { padding: 16px; background: #f6f8fc; border-left: 3px solid #6d70c9; border-radius: 4px; }
+.topic-meta { margin-bottom: 18px; }
+.topic-detail .ant-card-head-title { white-space: normal; padding: 12px 0; }
+.topic-detail blockquote { margin: 12px 0; padding: 8px 14px; border-left: 3px solid #d9d9d9; color: #667085; }
+.topic-detail .ant-typography a, .topic-detail a.ant-typography { overflow-wrap: anywhere; }
+@media (max-width: 767px) {
+  .topic-detail .ant-drawer-header { flex-wrap: wrap; gap: 12px; }
+  .topic-detail .ant-drawer-header-title { flex: 1 1 100%; }
+  .topic-detail .ant-drawer-body { padding: 16px; }
+  .topic-detail .ant-card-body { padding: 16px; }
+}
+.topic-detail .ant-drawer-header { flex-wrap: wrap; gap: 12px; }
+.topic-detail .ant-drawer-header-title { min-width: 0; }
+@media (max-width: 700px) {
+  .topic-detail .ant-drawer-header-title { flex-basis: 100%; }
+  .topic-detail .ant-drawer-extra { margin-inline-start: 0; width: 100%; }
+}
+.topic-detail-root .ant-drawer-content-wrapper { max-width: 100vw; }

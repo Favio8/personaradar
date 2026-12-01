@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.services.arxiv_service import ArxivPaper
+
+
+@dataclass
+class PaperCandidate:
+    source: str
+    external_id: str
+    title: str
+    authors: list[str]
+    abstract: str
+    url: str
+    pdf_url: str | None = None
+    doi: str | None = None
+    categories: list[str] = field(default_factory=list)
+    published_at: datetime | None = None
+    raw: dict[str, object] = field(default_factory=dict)
+
+
+class PaperSource:
+    source_type: str
+
+    def fetch_recent(
+        self, categories: list[str], since: datetime, max_results: int = 50
+    ) -> list[PaperCandidate]:
+        raise NotImplementedError
+
+    def search(self, query: str, max_results: int = 10) -> list[PaperCandidate]:
+        raise NotImplementedError
+
+    def enrich(self, paper: PaperCandidate) -> PaperCandidate:
+        return paper
+
+
+def from_arxiv_paper(paper: ArxivPaper) -> PaperCandidate:
+    doi_value = paper.raw.get("doi") if isinstance(paper.raw, dict) else None
+    doi = str(doi_value) if doi_value else None
+    return PaperCandidate(
+        source="arxiv",
+        external_id=paper.external_id,
+        title=paper.title,
+        authors=list(paper.authors),
+        abstract=paper.abstract,
+        url=paper.url,
+        pdf_url=paper.pdf_url,
+        doi=doi,
+        categories=list(paper.categories),
+        published_at=paper.published_at,
+        raw=dict(paper.raw),
+    )
+
+
+SOURCE_PRIORITY: dict[str, int] = {
+    "arxiv": 0,
+    "crossref": 1,
+    "semantic_scholar": 2,
+    "pubmed": 3,
+}
+
+
+def dedupe_by_doi(candidates: list[PaperCandidate]) -> list[PaperCandidate]:
+    """Keep the highest-priority source when the same DOI appears more than once."""
+    by_key: dict[tuple[str, str], PaperCandidate] = {
+        (item.source, item.external_id): item for item in candidates
+    }
+    doi_owner: dict[str, tuple[str, str]] = {}
+    drop: set[tuple[str, str]] = set()
+    for key, cand in by_key.items():
+        doi = (cand.doi or "").strip().casefold()
+        if not doi:
+            continue
+        existing = doi_owner.get(doi)
+        if existing is None:
+            doi_owner[doi] = key
+            continue
+        existing_source = existing[0]
+        if SOURCE_PRIORITY.get(cand.source, 9) >= SOURCE_PRIORITY.get(existing_source, 9):
+            drop.add(key)
+        else:
+            drop.add(existing)
+            doi_owner[doi] = key
+    return [cand for key, cand in by_key.items() if key not in drop]

@@ -1,0 +1,78 @@
+[project]
+name = "research-radar-backend"
+version = "0.1.0"
+description = "Backend service for Research Radar"
+readme = "../README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "alembic>=1.14,<2",
+    "arxiv>=4,<5",
+    "celery>=5.6,<6",
+    "fastapi>=0.115,<1",
+    "feedparser>=6.0,<7",
+    "httpx>=0.28,<1",
+    "lark-oapi>=1.7,<2",
+    "openai>=2.45,<3",
+    "pwdlib[argon2]>=0.3,<1",
+    "psycopg[binary]>=3.2,<4",
+    "pyjwt>=2.10,<3",
+    "pydantic-settings>=2.7,<3",
+    "redis>=8,<9",
+    "sqlalchemy>=2.0.36,<3",
+    "uvicorn[standard]>=0.34,<1",
+    "trafilatura>=2,<3",
+    "pypdf>=6,<7",
+    "pypdfium2>=5.13,<6",
+    "pillow>=11,<13",
+    "python-docx>=1.2,<2",
+    "markdown-it-py>=4.2,<5",
+    "weasyprint>=70,<71; sys_platform != 'win32'",
+    "fonttools>=4.60,<5",
+    "gpt-researcher==0.15.1",
+    "tldextract>=5.1,<6",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=1.14,<2",
+    "pytest>=8.3,<9",
+    "pytest-cov>=6,<8",
+    "ruff>=0.9,<1",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-config --strict-markers -m 'not integration'"
+testpaths = ["tests"]
+markers = ["integration: requires the local PostgreSQL and Redis services"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "SIM", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"alembic/versions/*.py" = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+plugins = ["pydantic.mypy"]
+strict = true
+warn_unreachable = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[[tool.mypy.overrides]]
+module = ["arxiv.*", "celery.*", "feedparser.*", "lark_oapi.*", "gpt_researcher.*", "tldextract.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["app.workers.*"]
+disallow_untyped_decorators = false

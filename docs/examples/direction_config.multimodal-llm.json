@@ -1,0 +1,17 @@
+{
+  "template_id": "multimodal-llm",
+  "keywords": [
+    "multimodal large language model",
+    "vision-language model",
+    "MLLM",
+    "VLM",
+    "vision language agent",
+    "embodied AI"
+  ],
+  "arxiv_categories": ["cs.AI", "cs.CL", "cs.CV", "cs.LG", "cs.RO"],
+  "sources": {
+    "semantic_scholar": true,
+    "pubmed": false
+  },
+  "tracks": ["llm", "multimodal"]
+}

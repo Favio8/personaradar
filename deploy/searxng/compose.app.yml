@@ -1,0 +1,34 @@
+# Merge with the repository docker-compose.yml. No host port is required by the app.
+services:
+  searxng:
+    image: ${TOPIC_SEARXNG_IMAGE:-searxng/searxng@sha256:e0e0557627cc3e46cc82d8c23bb3a3a74eb203ae42f73142db555551af336096}
+    env_file: ./deploy/searxng/.env
+    environment:
+      SEARXNG_PORT: "8080"
+      GRANIAN_HOST: "0.0.0.0"
+      GRANIAN_WORKERS: "1"
+    volumes:
+      - ./deploy/searxng/settings.app.yml:/etc/searxng/settings.yml:ro
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/',timeout=5)"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+    depends_on:
+      search-valkey: {condition: service_healthy}
+  search-valkey:
+    image: ${TOPIC_VALKEY_IMAGE:-valkey/valkey@sha256:a0dbf4c1d5708782907c10e2c72deff317518518b5288a58416981d9db95d30b}
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 15s
+      timeout: 3s
+      retries: 3

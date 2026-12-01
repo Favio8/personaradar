@@ -1,0 +1,15 @@
+{
+  "template_id": "general-ai",
+  "keywords": [
+    "computer vision",
+    "deep learning",
+    "machine learning",
+    "neural network"
+  ],
+  "arxiv_categories": ["cs.AI", "cs.CV", "cs.LG", "cs.CL", "cs.RO", "stat.ML"],
+  "sources": {
+    "semantic_scholar": true,
+    "pubmed": false
+  },
+  "tracks": ["general"]
+}

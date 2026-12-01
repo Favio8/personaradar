@@ -1,0 +1,43 @@
+@page {
+  size: A4;
+  margin: 21mm 18mm 20mm;
+  @top-left { content: "科研雷达  /  主题调研报告"; font: 8pt "Noto Sans CJK SC"; color: #718079; }
+  @bottom-center { content: "- " counter(page) " -"; font: 9pt "Noto Serif CJK SC"; color: #718079; }
+}
+html { font: 11pt/1.75 "Noto Serif CJK SC", serif; color: #24352f; }
+body { margin: 0; }
+.report-title { border-top: 4px solid #0f625c; padding-top: 18pt; margin-bottom: 24pt; }
+.eyebrow { font: 8pt "Noto Sans CJK SC"; letter-spacing: 1.8px; color: #718079; }
+.report-title h1 { font-size: 26pt; line-height: 1.45; margin: 14pt 0; }
+.metadata { font: 9pt/1.6 "Noto Sans CJK SC"; color: #718079; }
+h1, h2, h3, h4 { font-family: "Noto Sans CJK SC", sans-serif; color: #0f625c; break-after: avoid; }
+section > h1, .references h1 { font-size: 17pt; line-height: 1.5; margin: 24pt 0 12pt; padding-bottom: 7pt; border-bottom: 1px solid #dbe5e0; }
+h1 span { color: #8aa49a; font-size: 12pt; margin-right: 6pt; }
+h2 { font-size: 13pt; margin: 18pt 0 8pt; }
+h3, h4 { font-size: 11pt; margin: 14pt 0 6pt; }
+p { margin: 0 0 9pt; orphans: 3; widows: 3; overflow-wrap: anywhere; }
+a { color: #0f625c; text-decoration: none; overflow-wrap: anywhere; }
+.abstract { background: #f1f6f3; border-left: 3px solid #75a697; padding: 12pt 15pt 5pt; }
+.abstract h2 { margin-top: 0; }
+.contents { margin: 18pt 0 22pt; padding-bottom: 10pt; border-bottom: 1px solid #dbe5e0; }
+.contents ol { list-style: none; padding: 0; margin: 0; font-size: 10pt; }
+.contents li { margin: 3pt 0; }
+.section-refs, .reference-meta, .reference-url { font-size: 9pt; line-height: 1.5; color: #718079; }
+.section-refs { margin: 12pt 0 20pt; }
+.reference { margin-bottom: 12pt; }
+.reference p { margin-bottom: 3pt; }
+.reference b { font-family: "Noto Sans CJK SC"; font-weight: 500; }
+.reference p:first-child { break-after: avoid; }
+.notes { margin-top: 24pt; border-top: 1px solid #dbe5e0; font-size: 10pt; }
+table { border-collapse: collapse; table-layout: fixed; width: 100%; margin: 12pt 0 18pt; font-size: 9pt; line-height: 1.5; }
+thead { display: table-header-group; }
+tr { break-inside: avoid; }
+th, td { border: 0.5pt solid #d6e0da; padding: 6pt; vertical-align: top; overflow-wrap: anywhere; }
+th { background: #e8f1ef; font-family: "Noto Sans CJK SC"; color: #164f47; }
+tbody tr:nth-child(even) { background: #f7faf9; }
+blockquote { border-left: 2pt solid #b4c9bd; margin: 12pt 0; padding-left: 12pt; color: #677b70; }
+pre { padding: 10pt; background: #f2f5f4; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 9pt; }
+code { font-family: "DejaVu Sans Mono", "Noto Sans CJK SC", monospace; font-size: 9pt; }
+ul, ol { padding-left: 22pt; margin: 8pt 0 12pt; }
+li { margin-bottom: 4pt; }
+hr { border: 0; border-top: 1px solid #dbe5e0; margin: 18pt 0; }

@@ -1,0 +1,39 @@
+name: research-radar-search-test
+services:
+  searxng:
+    image: searxng/searxng:latest
+    pull_policy: never
+    restart: unless-stopped
+    network_mode: host
+    env_file: .env
+    environment:
+      SEARXNG_PORT: "18888"
+      SEARXNG_BIND_ADDRESS: "127.0.0.1"
+      GRANIAN_HOST: "127.0.0.1"
+      GRANIAN_WORKERS: "1"
+    volumes:
+      - ./settings.server-test.yml:/etc/searxng/settings.yml:ro
+      - search-data:/var/cache/searxng
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18888/', timeout=5)"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      valkey:
+        condition: service_healthy
+  valkey:
+    image: valkey/valkey:9-alpine
+    pull_policy: never
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:16389:6379"
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+volumes:
+  search-data:

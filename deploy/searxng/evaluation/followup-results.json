@@ -1,0 +1,571 @@
+[
+  {
+    "name": "brave_cn_short",
+    "query": "感算一体",
+    "engines": "brave",
+    "category": "general",
+    "language": "zh-CN",
+    "at": "2026-09-14T09:33:46.518164+00:00",
+    "status": 200,
+    "count": 19,
+    "actual_engines": [
+      "brave"
+    ],
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "关于存算一体化的一些认知延展 - DOIT-数据产业媒体与服务平台",
+        "url": "https://www.doit.com.cn/p/471556.html",
+        "content": "这样一个存储单元可以完成一次乘法运算，一个存储阵列就可以完成阵列级矩阵运算。一个矩阵大小可能涉及数十万到百万个参数，相比传统冯诺依曼架构的先读取后计算方式，存算一体能用一个存储器周期完成矩阵的乘法运算，实现指数级计算效率的提升。因此，存算一体适用于AI规模型应用。 · 感算一体。感知数据+计算，感算其实相当于智能传感器，能够自行筛选数据存储。以安防行业为例，传感器接收到的视频数据未必都有用，比如视频中一直是静止画面，没有人物动态，那么传感器可以通过计算进行筛选，这些数据不用上传到CPU，不占用多余存储容量，从而提高数据传输速度，功耗也变得相对较低。",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "研究领域",
+        "url": "https://fics.fudan.edu.cn/22202/list.htm",
+        "content": "针对现有计算架构的“存...算、存算一体等新型计算架构与系统，解决数据在计算单元和存储单元间的传输瓶颈，提高计算并行度和计算能效。 ... 针对传统传感-存储-计算模块的分离系统难以满足目前指数级增长的传感器数据实时、高效处理的挑战，研究感知信号在（...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "基于忆阻器的感存算一体技术综述",
+        "url": "http://jeit.ie.ac.cn/cn/article/doi/10.11999/JEIT201102?viewType=HTML",
+        "content": "摘要: 忆阻器的低功耗、高响应、纳米级、非易失性等特性，在实现非冯·诺依曼计算架构中展现出巨大潜力。基于忆阻器的高密度横梁阵列可实现数据存储及并行计算一体的逻辑电路和类脑计算电路。此外，纳米传感器与忆阻器进一步集成，采集的信号直接送往忆阻器阵列进行运算和存储，感知、存储与计算一体化的芯片技术成为新的研究热点。该文对基于忆阻器的存算一体技术、感存算一体技术的研究现状进行综述，并给出研究前景展望。",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2021-06-18T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "基于忆阻器的感存算一体技术研究进展 - 封装测试 - 半导体行业观察",
+        "url": "http://www.semiinsights.com/s/electronic_components/23/40986.shtml",
+        "content": "基于忆阻器的存算一体技术解决了处理器与存储器分离所导致的计算效率低，功耗高的缺点，突破了传统冯·诺依曼体系架构中的频繁数据调度造成的效率低下问题。但是利用忆阻器阵列实现计算是一种模拟/数模混合计算方式，在和传统的数字处理单元进行交互时需要大量的数模、模数转换单元 [8] ，在进行信号格式转换时会额外增加大量的功耗与时间开销。另外，随着跨工艺单片集成技术的发展，微纳传感器件能够与忆阻器存算一体单元进一步集成，融合感知、计算、存储等功能，构建感存算一体处理单元。在感存算一体技术中，传感器采集到的模拟信号直接送到忆阻器单元进行运算和存储，能够进一步提高系统能效，已经成为该领域发展新的技术增长点。",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2020-11-15T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "比存算一体更进一步，“感存算一体化”前景如何？ | 信息化观察网 - 引领行业变革",
+        "url": "https://www.infoobs.com/article/20220608/54109.html",
+        "content": "从当前的研究成果来看，“感存算一体化”主要是压力感存算一体、光学感存算一体、气体感存算一体三大类。从目前的应用方向来看，“感存算一体化”主要是实现更高效的机器视觉和类脑计算。",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-06-08T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "辛米尔科技_端侧AI 感算一体",
+        "url": "https://www.simmirtech.com/zh-CN",
+        "content": "打破感知与计算的割裂结构，将多源算力整合为统一可调度的系统能力，通过异构协同与高效数据通路，实现感知与计算的一体化衔接，为端侧 AI 提供低延迟、高稳定的算力基础。",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "多阵列忆阻器存算一体系统-清华大学技术转移研究院",
+        "url": "https://ott.tsinghua.edu.cn/info/1010/1131.htm",
+        "content": "随着人工智能、大数据、物联网、区块链等新一代信息技术兴起，数据量呈现爆炸增长，传统计算系统的算力难以满足海量数据的计算需求。与此同时，摩尔定律逐渐放缓，单纯依靠提高集成度、缩小晶体管尺寸来提升芯...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "长三角面向物联网领域推进“感存算一体化”合作-新华网",
+        "url": "http://www.xinhuanet.com/2020-11/18/c_1126756873.htm",
+        "content": "据了解，传感、存储、计算（简称感存算）一体化是物联网技术和产业发展的重要趋势。上海嘉定、江苏无锡、浙江杭州、安徽合肥在物联网领域均有良好的科研和产业化基础，汇集了上海嘉定“国家智能传感器创新中心”、江苏无锡“国家集成电路特色工艺及封装测试创新中心”、浙江杭州“新型存储研发开发平台”及筹建中的国家重点实验室、安徽合肥“高性能计算”等创新与成果应用平台。",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2020-11-18T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "基于SRAM的感存算一体化技术综述",
+        "url": "https://jeit.ac.cn/cn/article/doi/10.11999/JEIT220815?viewType=HTML",
+        "content": "尊敬的读者、作者、审稿人, 关于本刊的投稿、审稿、编辑和出版的任何问题, 您可以本页添加留言。我们将尽快给您答复。谢谢您的支持 · 基于SRAM的感存算一体化技术综述",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2023-08-21T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "关注感存算一体技术与应用，业界首个相关论坛亮相全球闪存峰会-存储在线-存储专业媒体",
+        "url": "https://www.dostor.com/p/76872.html",
+        "content": "刚才大家提的看法，我之前也思考过，我发现大家非常务实，大家做都是从问题出发，在存储器和传感器侧发现数据搬运问题，用存算一体和感算一体解决问题。现在存算一体和感算一体还在初期发展状态，不像GPU、DSP一样成为一种特定应用的通用架构，同样的算力问题，冯诺依曼架构和存算一体都会去解决，早期是竞争。",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      }
+    ],
+    "seconds": 1.95
+  },
+  {
+    "name": "brave_cn_material",
+    "query": "\"感算一体\" 材料",
+    "engines": "brave",
+    "category": "general",
+    "language": "zh-CN",
+    "at": "2026-09-14T09:33:51.470769+00:00",
+    "status": 200,
+    "count": 4,
+    "actual_engines": [
+      "brave"
+    ],
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "关注感存算一体技术与应用，业界首个相关论坛亮相全球闪存峰会-存储在线-存储专业媒体",
+        "url": "https://www.dostor.com/p/76872.html",
+        "content": "我想从另一个维度说这一...以这些东西的打通，需要很多技术的支持和支撑，包括显示技术、电池技术、感存算，也包括新的材料的创新。所以我认为这些新的技术在一起，它能实现新的场景和新的功能，从不...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "关于存算一体化的一些认知延展 - DOIT-数据产业媒体与服务平台",
+        "url": "https://www.doit.com.cn/p/471556.html",
+        "content": "这样一个存储单元可以完成一次乘法运算，一个存储阵列就可以完成阵列级矩阵运算。一个矩阵大小可能涉及数十万到百万个参数，相比传统冯诺依曼架构的先读取后计算方式，存算一体能用一个存储器周期完成矩阵的乘法运算，实现指数级计算效率的提升。因此，存算一体适用于AI规模型应用。 · 感算一体。感知数据+计算，感算其实相当于智能传感器，能够自行筛选数据存储。以安防行业为例，传感器接收到的视频数据未必都有用，比如视频中一直是静止画面，没有人物动态，那么传感器可以通过计算进行筛选，这些数据不用上传到CPU，不占用多余存储容量，从而提高数据传输速度，功耗也变得相对较低。",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "感算一体_百度百科",
+        "url": "https://baike.baidu.com/item/%E6%84%9F%E7%AE%97%E4%B8%80%E4%BD%93/67752472",
+        "content": "早期研究主要集中于探索感算一体的物理实现基础。借鉴生物视网膜的结构与功能，利用二维材料范德瓦耳斯异质结构建视网膜形态传感器，模拟视觉信息的探测与同步预处理，为新型类脑视觉芯片的实现提供了物理基础和技术支撑。同时，基于二维材料的神经网络图像传感器也展示了在纳秒级别感知与识别简单图像的能力 [11]。",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "通信感知一体化（ISAC）：从入门到入坑 - 知乎",
+        "url": "https://zhuanlan.zhihu.com/p/537067898",
+        "content": "写在前面：个人硕士阶段主要做一些UAV communications的工作，为了毕业，自己瞎琢磨弄了点混毕业，后面还带了一个小师弟混毕业了，硕士阶段基本就是灌水，或者说数学练习。即便我在硕士毕业的时候，也只有一点优化理论的基础。如果你是导师指派来做通感一体化却又没收到实质性的指导，感觉到没有方向的话，希望你不要气馁，多学多动手，我走过的路，你应该也适合。 · 入坑小一年了，算是有蛮久了，原回答中的提及的论文大多都已经正式发表",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      }
+    ],
+    "seconds": 0.64
+  },
+  {
+    "name": "brave_cn_system",
+    "query": "感存算一体 系统",
+    "engines": "brave",
+    "category": "general",
+    "language": "zh-CN",
+    "at": "2026-09-14T09:33:55.120426+00:00",
+    "status": 200,
+    "count": 20,
+    "actual_engines": [
+      "brave"
+    ],
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "【十大科技进展】像人眼一样智能！复旦芯片实现感存算一体化",
+        "url": "https://news.fudan.edu.cn/2024/0920/c31a142239/page.htm",
+        "content": "左侧是传统探测架构，感存算模块分离；中间是存算一体架构，存算结合但感知层独立；右侧是感存算一体架构，能够直接识别图像",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "仿生生物感官的感存算一体化系统",
+        "url": "https://wulixb.iphy.ac.cn/article/doi/10.7498/aps.71.20220281",
+        "content": "生物感官集感知、存储与运算为一体的架构使其可以高效并且实时地采集和处理外界信息, 这样的感存算一体化架构可为物联网时代面临的传感器数据爆炸问题提供很好的解决方案. 为此, 本文提出仿生生物感官的感存算一体化系统, 采用不同的传感器模拟生物感受器的功能, 以获取环境信息, 传感器输出的模拟信号输入到模拟信号处理系统进行预处理, 这样信号不需要在模拟域与数字域之间转换, 可极大降低功耗和延时; 预处理后的信号输入类脑运算芯片",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-07-20T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "比存算一体更进一步，“感存算一体化”前景如何？ | 信息化观察网 - 引领行业变革",
+        "url": "https://www.infoobs.com/article/20220608/54109.html",
+        "content": "近一段时间，存算一体再燃热潮，成为破除“内存墙”，以及打造大算力芯片的主要路径之一。不过我们今天的话题比存算一体还要更多元，它就是“感存算一体化”。 · 正如开篇提到的，存算一体芯片是为了打破冯诺依曼存储计算分离的计算架构所造成的“内存墙”的系统限制，而“感存算一体化”则是在这个体系里增加了传感。以传统物联网体系为例，数据基本是在传感、存储和计算芯片三个部分流转，而三位合一无疑能够降低能耗和延迟。",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-06-08T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "科学研究 - 北大集成电路学院- 北京大学",
+        "url": "https://ic.pku.edu.cn/kxyj/kycg1/1f206e7bc7b94adcb7dd9f9d6ab87403.htm",
+        "content": "为解决现有忆阻器视觉神经形态器件与阵列面临的诸多非理想特性与问题，北京大学集成电路学院/集成电路高精尖创新中心黄如院士-杨玉超教授团队首次采用光晶体管作为忆阻器阵列的选通器（selector），解决了当前视觉神经形态器件阵列的串扰和集成问题，实现了基于光晶体管-忆阻器阵列的视觉感存一体计算硬件系统。与目前的视觉神经形态计算器件与阵列相比，基于光晶体管-忆阻器（1PT1R）的集成阵列具有高线性电导权重可调特性、稳定电导状态",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-09-30T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "基于SRAM的感存算一体化技术综述",
+        "url": "https://jeit.ac.cn/cn/article/doi/10.11999/JEIT220815?viewType=HTML",
+        "content": "感存算一体 / SRAM存储器 / 冯诺依曼计算架构 ·",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2023-08-21T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "感、存、算概念_感存算-CSDN博客",
+        "url": "https://blog.csdn.net/weixin_43455016/article/details/141131920",
+        "content": "在AI系统中，计算过程包括模型的训练和推理，通过算法对输入数据进行分析和处理。 ... 感、存和算在信息处理链中通常是连续的：感知获取数据，存储保存数据，计算处理数据。",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "- 1 - “ሌ‶ㄱ⸴㤸吠൭〼䈰”ᒮ࢛ᓜ秐 2022 ฤe秐w࿺ ᒎR୐o Ǆᑯཇ⣰㸁ষǅ 1. 新型计算系统结构与系统",
+        "url": "https://osrp.sustech.edu.cn/uploads/files/2022/05/15194509_68820.pdf",
+        "content": "1. 新型计算系统结构与系统 · 1.1 感存算一体的神经元计算机系统（共性技术类） · 研究内容：研究感存算一体的神经元计算模型及范式； · 设计并研制多感知融合和多模态信息处理的感存算一体芯 ·",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "基于SRAM的感存算一体化技术综述 杨兴华 ① 杨子翼 *② 苏海津 ③ 姜炜煌 ④ 张 静",
+        "url": "https://dds.sciengine.com/cfs/files/pdfs/view/1009-5896/625E1F56830C48B9A8FB50A9E0DDA782.pdf",
+        "content": "摘 要：基于SRAM(静态随机存取)存储器的感存算一体化芯片架构将传感、存储和计算功能结合，通过使存储",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "集成电路学院团队研制感存算一体化光电忆阻器阵列 实现多模态智能视觉信息处理-清华大学",
+        "url": "https://www.tsinghua.edu.cn/info/1175/115234.htm",
+        "content": "清华主页 - 清华新闻 - 学术科研 - 正文 · 集成电路学院团队研制感存算一体化光电忆阻器阵列 实现多模态智能视觉信息处理",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "感存算一体化智能视觉芯片展望",
+        "url": "https://www.engineering.org.cn/engi/CN/10.1016/j.eng.2022.01.009",
+        "content": "本文总结了感存算一体化智能成像系统中使用的两种不同类型的架构（即在传感单元内或附近进行计算），然后讨论了未来的发展方向（包括与算法匹配的架构、3D集成技术、新型材料和先进器件）。总之，感存算一体化智能成像系统的最终目标是实现更高效的AI硬件，该硬件系统具有低功耗、高速、高分辨率、高识别准确率和大规模集成的特点，同时具有可编程性。为了将感存算一体化智能成像系统商业化，需要在物理学、材料学、计算机科学、电子学和生物学等领域进行更深入的研究。",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-07-29T00:00:00",
+        "doi": null
+      }
+    ],
+    "seconds": 0.76
+  },
+  {
+    "name": "brave_en_repeat",
+    "query": "in-sensor computing materials",
+    "engines": "brave",
+    "category": "general",
+    "language": "en",
+    "at": "2026-09-14T09:33:58.891883+00:00",
+    "status": 200,
+    "count": 18,
+    "actual_engines": [
+      "brave"
+    ],
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "In‐Sensor Computing: Materials, Devices, and Integration Technologies - Wan - 2023 - Advanced Materials - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202203830",
+        "content": "Here, the hardware implementation of the in-sensor computing paradigm at the device and array levels is discussed. The physical mechanisms that lead to unique sensory response characteristics and their corresponding computing functions are illustrated. In particular, bioinspired device characteristics enable the implementation of the functionalities of neuromorphic computation.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-07-09T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Emerging 2D materials hardware for in-sensor computing - PubMed",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/39555812/",
+        "content": "The advent of the novel in-sensor/near-sensor computing paradigm significantly eliminates the need for frequent data transfer between sensory terminals and processing units by integrating sensing and computing functions into a single device. This approach surpasses the traditional configuration of separate sensing and processing units, thereby greatly simplifying system complexity. Two-dimensional materials (2DMs) show immense promise for implementing in-sensor computing systems owing to their exceptional material properties and the flexibility they offer in designing innovative device architectures with heterostructures.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2025-01-27T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "In-Sensor Computing: Materials, Devices, and Integration Technologies - PubMed",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/35808962/",
+        "content": "Here, the hardware implementation of the in-sensor computing paradigm at the device and array levels is discussed. The physical mechanisms that lead to unique sensory response characteristics and their corresponding computing functions are illustrated. In particular, bioinspired device characteristics enable the implementation of the functionalities of neuromorphic computation.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Emerging 2D materials hardware for in-sensor computing - Nanoscale Horizons (RSC Publishing)",
+        "url": "https://pubs.rsc.org/en/content/articlelanding/2025/nh/d4nh00405a",
+        "content": "The advent of the novel in-sensor/near-sensor computing paradigm significantly eliminates the need for frequent data transfer between sensory terminals and processing units by integrating sensing and computing functions into a single device. This approach surpasses the traditional configuration of separate sensing and processing units, thereby greatly simplifying system complexity. Two-dimensional materials (2DMs) show immense promise for implementing in-sensor computing systems owing to their exceptional material properties and the flexibility they offer in designing innovative device architectures with heterostructures.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2024-11-12T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "(PDF) In‐Sensor Computing: Materials, Devices, and Integration Technologies",
+        "url": "https://www.researchgate.net/publication/361866280_In-Sensor_Computing_Materials_Devices_and_Integration_Technologies",
+        "content": "design among device, array, and system. At the device level, the sensors · with intrinsic computing ability are primarily based on emerging mate- rials, whereas selector devices are based on silicon. The integration of dif- ferent materials needs careful investigation.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-07-09T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Two-dimensional material-based devices for in-sensor computing | npj Unconventional Computing",
+        "url": "https://www.nature.com/articles/s44335-025-00034-4",
+        "content": "In-sensor computing (ISC) integrates sensing, memory, and processing at the point of data acquisition, enabling real-time, low-power operation. Two-dimensional (2D) materials offer unique advantages for ISC due to their atomic thickness and ...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2025-08-04T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Recent Advances in Two-Dimensional Materials for In-Sensor Computing",
+        "url": "https://www.mdpi.com/3042-5999/2/3/9",
+        "content": "Optoelectronic synapses translate optical inputs into conductance states that decay, accumulate or persist, giving the sensor a history-dependent response. In α-In2Se3, ferroelectric polarization couples to optoelectronic processes and supports controllable temporal dynamics for reservoir computing [8]. Monolithic 2D perovskites exploit ion–exciton coupling to generate persistent photocurrent and photonic synaptic behavior for visual preprocessing and low-power memory [9]. 2D phase-change materials provide non-volatile optical states for reconfigurable photonic memory [10]. Similar logic appears in ferroelectric field-effect transistors (FETs), memtransistors and memristor arrays, where a sensing event writes or updates a local conductance state.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2026-07-17T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "High‐Precision In‐Sensor Computing Reaching Up to 10 Bits - Guo - 2026 - Advanced Materials - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202519096",
+        "content": "To overcome this, we introduce a polarization energy focusing strategy, enabled by a tailored compositional distribution of ferroelectric and semiconductor materials. This approach yields the first in-sensor computing device with reconfigurable precision reaching 10 bits.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2026-02-22T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "In-Sensor Computing: Materials, Devices, and Integration Technologies - PolyU Scholars Hub",
+        "url": "https://research.polyu.edu.hk/en/publications/in-sensor-computing-materials-devices-and-integration-technologie/",
+        "content": "Wan, T., Shao, B., Ma, S., Zhou, Y., Li, Q., & Chai, Y. (Accepted/In press). In-Sensor Computing: Materials, Devices, and Integration Technologies. Advanced Materials, Article 2203830.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Optoelectronic Devices for In‐Sensor Computing - Ren - 2025 - Advanced Materials - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202407476",
+        "content": "Recently, optical phase change materials have drawn much attention for tuning optical phase and intensity with nonvolatile performance, thereby bringing about the near-zero-power-consumption computing.[26] Nowadays, nonvolatile optical devices with large scale for optical matrix are usually achieved by integrating phase change material with microheaters, such as TiNx and Si p-i-n junction onto optical waveguide.[27-29]",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2024-07-14T00:00:00",
+        "doi": null
+      }
+    ],
+    "seconds": 0.45
+  },
+  {
+    "name": "brave_control_en",
+    "query": "perovskite solar cell stability",
+    "engines": "brave",
+    "category": "general",
+    "language": "en",
+    "at": "2026-09-14T09:34:02.348113+00:00",
+    "status": 200,
+    "count": 20,
+    "actual_engines": [
+      "brave"
+    ],
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "Stability of perovskite solar cells: issues and prospects - PMC",
+        "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC9828105/",
+        "content": "With a strong working stability and a PCE of 18.3%, the PSC with bilayer HTM maintained 80% or so after 350 hours.22 Min et al. recently fabricated PSCs with highest PCE of 25.8% using inter-layer modification which reduce the interface defects between the SnO2 ETL and perovskite absorber layer.23 ...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Perovskite solar cells: Progress continues in efficiency, durability, and commercialization - The American Ceramic Society",
+        "url": "https://ceramics.org/ceramic-tech-today/perovskite-solar-cells-progress-2025/",
+        "content": "Perovskite cells begin to deteriorate after just one year of use in contrast to silicon cells, which can last for 25–30 years. Researchers are finding ways to address this challenge by modifying the cell’s chemistry, for example.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2025-03-18T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Perovskite photovoltaics: stability and scalability - PMC",
+        "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC10020553/",
+        "content": "Such characteristics have direct consequences for the long-term stability of the solar cells, including relatively fast degradation of perovskite absorbers1,7–10, their interfaces with charge transport layers under thermal stress2,5,6, photoexcitation and electrical bias, and the hysteresis ...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Stability and Degradation of Perovskite Solar Cells in Space Environments: Mechanisms and Protocols - PMC",
+        "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC13116883/",
+        "content": "The multilayer architecture of a typical PSC exposes several functionally distinct interfaces to AM0 ultraviolet irradiation, each susceptible to specific photochemical degradation pathways that are largely absent or strongly attenuated under terrestrial AM1.5 conditions (see Figure 5). At the outermost surface, the encapsulation polymer undergoes UV-induced chain scission, yellowing, and progressive embrittlement, which reduce optical transmittance to the underlying active layers and compromise the mechanical integrity of the device stack [123,124,125]. Within the hole transport layer, Spiro-",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Stability of perovskite solar cells: issues and prospects - RSC Advances (RSC Publishing) DOI:10.1039/D2RA05903G",
+        "url": "https://pubs.rsc.org/en/content/articlehtml/2023/ra/d2ra05903g",
+        "content": "With a strong working stability and a PCE of 18.3%, the PSC with bilayer HTM maintained 80% or so after 350 hours.22 Min et al. recently fabricated PSCs with highest PCE of 25.8% using inter-layer modification which reduce the interface defects between the SnO2 ETL and perovskite absorber layer.23 ...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2023-01-09T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Perovskite solar cell’s efficiency, stability and scalability: A review - ScienceDirect",
+        "url": "https://www.sciencedirect.com/science/article/pii/S2589299123000241",
+        "content": "ost of the high-efficiency perovskite solar cells (PSC) reported in the literature are on a 0.01 cm2 area, and the efficiency of PSC decreases with an increase in area. The maximum said stability to date is 10,000 h which is relatively low ...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2023-05-02T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Long-term stability in perovskite solar cells through atomic layer deposition of tin oxide | Science",
+        "url": "https://www.science.org/doi/10.1126/science.adq8385",
+        "content": "Despite surpassing the power conversion efficiency (PCE) of many conventional thin-film solar technologies (1–4), perovskite solar cells (PSCs) struggle to achieve long-term stability because of fragile interfaces (5–8).",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Perovskite Solar Cells: Methods of Increasing Stability & Durability",
+        "url": "https://www.ossila.com/pages/perovskite-solar-cells-methods-increase-stability",
+        "content": "You can improve your device stability through intrinsic modifications such as using mixed A-cations (e.g., using formamidinium and Cesium alongside/ instead of methylammonium) and halides (e.g., adding bromine to iodine).",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Long-term stability for perovskite solar cells achieved with fluorinated barrier compound",
+        "url": "https://techxplore.com/news/2025-11-term-stability-perovskite-solar-cells.html",
+        "content": "The coating also provides exceptional thermal stability when aged for 1,800 hours at 85 °C and tested for 200 cycles between –40 °C and +85 °C. The perovskite solar cells presented here have an inverted (p-i-n) structure, which lends itself ...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2025-11-07T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Enhanced stability and efficiency in perovskite solar cells via mixed-metal chalcohalide-alloyed formamidinium lead iodide | Nature Communications",
+        "url": "https://www.nature.com/articles/s41467-025-62125-x",
+        "content": "chieving long-term stability in halide perovskite solar cells (PSCs) remains challenging due to their susceptibility to environmental degradation. Enhancing material stability at the intrinsic level offers a pathway to more durable solutions.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2025-08-09T00:00:00",
+        "doi": null
+      }
+    ],
+    "seconds": 0.75
+  }
+]

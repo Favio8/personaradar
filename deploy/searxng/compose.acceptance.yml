@@ -1,0 +1,82 @@
+name: research-radar-search-acceptance
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+services:
+  redis:
+    image: sha256:3441308844bf0ce1382eadcde891fbb3f97db691b30d2e0402af3c99acc603ea
+    pull_policy: never
+    command: ["valkey-server", "--appendonly", "yes"]
+    restart: unless-stopped
+    logging: *logging
+    volumes: ["acceptance-redis:/data"]
+    networks:
+      search: {ipv4_address: "${ACCEPTANCE_REDIS_IP:?Set ACCEPTANCE_REDIS_IP}"}
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+  relay:
+    image: sha256:002792ac193538382f4aa5b2f696e5669c20e3c972e60d75e6df90d64d4e696e
+    pull_policy: never
+    network_mode: host
+    command: ["python", "/proxy_relay.py"]
+    environment:
+      RELAY_BIND: "${ACCEPTANCE_GATEWAY:?Set ACCEPTANCE_GATEWAY}"
+      RELAY_ALLOWED_IPS: "${ACCEPTANCE_EVAL_IP:?Set ACCEPTANCE_EVAL_IP},${ACCEPTANCE_SEARXNG_IP:?Set ACCEPTANCE_SEARXNG_IP}"
+    volumes: ["./proxy_relay.py:/proxy_relay.py:ro"]
+    restart: unless-stopped
+    logging: *logging
+    depends_on: [redis]
+  searxng:
+    image: sha256:e7db3f37b82dd1a8f28c21be5db52a5a7c2329bcb76694a4cb10a276fb98ad74
+    pull_policy: never
+    env_file: .env
+    environment:
+      SEARXNG_PORT: "8080"
+      GRANIAN_HOST: "0.0.0.0"
+      GRANIAN_WORKERS: "1"
+    ports: ["127.0.0.1:18889:8080"]
+    extra_hosts:
+      - "acceptance-relay:${ACCEPTANCE_GATEWAY:?Set ACCEPTANCE_GATEWAY}"
+    volumes: ["./settings.acceptance.yml:/etc/searxng/settings.yml:ro"]
+    networks:
+      search: {ipv4_address: "${ACCEPTANCE_SEARXNG_IP:?Set ACCEPTANCE_SEARXNG_IP}"}
+    restart: unless-stopped
+    logging: *logging
+    depends_on: [redis, relay]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/',timeout=5)"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+  evaluator:
+    image: sha256:7ff52b5089db7007c8362be5d39bb26623cbe4a654b8eff3c7b463d9c9a7704c
+    pull_policy: never
+    env_file: backend.env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      TOPIC_SEARCH_MODE: free
+      TOPIC_SEARXNG_URL: http://searxng:8080
+      TOPIC_SEARCH_PROXY: http://acceptance-relay:17897
+      PYTHONPATH: /app
+    command: ["sleep", "infinity"]
+    volumes: ["./evaluation:/evaluation"]
+    extra_hosts:
+      - "acceptance-relay:${ACCEPTANCE_GATEWAY:?Set ACCEPTANCE_GATEWAY}"
+    networks:
+      search: {ipv4_address: "${ACCEPTANCE_EVAL_IP:?Set ACCEPTANCE_EVAL_IP}"}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      searxng: {condition: service_healthy}
+      redis: {condition: service_healthy}
+networks:
+  search:
+    ipam:
+      config:
+        - subnet: "${ACCEPTANCE_SUBNET:?Set ACCEPTANCE_SUBNET}"
+          gateway: "${ACCEPTANCE_GATEWAY:?Set ACCEPTANCE_GATEWAY}"
+volumes:
+  acceptance-redis:

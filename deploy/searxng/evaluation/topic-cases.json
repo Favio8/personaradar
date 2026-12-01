@@ -1,0 +1,11 @@
+[
+ ["materials_cn","感算一体 材料 研究进展","brave,duckduckgo","general","zh-CN"],
+ ["systems_cn","感算一体 系统 架构 进展","brave,duckduckgo","general","zh-CN"],
+ ["materials_en","in-sensor computing materials","brave,duckduckgo","general","en"],
+ ["systems_en","near-sensor computing architecture","brave,duckduckgo","general","en"],
+ ["news_cn","感算一体","google news,duckduckgo news","news","zh-CN"],
+ ["industry_cn","感算一体 行业报告 filetype:pdf","brave,duckduckgo","general","zh-CN"],
+ ["industry_en","in-sensor computing industry report filetype:pdf","brave,duckduckgo","general","en"],
+ ["control","钙钛矿 太阳能电池 稳定性","brave,duckduckgo","general","zh-CN"],
+ ["materials_en_repeat","in-sensor computing materials","brave,duckduckgo","general","en"]
+]

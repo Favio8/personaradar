@@ -1,0 +1,1153 @@
+[
+  {
+    "name": "ddg_en",
+    "query": "in-sensor computing materials",
+    "engines": "duckduckgo",
+    "category": "general",
+    "language": "en",
+    "at": "2026-09-14T09:25:53.932433+00:00",
+    "status": 200,
+    "count": 18,
+    "unresponsive_engines": [
+      [
+        "duckduckgo",
+        "CAPTCHA"
+      ]
+    ],
+    "results": [
+      {
+        "title": "In‐Sensor Computing: Materials, Devices, and Integration Technologies - Wan - 2023 - Advanced Materials - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202203830",
+        "content": "Here, the hardware implementation of the in-sensor computing paradigm at the device and array levels is discussed. The physical mechanisms that lead to unique sensory response characteristics and their corresponding computing functions are illustrated. In particular, bioinspired device characteristics enable the implementation of the functionalities of neuromorphic computation.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-07-09T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Emerging 2D materials hardware for in-sensor computing - PubMed",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/39555812/",
+        "content": "The advent of the novel in-sensor/near-sensor computing paradigm significantly eliminates the need for frequent data transfer between sensory terminals and processing units by integrating sensing and computing functions into a single device. This approach surpasses the traditional configuration of separate sensing and processing units, thereby greatly simplifying system complexity. Two-dimensional materials (2DMs) show immense promise for implementing in-sensor computing systems owing to their exceptional material properties and the flexibility they offer in designing innovative device architectures with heterostructures.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2025-01-27T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "In-Sensor Computing: Materials, Devices, and Integration Technologies - PubMed",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/35808962/",
+        "content": "Here, the hardware implementation of the in-sensor computing paradigm at the device and array levels is discussed. The physical mechanisms that lead to unique sensory response characteristics and their corresponding computing functions are illustrated. In particular, bioinspired device characteristics enable the implementation of the functionalities of neuromorphic computation.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Emerging 2D materials hardware for in-sensor computing - Nanoscale Horizons (RSC Publishing)",
+        "url": "https://pubs.rsc.org/en/content/articlelanding/2025/nh/d4nh00405a",
+        "content": "The advent of the novel in-sensor/near-sensor computing paradigm significantly eliminates the need for frequent data transfer between sensory terminals and processing units by integrating sensing and computing functions into a single device. This approach surpasses the traditional configuration of separate sensing and processing units, thereby greatly simplifying system complexity. Two-dimensional materials (2DMs) show immense promise for implementing in-sensor computing systems owing to their exceptional material properties and the flexibility they offer in designing innovative device architectures with heterostructures.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2024-11-12T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "(PDF) In‐Sensor Computing: Materials, Devices, and Integration Technologies",
+        "url": "https://www.researchgate.net/publication/361866280_In-Sensor_Computing_Materials_Devices_and_Integration_Technologies",
+        "content": "design among device, array, and system. At the device level, the sensors · with intrinsic computing ability are primarily based on emerging mate- rials, whereas selector devices are based on silicon. The integration of dif- ferent materials needs careful investigation.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-07-09T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Two-dimensional material-based devices for in-sensor computing | npj Unconventional Computing",
+        "url": "https://www.nature.com/articles/s44335-025-00034-4",
+        "content": "In-sensor computing (ISC) integrates sensing, memory, and processing at the point of data acquisition, enabling real-time, low-power operation. Two-dimensional (2D) materials offer unique advantages for ISC due to their atomic thickness and ...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2025-08-04T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Recent Advances in Two-Dimensional Materials for In-Sensor Computing",
+        "url": "https://www.mdpi.com/3042-5999/2/3/9",
+        "content": "Optoelectronic synapses translate optical inputs into conductance states that decay, accumulate or persist, giving the sensor a history-dependent response. In α-In2Se3, ferroelectric polarization couples to optoelectronic processes and supports controllable temporal dynamics for reservoir computing [8]. Monolithic 2D perovskites exploit ion–exciton coupling to generate persistent photocurrent and photonic synaptic behavior for visual preprocessing and low-power memory [9]. 2D phase-change materials provide non-volatile optical states for reconfigurable photonic memory [10]. Similar logic appears in ferroelectric field-effect transistors (FETs), memtransistors and memristor arrays, where a sensing event writes or updates a local conductance state.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2026-07-17T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "High‐Precision In‐Sensor Computing Reaching Up to 10 Bits - Guo - 2026 - Advanced Materials - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202519096",
+        "content": "To overcome this, we introduce a polarization energy focusing strategy, enabled by a tailored compositional distribution of ferroelectric and semiconductor materials. This approach yields the first in-sensor computing device with reconfigurable precision reaching 10 bits.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2026-02-22T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "In-Sensor Computing: Materials, Devices, and Integration Technologies - PolyU Scholars Hub",
+        "url": "https://research.polyu.edu.hk/en/publications/in-sensor-computing-materials-devices-and-integration-technologie/",
+        "content": "Wan, T., Shao, B., Ma, S., Zhou, Y., Li, Q., & Chai, Y. (Accepted/In press). In-Sensor Computing: Materials, Devices, and Integration Technologies. Advanced Materials, Article 2203830.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Optoelectronic Devices for In‐Sensor Computing - Ren - 2025 - Advanced Materials - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202407476",
+        "content": "Recently, optical phase change materials have drawn much attention for tuning optical phase and intensity with nonvolatile performance, thereby bringing about the near-zero-power-consumption computing.[26] Nowadays, nonvolatile optical devices with large scale for optical matrix are usually achieved by integrating phase change material with microheaters, such as TiNx and Si p-i-n junction onto optical waveguide.[27-29]",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2024-07-14T00:00:00",
+        "doi": null
+      }
+    ],
+    "seconds": 1.16
+  },
+  {
+    "name": "brave_en",
+    "query": "in-sensor computing materials",
+    "engines": "brave",
+    "category": "general",
+    "language": "en",
+    "at": "2026-09-14T09:25:58.096490+00:00",
+    "status": 200,
+    "count": 18,
+    "unresponsive_engines": [
+      [
+        "duckduckgo",
+        "CAPTCHA"
+      ]
+    ],
+    "results": [
+      {
+        "title": "In‐Sensor Computing: Materials, Devices, and Integration Technologies - Wan - 2023 - Advanced Materials - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202203830",
+        "content": "Here, the hardware implementation of the in-sensor computing paradigm at the device and array levels is discussed. The physical mechanisms that lead to unique sensory response characteristics and their corresponding computing functions are illustrated. In particular, bioinspired device characteristics enable the implementation of the functionalities of neuromorphic computation.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-07-09T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Emerging 2D materials hardware for in-sensor computing - PubMed",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/39555812/",
+        "content": "The advent of the novel in-sensor/near-sensor computing paradigm significantly eliminates the need for frequent data transfer between sensory terminals and processing units by integrating sensing and computing functions into a single device. This approach surpasses the traditional configuration of separate sensing and processing units, thereby greatly simplifying system complexity. Two-dimensional materials (2DMs) show immense promise for implementing in-sensor computing systems owing to their exceptional material properties and the flexibility they offer in designing innovative device architectures with heterostructures.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2025-01-27T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "In-Sensor Computing: Materials, Devices, and Integration Technologies - PubMed",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/35808962/",
+        "content": "Here, the hardware implementation of the in-sensor computing paradigm at the device and array levels is discussed. The physical mechanisms that lead to unique sensory response characteristics and their corresponding computing functions are illustrated. In particular, bioinspired device characteristics enable the implementation of the functionalities of neuromorphic computation.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Emerging 2D materials hardware for in-sensor computing - Nanoscale Horizons (RSC Publishing)",
+        "url": "https://pubs.rsc.org/en/content/articlelanding/2025/nh/d4nh00405a",
+        "content": "The advent of the novel in-sensor/near-sensor computing paradigm significantly eliminates the need for frequent data transfer between sensory terminals and processing units by integrating sensing and computing functions into a single device. This approach surpasses the traditional configuration of separate sensing and processing units, thereby greatly simplifying system complexity. Two-dimensional materials (2DMs) show immense promise for implementing in-sensor computing systems owing to their exceptional material properties and the flexibility they offer in designing innovative device architectures with heterostructures.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2024-11-12T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "(PDF) In‐Sensor Computing: Materials, Devices, and Integration Technologies",
+        "url": "https://www.researchgate.net/publication/361866280_In-Sensor_Computing_Materials_Devices_and_Integration_Technologies",
+        "content": "design among device, array, and system. At the device level, the sensors · with intrinsic computing ability are primarily based on emerging mate- rials, whereas selector devices are based on silicon. The integration of dif- ferent materials needs careful investigation.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-07-09T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Two-dimensional material-based devices for in-sensor computing | npj Unconventional Computing",
+        "url": "https://www.nature.com/articles/s44335-025-00034-4",
+        "content": "In-sensor computing (ISC) integrates sensing, memory, and processing at the point of data acquisition, enabling real-time, low-power operation. Two-dimensional (2D) materials offer unique advantages for ISC due to their atomic thickness and ...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2025-08-04T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Recent Advances in Two-Dimensional Materials for In-Sensor Computing",
+        "url": "https://www.mdpi.com/3042-5999/2/3/9",
+        "content": "Optoelectronic synapses translate optical inputs into conductance states that decay, accumulate or persist, giving the sensor a history-dependent response. In α-In2Se3, ferroelectric polarization couples to optoelectronic processes and supports controllable temporal dynamics for reservoir computing [8]. Monolithic 2D perovskites exploit ion–exciton coupling to generate persistent photocurrent and photonic synaptic behavior for visual preprocessing and low-power memory [9]. 2D phase-change materials provide non-volatile optical states for reconfigurable photonic memory [10]. Similar logic appears in ferroelectric field-effect transistors (FETs), memtransistors and memristor arrays, where a sensing event writes or updates a local conductance state.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2026-07-17T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "High‐Precision In‐Sensor Computing Reaching Up to 10 Bits - Guo - 2026 - Advanced Materials - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202519096",
+        "content": "To overcome this, we introduce a polarization energy focusing strategy, enabled by a tailored compositional distribution of ferroelectric and semiconductor materials. This approach yields the first in-sensor computing device with reconfigurable precision reaching 10 bits.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2026-02-22T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "In-Sensor Computing: Materials, Devices, and Integration Technologies - PolyU Scholars Hub",
+        "url": "https://research.polyu.edu.hk/en/publications/in-sensor-computing-materials-devices-and-integration-technologie/",
+        "content": "Wan, T., Shao, B., Ma, S., Zhou, Y., Li, Q., & Chai, Y. (Accepted/In press). In-Sensor Computing: Materials, Devices, and Integration Technologies. Advanced Materials, Article 2203830.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Optoelectronic Devices for In‐Sensor Computing - Ren - 2025 - Advanced Materials - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202407476",
+        "content": "Recently, optical phase change materials have drawn much attention for tuning optical phase and intensity with nonvolatile performance, thereby bringing about the near-zero-power-consumption computing.[26] Nowadays, nonvolatile optical devices with large scale for optical matrix are usually achieved by integrating phase change material with microheaters, such as TiNx and Si p-i-n junction onto optical waveguide.[27-29]",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2024-07-14T00:00:00",
+        "doi": null
+      }
+    ],
+    "seconds": 0.5
+  },
+  {
+    "name": "bing_en",
+    "query": "in-sensor computing materials",
+    "engines": "bing",
+    "category": "general",
+    "language": "en",
+    "at": "2026-09-14T09:26:01.592129+00:00",
+    "status": 200,
+    "count": 18,
+    "unresponsive_engines": [
+      [
+        "duckduckgo",
+        "CAPTCHA"
+      ]
+    ],
+    "results": [
+      {
+        "title": "In‐Sensor Computing: Materials, Devices, and Integration Technologies - Wan - 2023 - Advanced Materials - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202203830",
+        "content": "Here, the hardware implementation of the in-sensor computing paradigm at the device and array levels is discussed. The physical mechanisms that lead to unique sensory response characteristics and their corresponding computing functions are illustrated. In particular, bioinspired device characteristics enable the implementation of the functionalities of neuromorphic computation.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-07-09T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Emerging 2D materials hardware for in-sensor computing - PubMed",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/39555812/",
+        "content": "The advent of the novel in-sensor/near-sensor computing paradigm significantly eliminates the need for frequent data transfer between sensory terminals and processing units by integrating sensing and computing functions into a single device. This approach surpasses the traditional configuration of separate sensing and processing units, thereby greatly simplifying system complexity. Two-dimensional materials (2DMs) show immense promise for implementing in-sensor computing systems owing to their exceptional material properties and the flexibility they offer in designing innovative device architectures with heterostructures.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2025-01-27T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "In-Sensor Computing: Materials, Devices, and Integration Technologies - PubMed",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/35808962/",
+        "content": "Here, the hardware implementation of the in-sensor computing paradigm at the device and array levels is discussed. The physical mechanisms that lead to unique sensory response characteristics and their corresponding computing functions are illustrated. In particular, bioinspired device characteristics enable the implementation of the functionalities of neuromorphic computation.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Emerging 2D materials hardware for in-sensor computing - Nanoscale Horizons (RSC Publishing)",
+        "url": "https://pubs.rsc.org/en/content/articlelanding/2025/nh/d4nh00405a",
+        "content": "The advent of the novel in-sensor/near-sensor computing paradigm significantly eliminates the need for frequent data transfer between sensory terminals and processing units by integrating sensing and computing functions into a single device. This approach surpasses the traditional configuration of separate sensing and processing units, thereby greatly simplifying system complexity. Two-dimensional materials (2DMs) show immense promise for implementing in-sensor computing systems owing to their exceptional material properties and the flexibility they offer in designing innovative device architectures with heterostructures.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2024-11-12T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "(PDF) In‐Sensor Computing: Materials, Devices, and Integration Technologies",
+        "url": "https://www.researchgate.net/publication/361866280_In-Sensor_Computing_Materials_Devices_and_Integration_Technologies",
+        "content": "design among device, array, and system. At the device level, the sensors · with intrinsic computing ability are primarily based on emerging mate- rials, whereas selector devices are based on silicon. The integration of dif- ferent materials needs careful investigation.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-07-09T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Two-dimensional material-based devices for in-sensor computing | npj Unconventional Computing",
+        "url": "https://www.nature.com/articles/s44335-025-00034-4",
+        "content": "In-sensor computing (ISC) integrates sensing, memory, and processing at the point of data acquisition, enabling real-time, low-power operation. Two-dimensional (2D) materials offer unique advantages for ISC due to their atomic thickness and ...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2025-08-04T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Recent Advances in Two-Dimensional Materials for In-Sensor Computing",
+        "url": "https://www.mdpi.com/3042-5999/2/3/9",
+        "content": "Optoelectronic synapses translate optical inputs into conductance states that decay, accumulate or persist, giving the sensor a history-dependent response. In α-In2Se3, ferroelectric polarization couples to optoelectronic processes and supports controllable temporal dynamics for reservoir computing [8]. Monolithic 2D perovskites exploit ion–exciton coupling to generate persistent photocurrent and photonic synaptic behavior for visual preprocessing and low-power memory [9]. 2D phase-change materials provide non-volatile optical states for reconfigurable photonic memory [10]. Similar logic appears in ferroelectric field-effect transistors (FETs), memtransistors and memristor arrays, where a sensing event writes or updates a local conductance state.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2026-07-17T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "High‐Precision In‐Sensor Computing Reaching Up to 10 Bits - Guo - 2026 - Advanced Materials - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202519096",
+        "content": "To overcome this, we introduce a polarization energy focusing strategy, enabled by a tailored compositional distribution of ferroelectric and semiconductor materials. This approach yields the first in-sensor computing device with reconfigurable precision reaching 10 bits.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2026-02-22T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "In-Sensor Computing: Materials, Devices, and Integration Technologies - PolyU Scholars Hub",
+        "url": "https://research.polyu.edu.hk/en/publications/in-sensor-computing-materials-devices-and-integration-technologie/",
+        "content": "Wan, T., Shao, B., Ma, S., Zhou, Y., Li, Q., & Chai, Y. (Accepted/In press). In-Sensor Computing: Materials, Devices, and Integration Technologies. Advanced Materials, Article 2203830.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Optoelectronic Devices for In‐Sensor Computing - Ren - 2025 - Advanced Materials - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202407476",
+        "content": "Recently, optical phase change materials have drawn much attention for tuning optical phase and intensity with nonvolatile performance, thereby bringing about the near-zero-power-consumption computing.[26] Nowadays, nonvolatile optical devices with large scale for optical matrix are usually achieved by integrating phase change material with microheaters, such as TiNx and Si p-i-n junction onto optical waveguide.[27-29]",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2024-07-14T00:00:00",
+        "doi": null
+      }
+    ],
+    "seconds": 1.14
+  },
+  {
+    "name": "google_en",
+    "query": "in-sensor computing materials",
+    "engines": "google",
+    "category": "general",
+    "language": "en",
+    "at": "2026-09-14T09:26:05.731266+00:00",
+    "status": 200,
+    "count": 23,
+    "unresponsive_engines": [
+      [
+        "duckduckgo",
+        "CAPTCHA"
+      ]
+    ],
+    "results": [
+      {
+        "title": "In‐Sensor Computing: Materials, Devices, and Integration Technologies - Wan - 2023 - Advanced Materials - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202203830",
+        "content": "Here, the hardware implementation of the in-sensor computing paradigm at the device and array levels is discussed. The physical mechanisms that lead to unique sensory response characteristics and their corresponding computing functions are illustrated. In particular, bioinspired device characteristics enable the implementation of the functionalities of neuromorphic computation.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-07-09T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "In‐Sensor Computing: Materials, Devices, and Integration ...",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/abs/10.1002/adma.202203830",
+        "content": "Jul 9, 2022 · The in-sensor computing paradigm reduces data transfer and also decreases the high computing complexity by processing data locally.",
+        "engine": "google",
+        "engines": [
+          "google"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Emerging 2D materials hardware for in-sensor computing",
+        "url": "https://pubs.rsc.org/nh/article/10/2/205/856608/Emerging-2D-materials-hardware-for-in-sensor",
+        "content": "In-sensor computing devices leveraging 2D material transistors and memristors. By integrating 2D materials such as graphene, MXenes, and transition metal ...",
+        "engine": "google",
+        "engines": [
+          "google"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "In-Sensor Computing: Materials, Devices, and Integration ...",
+        "url": "https://europepmc.org/article/med/35808962",
+        "content": "The in-sensor computing paradigm reduces data transfer and also decreases the high computing complexity by processing data locally.",
+        "engine": "google",
+        "engines": [
+          "google"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "[PDF] A wearable in-sensor computing platform based on stretchable ...",
+        "url": "https://wise.hku.hk/wp-content/uploads/2026/01/A-wearable-in-sensor-computing-platform-based-on-stretchable-organic-electrochemical-transistors.pdf",
+        "content": "Oct 2, 2024 · Organic electrochemical transistors could be used in in-sensor computing and wearable healthcare applications.",
+        "engine": "google",
+        "engines": [
+          "google"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Near-sensor and in-sensor computing - Research Communities",
+        "url": "https://communities.springernature.com/posts/near-sensor-and-in-sensor-computing",
+        "content": "Nov 18, 2020 · We examine the concept of near-sensor and in-sensor computing paradigms and define them according to their physical placements between sensory ...",
+        "engine": "google",
+        "engines": [
+          "google"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Emerging 2D materials hardware for in-sensor computing - PubMed",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/39555812/",
+        "content": "The advent of the novel in-sensor/near-sensor computing paradigm significantly eliminates the need for frequent data transfer between sensory terminals and processing units by integrating sensing and computing functions into a single device. This approach surpasses the traditional configuration of separate sensing and processing units, thereby greatly simplifying system complexity. Two-dimensional materials (2DMs) show immense promise for implementing in-sensor computing systems owing to their exceptional material properties and the flexibility they offer in designing innovative device architectures with heterostructures.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2025-01-27T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "In-Sensor Computing: Materials, Devices, and Integration Technologies - PolyU Scholars Hub",
+        "url": "https://research.polyu.edu.hk/en/publications/in-sensor-computing-materials-devices-and-integration-technologie/",
+        "content": "Wan, T., Shao, B., Ma, S., Zhou, Y., Li, Q., & Chai, Y. (Accepted/In press). In-Sensor Computing: Materials, Devices, and Integration Technologies. Advanced Materials, Article 2203830.",
+        "engine": "brave",
+        "engines": [
+          "google",
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Two-dimensional material-based devices for in-sensor computing | npj Unconventional Computing",
+        "url": "https://www.nature.com/articles/s44335-025-00034-4",
+        "content": "In-sensor computing (ISC) integrates sensing, memory, and processing at the point of data acquisition, enabling real-time, low-power operation. Two-dimensional (2D) materials offer unique advantages for ISC due to their atomic thickness and ...",
+        "engine": "brave",
+        "engines": [
+          "google",
+          "brave"
+        ],
+        "publishedDate": "2025-08-04T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "(PDF) In‐Sensor Computing: Materials, Devices, and Integration Technologies",
+        "url": "https://www.researchgate.net/publication/361866280_In-Sensor_Computing_Materials_Devices_and_Integration_Technologies",
+        "content": "design among device, array, and system. At the device level, the sensors · with intrinsic computing ability are primarily based on emerging mate- rials, whereas selector devices are based on silicon. The integration of dif- ferent materials needs careful investigation.",
+        "engine": "brave",
+        "engines": [
+          "google",
+          "brave"
+        ],
+        "publishedDate": "2022-07-09T00:00:00",
+        "doi": null
+      }
+    ],
+    "seconds": 1.02
+  },
+  {
+    "name": "bing_news",
+    "query": "感算一体",
+    "engines": "bing news",
+    "category": "news",
+    "language": "zh-CN",
+    "at": "2026-09-14T09:26:09.752283+00:00",
+    "status": 200,
+    "count": 34,
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "传感器芯片正以“感算一体”与定制化突破机器人感知边界",
+        "url": "https://www.eet-china.com/mp/a469438.html",
+        "content": "随着机器人技术从工业自动化向服务、医疗、特种作业等多领域深度渗透，传感器作为机器人的\"感知器官\"，其性能直接决定了机器人的环境认知、精准控制与自主决策能力。而传感器芯片作为核心部件，更是成为影响机器人响应速度、精度、功耗及稳定性的 ...",
+        "engine": "google news",
+        "engines": [
+          "google news",
+          "duckduckgo news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "聚焦“感算一体”，地瓜机器人与Bosch Sensortec达成合作",
+        "url": "https://www.gasgoo.com/robot/news/70466237-%E8%81%9A%E7%84%A6-%E6%84%9F%E7%AE%97%E4%B8%80%E4%BD%93-%E5%9C%B0%E7%93%9C%E6%9C%BA%E5%99%A8%E4%BA%BA%E4%B8%8Ebosch/",
+        "content": "gasgoo.com / 1 个月前",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "电子系方璐课题组在感算一体全光机器视觉研究领域取得新进展",
+        "url": "https://www.tsinghua.edu.cn/info/1175/112158.htm",
+        "content": "清华大学 / 27 个月前",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "亦庄造感存算芯片入选“芯片界的奥林匹克”",
+        "url": "https://www.ncsti.gov.cn/kjdt/scyq/bjjjjskfq/jkdt/202512/t20251219_232739.html",
+        "content": "国际科技创新中心 / 8 个月前",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "对话上交大程远：AI的终局不在云端，而在“感算一体”的物理世界",
+        "url": "https://www.mittrchina.com/news/detail/16315",
+        "content": "麻省理工科技评论 / 4 个月前",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "感存算一体芯片助力端侧智能传感—论文",
+        "url": "https://news.sciencenet.cn/htmlpaper/2025/5/20255209401592133101.shtm",
+        "content": "科学网—新闻 / 15 个月前",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "集成电路学院团队研制感存算一体化光电忆阻器阵列 实现多模态智能视觉信息处理",
+        "url": "https://www.tsinghua.edu.cn/info/1175/115234.htm",
+        "content": "清华大学 / 21 个月前",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "黑芝麻智能与天翼交通达成战略合作，发布本土化通感算一体机",
+        "url": "https://chejiahao.autohome.com.cn/info/25348651",
+        "content": "汽车之家 / 4 个月前",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "微光集电“感算一体”CMOS图像传感器荣获“中国芯”优秀技术创新产品奖",
+        "url": "https://www.eet-china.com/mp/a454628.html",
+        "content": "电子工程专辑 / 9 个月前",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "专注于神经拟态感存算一体芯片研发，「九天睿芯」获亿元级A轮融资",
+        "url": "https://www.36kr.com/p/1402055980909955",
+        "content": "打破神经拟态学术研究与可落地性的鸿沟, 九天睿芯成为首家研发出最小最低功耗的神经拟态感存算一体商业芯片 36氪获悉，九天睿芯近日获亿元级A轮融资，该轮融资由韦豪创芯和浦东科创联合领投，华义创投，磐缠投资以及上海物枢跟投；去年获陆奇博士奇绩创坛Pre-A轮融资。九天睿芯CEO刘洪杰告诉36氪，此轮融资主要用于新产品研发和人员扩充的工作。 九天睿芯2018年创立于深圳，在成都、瑞士、上海设有分部。公司",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2021-09-16T23:59:00",
+        "doi": null
+      }
+    ],
+    "seconds": 2.06
+  },
+  {
+    "name": "google_news",
+    "query": "感算一体",
+    "engines": "google news",
+    "category": "news",
+    "language": "zh-CN",
+    "at": "2026-09-14T09:26:14.812569+00:00",
+    "status": 200,
+    "count": 34,
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "传感器芯片正以“感算一体”与定制化突破机器人感知边界",
+        "url": "https://www.eet-china.com/mp/a469438.html",
+        "content": "随着机器人技术从工业自动化向服务、医疗、特种作业等多领域深度渗透，传感器作为机器人的\"感知器官\"，其性能直接决定了机器人的环境认知、精准控制与自主决策能力。而传感器芯片作为核心部件，更是成为影响机器人响应速度、精度、功耗及稳定性的 ...",
+        "engine": "google news",
+        "engines": [
+          "google news",
+          "duckduckgo news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "聚焦“感算一体”，地瓜机器人与Bosch Sensortec达成合作",
+        "url": "https://www.gasgoo.com/robot/news/70466237-%E8%81%9A%E7%84%A6-%E6%84%9F%E7%AE%97%E4%B8%80%E4%BD%93-%E5%9C%B0%E7%93%9C%E6%9C%BA%E5%99%A8%E4%BA%BA%E4%B8%8Ebosch/",
+        "content": "gasgoo.com / 1 个月前",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "电子系方璐课题组在感算一体全光机器视觉研究领域取得新进展",
+        "url": "https://www.tsinghua.edu.cn/info/1175/112158.htm",
+        "content": "清华大学 / 27 个月前",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "亦庄造感存算芯片入选“芯片界的奥林匹克”",
+        "url": "https://www.ncsti.gov.cn/kjdt/scyq/bjjjjskfq/jkdt/202512/t20251219_232739.html",
+        "content": "国际科技创新中心 / 8 个月前",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "对话上交大程远：AI的终局不在云端，而在“感算一体”的物理世界",
+        "url": "https://www.mittrchina.com/news/detail/16315",
+        "content": "麻省理工科技评论 / 4 个月前",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "感存算一体芯片助力端侧智能传感—论文",
+        "url": "https://news.sciencenet.cn/htmlpaper/2025/5/20255209401592133101.shtm",
+        "content": "科学网—新闻 / 15 个月前",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "集成电路学院团队研制感存算一体化光电忆阻器阵列 实现多模态智能视觉信息处理",
+        "url": "https://www.tsinghua.edu.cn/info/1175/115234.htm",
+        "content": "清华大学 / 21 个月前",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "黑芝麻智能与天翼交通达成战略合作，发布本土化通感算一体机",
+        "url": "https://chejiahao.autohome.com.cn/info/25348651",
+        "content": "汽车之家 / 4 个月前",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "微光集电“感算一体”CMOS图像传感器荣获“中国芯”优秀技术创新产品奖",
+        "url": "https://www.eet-china.com/mp/a454628.html",
+        "content": "电子工程专辑 / 9 个月前",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "专注于神经拟态感存算一体芯片研发，「九天睿芯」获亿元级A轮融资",
+        "url": "https://www.36kr.com/p/1402055980909955",
+        "content": "打破神经拟态学术研究与可落地性的鸿沟, 九天睿芯成为首家研发出最小最低功耗的神经拟态感存算一体商业芯片 36氪获悉，九天睿芯近日获亿元级A轮融资，该轮融资由韦豪创芯和浦东科创联合领投，华义创投，磐缠投资以及上海物枢跟投；去年获陆奇博士奇绩创坛Pre-A轮融资。九天睿芯CEO刘洪杰告诉36氪，此轮融资主要用于新产品研发和人员扩充的工作。 九天睿芯2018年创立于深圳，在成都、瑞士、上海设有分部。公司",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2021-09-16T23:59:00",
+        "doi": null
+      }
+    ],
+    "seconds": 0.49
+  },
+  {
+    "name": "ddg_news",
+    "query": "in-sensor computing",
+    "engines": "duckduckgo news",
+    "category": "news",
+    "language": "en",
+    "at": "2026-09-14T09:26:18.293603+00:00",
+    "status": 200,
+    "count": 14,
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "Spin-based in-sensor computing magnetic tactile sensor for rapid identification of underwater targets",
+        "url": "https://www.nature.com/articles/s41378-026-01423-w",
+        "content": "Nature / 3 weeks ago",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Reconfigurable In-Sensor Computing Memristor for Olfactory SNN and Reservoir Hybrid Neuromorphic Computing",
+        "url": "https://spj.science.org/doi/10.34133/research.1071",
+        "content": "Science Partner Journals / 7 months ago",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Two-terminal β-Ga2O3 photo-synapse for diversified in-sensor computing via self-trapped holes engineering",
+        "url": "https://www.eurekalert.org/news-releases/1142726",
+        "content": "EurekAlert! / 1 week ago",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "photo-synapse for diversified in-sensor computing via self-trapped holes engineering",
+        "url": "https://www.nature.com/articles/s41377-026-02298-2",
+        "content": "Nature / 2 months ago",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Nanosecond-latency all-optical fiber sensing with in-sensor computing | Light: Science & Applications",
+        "url": "https://www.nature.com/articles/s41377-026-02265-x",
+        "content": "Nature / 3 months ago",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Microinterventional in-sensor computing system for real-time metabolic health assessment",
+        "url": "https://www.nature.com/articles/s41467-026-72520-7",
+        "content": "Nature / 4 months ago",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "AI-enabled flexible electronic systems via near-sensor and in-sensor computing",
+        "url": "https://www.nature.com/articles/s41528-026-00544-6",
+        "content": "Nature / 6 months ago",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Self-reconfigurable polarization perception in dual-anisotropy heterostructures for high-dimensional in-sensor computing",
+        "url": "https://www.nature.com/articles/s44460-026-00057-9",
+        "content": "Nature / 5 months ago",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Attention-driven in-sensor selective computing",
+        "url": "https://www.nature.com/articles/s44460-026-00114-3",
+        "content": "Nature / 1 month ago",
+        "engine": "google news",
+        "engines": [
+          "google news"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Achieving energy-efficient in-Sensor computing via ferroelectric reconfigurable homojunctions",
+        "url": "https://www.eurekalert.org/news-releases/1138477",
+        "content": "Conventional CMOS vision systems suffer from severe power consumption and data latency due to the physical separation of sensing and processing units. While in-sensor computing architectures offer a promising solution by integrating processing units ...",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2026-08-03T00:01:00",
+        "doi": null
+      }
+    ],
+    "seconds": 0.7
+  },
+  {
+    "name": "crossref",
+    "query": "in-sensor computing",
+    "engines": "crossref",
+    "category": "science",
+    "language": "en",
+    "at": "2026-09-14T09:26:21.999784+00:00",
+    "status": 200,
+    "count": 20,
+    "unresponsive_engines": [
+      [
+        "arxiv",
+        "too many requests"
+      ]
+    ],
+    "results": [
+      {
+        "title": "Near-sensor and In-sensor Computing (Bioinspired In-Sensor Computing Devices for Visual Adaptation)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_3",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_3"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing (Multimodal Sensory Computing)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_9",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_9"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing (Short-Term Plasticity in 2D Materials for Neuromorphic Computing)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_2",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_2"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing (Neural Computing with Photonic Media)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_8",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_8"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6"
+      },
+      {
+        "title": "Distributed Computing Framework for Underwater Acoustic Sensor Networks",
+        "url": "http://ieeexplore.ieee.org/document/6569448/",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2013-05-01T01:00:00",
+        "doi": "10.1109/dcoss.2013.76"
+      },
+      {
+        "title": "Secure Semantic Sensor Web and Pervasive Computing",
+        "url": "http://ieeexplore.ieee.org/document/5504631/",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2010-01-01T00:00:00",
+        "doi": "10.1109/sutc.2010.75"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing (Neuromorphic Computing Based on Memristor Dynamics)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_1",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_1"
+      },
+      {
+        "title": "Journal of Sensor and Cloud Computing",
+        "url": "https://matjournals.net/engineering/index.php/JOSCC/about",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": null,
+        "doi": "10.46610/joscc"
+      },
+      {
+        "title": "IEEE International Conference on Sensor Networks, Ubiquitous, and Trustworthy Computing - Title",
+        "url": "http://ieeexplore.ieee.org/document/1636144/",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2006-01-01T00:00:00",
+        "doi": "10.1109/sutc.2006.1636144"
+      }
+    ],
+    "seconds": 2.64
+  },
+  {
+    "name": "arxiv",
+    "query": "in-sensor computing",
+    "engines": "arxiv",
+    "category": "science",
+    "language": "en",
+    "at": "2026-09-14T09:26:27.638370+00:00",
+    "status": 200,
+    "count": 20,
+    "unresponsive_engines": [
+      [
+        "arxiv",
+        "Suspended: too many requests"
+      ]
+    ],
+    "results": [
+      {
+        "title": "Near-sensor and In-sensor Computing (Bioinspired In-Sensor Computing Devices for Visual Adaptation)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_3",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_3"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing (Multimodal Sensory Computing)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_9",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_9"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing (Short-Term Plasticity in 2D Materials for Neuromorphic Computing)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_2",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_2"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing (Neural Computing with Photonic Media)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_8",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_8"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6"
+      },
+      {
+        "title": "Distributed Computing Framework for Underwater Acoustic Sensor Networks",
+        "url": "http://ieeexplore.ieee.org/document/6569448/",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2013-05-01T01:00:00",
+        "doi": "10.1109/dcoss.2013.76"
+      },
+      {
+        "title": "Secure Semantic Sensor Web and Pervasive Computing",
+        "url": "http://ieeexplore.ieee.org/document/5504631/",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2010-01-01T00:00:00",
+        "doi": "10.1109/sutc.2010.75"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing (Neuromorphic Computing Based on Memristor Dynamics)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_1",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_1"
+      },
+      {
+        "title": "Journal of Sensor and Cloud Computing",
+        "url": "https://matjournals.net/engineering/index.php/JOSCC/about",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": null,
+        "doi": "10.46610/joscc"
+      },
+      {
+        "title": "IEEE International Conference on Sensor Networks, Ubiquitous, and Trustworthy Computing - Title",
+        "url": "http://ieeexplore.ieee.org/document/1636144/",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2006-01-01T00:00:00",
+        "doi": "10.1109/sutc.2006.1636144"
+      }
+    ],
+    "seconds": 1.56
+  }
+]

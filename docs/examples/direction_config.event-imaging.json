@@ -1,0 +1,17 @@
+{
+  "template_id": "event-imaging",
+  "keywords": [
+    "event camera",
+    "event-based vision",
+    "neuromorphic",
+    "computational imaging",
+    "image quality assessment",
+    "image enhancement"
+  ],
+  "arxiv_categories": ["cs.CV", "eess.IV", "cs.AI", "cs.RO"],
+  "sources": {
+    "semantic_scholar": true,
+    "pubmed": false
+  },
+  "tracks": ["event", "imaging"]
+}

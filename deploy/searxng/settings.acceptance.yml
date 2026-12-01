@@ -1,0 +1,18 @@
+use_default_settings:
+  engines:
+    keep_only: [duckduckgo, brave, duckduckgo news]
+search:
+  formats: [html, json]
+  autocomplete: ""
+server:
+  limiter: false
+  public_instance: false
+valkey:
+  url: valkey://redis:6379/1
+outgoing:
+  pool_connections: 4
+  retries: 0
+  request_timeout: 12.0
+  max_request_timeout: 20.0
+  proxies:
+    all://: [http://acceptance-relay:17897]

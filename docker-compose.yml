@@ -1,0 +1,157 @@
+name: research-radar
+
+x-backend: &backend
+  build:
+    context: .
+    dockerfile: backend/Dockerfile
+  image: persona-radar-backend:local
+  env_file:
+    - path: ./backend/.env
+      required: false
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  volumes:
+    - research_direction_uploads:/app/data/research_directions
+    - lab_direction_uploads:/app/data/lab_directions
+    - topic_knowledge_uploads:/app/data/topic_knowledge
+    - paper_review_documents:/app/data/paper_reviews
+    - support_uploads:/app/data/support
+  environment:
+    DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-research_radar}:${POSTGRES_PASSWORD:-research_radar_dev}@postgres:5432/${POSTGRES_DB:-research_radar}
+    REDIS_URL: redis://redis:6379/0
+    CELERY_BROKER_URL: redis://redis:6379/1
+    CELERY_RESULT_BACKEND: redis://redis:6379/2
+
+x-after-backend: &after-backend
+  backend:
+    condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-research_radar}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-research_radar_dev}"
+      POSTGRES_USER: "${POSTGRES_USER:-research_radar}"
+    ports:
+      - "${RADAR_BIND_HOST:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${RADAR_BIND_HOST:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - redis_data:/data
+
+  backend:
+    <<: *backend
+    networks: [default, fetch]
+    command:
+      - /bin/sh
+      - -ec
+      - alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+    restart: unless-stopped
+    ports:
+      - "${RADAR_BIND_HOST:-127.0.0.1}:${API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+  celery-worker:
+    <<: *backend
+    networks: [default, fetch]
+    command:
+      ["celery", "-A", "app.workers.celery_app:celery_app", "worker",
+       "--queues=core,llm,topic_research", "--loglevel=INFO",
+       "--concurrency=${CORE_WORKER_CONCURRENCY:-2}"]
+    restart: unless-stopped
+    depends_on: *after-backend
+    healthcheck:
+      test: ["CMD", "python", "scripts/healthcheck.py", "celery.*worker.*core"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  celery-beat:
+    <<: *backend
+    command: ["celery", "-A", "app.workers.celery_app:celery_app", "beat", "--loglevel=INFO"]
+    restart: unless-stopped
+    depends_on: *after-backend
+    healthcheck:
+      test: ["CMD", "python", "scripts/healthcheck.py", "celery.*beat"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        APP_RELEASE: ${APP_RELEASE:-unknown}
+    image: persona-radar-frontend:local
+    restart: unless-stopped
+    ports:
+      - "${RADAR_BIND_HOST:-127.0.0.1}:${ADMIN_PORT:-3000}:80"
+    depends_on: *after-backend
+
+  celery-knowledge-worker:
+    <<: *backend
+    profiles: [optional]
+    networks: [default, fetch]
+    command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "--queues=knowledge", "--loglevel=INFO", "--concurrency=2"]
+    restart: unless-stopped
+    depends_on: *after-backend
+
+  celery-paper-review-worker:
+    <<: *backend
+    profiles: [optional]
+    networks: [default, fetch]
+    command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "--queues=paper_review", "--loglevel=INFO", "--concurrency=${PAPER_REVIEW_CONCURRENCY:-2}"]
+    restart: unless-stopped
+    depends_on: *after-backend
+
+  feishu_worker:
+    <<: *backend
+    profiles: [optional]
+    command: ["python", "-m", "app.workers.feishu_worker"]
+    restart: on-failure
+    depends_on: *after-backend
+
+networks:
+  default:
+    name: research-radar_default
+  fetch:
+    name: research-radar-fetch
+
+volumes:
+  support_uploads:
+  postgres_data:
+  redis_data:
+  research_direction_uploads:
+  lab_direction_uploads:
+  topic_knowledge_uploads:
+  paper_review_documents:

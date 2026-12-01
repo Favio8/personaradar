@@ -1,0 +1,892 @@
+{
+  "reviewer": "Codex content review",
+  "independent_human_review": "pending user/domain reviewer",
+  "input": "benchmark-reviewed.jsonl",
+  "input_sha256": "166d47a5d8af5d681c9f50bc4fee62163b3667afaa638ba890b17971edde4e96",
+  "criteria": "审核各主题按输出顺序前十条发现记录；元数据、目录、作者简介、只有题目的编者寄语及相近概念不计通过；相关性不等同于已核实每项科学结论。",
+  "reviewed": 100,
+  "accepted": 92,
+  "topics": [
+    {
+      "topic": "感算一体材料与系统",
+      "retrieval_citable_count": 17,
+      "reviewed": 10,
+      "accepted": 10,
+      "entries": [
+        {
+          "id": 1,
+          "title": "Analogue Memristor Based Electrical PRISM for Unified Near Sensor Computing Applications",
+          "url": "https://doi.org/10.1002/adfm.202530299",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 2,
+          "title": "Hardware-Efficient Stochastic Binary CNN Architectures for Near-Sensor Computing",
+          "url": "https://doi.org/10.3389/fnins.2021.781786",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 3,
+          "title": "Recent Advances in Two-Dimensional Materials for In-Sensor Computing",
+          "url": "https://doi.org/10.3390/aisens2030009",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 4,
+          "title": "Near-sensor and in-sensor computing - Nature Electronics",
+          "url": "https://ira.lib.polyu.edu.hk/bitstream/10397/100199/1/Zhou_Near-Sensor_In-Sensor_Computing.pdf",
+          "evidence_level": "document_excerpt",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 5,
+          "title": "In‐Sensor Computing: Materials, Devices, and Integration Technologies ...",
+          "url": "https://research.polyu.edu.hk/en/publications/in-sensor-computing-materials-devices-and-integration-technologie/",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 6,
+          "title": "Edge intelligence through in-sensor and near-sensor computing for the ...",
+          "url": "https://www.nature.com/articles/s44335-025-00040-6",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 7,
+          "title": "Two-dimensional material-based devices for in-sensor computing",
+          "url": "https://www.nature.com/articles/s44335-025-00034-4",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 8,
+          "title": "Exploring the potential of near-sensor and in-sensor computing systems",
+          "url": "https://techxplore.com/news/2020-12-exploring-potential-near-sensor-in-sensor.html",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 9,
+          "title": "In-sensor computing: A comprehensive review - ScienceDirect",
+          "url": "https://www.sciencedirect.com/science/chapter/edited-volume/pii/B9780443299810000100",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 10,
+          "title": "Achieving energy-efficient in-Sensor computing via ferroelectric reconfigurable homojunctions",
+          "url": "https://www.eurekalert.org/news-releases/1138477",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        }
+      ]
+    },
+    {
+      "topic": "钙钛矿稳定性",
+      "retrieval_citable_count": 24,
+      "reviewed": 10,
+      "accepted": 10,
+      "entries": [
+        {
+          "id": 1,
+          "title": "Perovskite solar cell stability and performance improved by optimizing buffer layers",
+          "url": "https://doi.org/10.1063/10.0001010",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 2,
+          "title": "北京化工大学研究成果——钙钛矿太阳能电池光稳定性：挑战 ...",
+          "url": "https://zhuanlan.zhihu.com/p/2077771646023344645",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 3,
+          "title": "Stability Challenges for a Highly Efficient Perovskite/Silicon Tandem Solar Cell: A Review",
+          "url": "https://doi.org/10.1002/solr.202300967",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 4,
+          "title": "钙钛矿太阳能电池稳定性因素及封装可靠性提升 - 知乎",
+          "url": "https://zhuanlan.zhihu.com/p/1931410459212363389",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 5,
+          "title": "Big data driven perovskite solar cell stability analysis",
+          "url": "https://doi.org/10.1038/s41467-022-35400-4",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 6,
+          "title": "北京化工大学谭占鳌教授、于润楠副教授团队—钙钛矿太阳能 ...",
+          "url": "https://paper.sciencenet.cn/htmlpaper/2026/7/202671014551436152832.shtm",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 7,
+          "title": "Improve Perovskite Solar Cell Stability and Efficiency via Multifunctional Multiple‐Ring Aromatic Dopant Passivation",
+          "url": "https://doi.org/10.1002/solr.202300163",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 8,
+          "title": "最新Science!环境学院赵一新教授团队AI4S赋能钙钛矿太阳 ...",
+          "url": "https://sese.sjtu.edu.cn/post/detail/3373",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 9,
+          "title": "Enhancing Perovskite Solar Cell Stability by TCO Layer Presence Beneath MACl-Doped Perovskites",
+          "url": "https://doi.org/10.3390/cryst15020152",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 10,
+          "title": "钙钛矿电池一场由资本驱动建立在沙滩上的概念狂欢!",
+          "url": "https://finance.sina.com.cn/roll/2026-09-10/doc-iniriaew8533086.shtml",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        }
+      ]
+    },
+    {
+      "topic": "固态电池",
+      "retrieval_citable_count": 21,
+      "reviewed": 10,
+      "accepted": 10,
+      "entries": [
+        {
+          "id": 1,
+          "title": "Solid-state electrolyte - Wikipedia",
+          "url": "https://en.wikipedia.org/wiki/Solid-state_electrolyte",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 2,
+          "title": "一文读懂固态电池的界面问题及解决方案 - 知乎",
+          "url": "https://zhuanlan.zhihu.com/p/1919103929897161736",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 3,
+          "title": "Understanding solid-state battery electrolytes using atomistic ... - Nature",
+          "url": "https://www.nature.com/articles/s41578-025-00817-y",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 4,
+          "title": "固态大牛最新Chem.Rev.综述：固态电池中的电极和界面!",
+          "url": "https://www.eet-china.com/mp/a380842.html",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 5,
+          "title": "Solid-state electrolytes for next-generation Batteries: Recent advances ...",
+          "url": "https://www.sciencedirect.com/science/article/pii/S0378775325017069",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 6,
+          "title": "全固态电池界面的研究进展 - 物理化学学报",
+          "url": "https://www.whxb.pku.edu.cn/article/2021/1000-6818/WHXB202007070.shtml",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 7,
+          "title": "Fundamentals of inorganic solid-state electrolytes for batteries",
+          "url": "https://www.nature.com/articles/s41563-019-0431-3",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 8,
+          "title": "2026世界动力电池大会｜\"现在是硬推着往前走\"：全固态电池量产 ...",
+          "url": "https://finance.sina.com.cn/roll/2026-09-05/doc-iniqsvkk0759379.shtml",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 9,
+          "title": "Kentucky plant breaks ground to make solid-state battery electrolyte for 300,000 EVs",
+          "url": "https://www.msn.com/en-us/autos/general/kentucky-plant-breaks-ground-to-make-solid-state-battery-electrolyte-for-300-000-evs/ar-AA2biuKl",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 10,
+          "title": "奇瑞固态电池突然改口：2027不再谈\"量产\"了？",
+          "url": "https://news.qq.com/rain/a/20260904A0BKEU00",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        }
+      ]
+    },
+    {
+      "topic": "柔性传感",
+      "retrieval_citable_count": 22,
+      "reviewed": 10,
+      "accepted": 10,
+      "entries": [
+        {
+          "id": 1,
+          "title": "Flexible pressure sensor based on thermoplastic polyurethane/polyvinylidene fluoride nanofiber membranes",
+          "url": "https://doi.org/10.1166/mex.2024.2660",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 2,
+          "title": "柔性电子 — ACS Nano | 柔性传感器技术路线图（综述 ...",
+          "url": "https://zhuanlan.zhihu.com/p/683654685",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 3,
+          "title": "A Flexible, Transparent, Ultralow Detection Limit Capacitive Pressure Sensor",
+          "url": "https://doi.org/10.1002/admi.202200015",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 4,
+          "title": "柔性电子 ⑤ ~ 细分领域 之 柔性传感器 - 知乎",
+          "url": "https://zhuanlan.zhihu.com/p/532253528",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 5,
+          "title": "A Graphene-Based Flexible Pressure Sensor with Applications to Plantar Pressure Measurement and Gait Analysis",
+          "url": "https://doi.org/10.3390/ma10091068",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 6,
+          "title": "柔性传感器的常用材料有哪些？-传感器专家网",
+          "url": "https://www.sensorexpert.com.cn/article/410390.html",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 7,
+          "title": "Low‐Temperature Bending Fatigue of MXene/PDMS Flexible Pressure Sensor",
+          "url": "https://doi.org/10.1002/admi.202201463",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 8,
+          "title": "福莱新材 | 柔性传感",
+          "url": "http://flexible-sensors.fulai.com.cn/",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 9,
+          "title": "Highly Sensitive and Breathability Flexible Piezoresistive Pressure Sensor Based on Xylon",
+          "url": "https://doi.org/10.1002/admt.202400035",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 10,
+          "title": "精华汇编|国产柔性传感器突围战：哪些公司值得关注？",
+          "url": "https://news.qq.com/rain/a/20260303A05AUF00",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        }
+      ]
+    },
+    {
+      "topic": "二维半导体",
+      "retrieval_citable_count": 22,
+      "reviewed": 10,
+      "accepted": 9,
+      "entries": [
+        {
+          "id": 1,
+          "title": "Combination of Polymer Gate Dielectric and Two-Dimensional Semiconductor for Emerging Field-Effect Transistors",
+          "url": "https://doi.org/10.3390/polym15061395",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 2,
+          "title": "硅基二维半导体材料与器件重大项目专题简介",
+          "url": "https://cdn.sciengine.com/doi/pdf/C5115F9C02A94B6C97FD9439B93008AE",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 3,
+          "title": "Operating principles of vertical transistors based on monolayer two-dimensional semiconductor heterojunctions",
+          "url": "https://doi.org/10.1063/1.4890084",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 4,
+          "title": "二维晶体管_百度百科",
+          "url": "https://baike.baidu.com/item/%E4%BA%8C%E7%BB%B4%E6%99%B6%E4%BD%93%E7%AE%A1/63951078",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 5,
+          "title": "Modeling of anisotropic two-dimensional materials monolayer HfS2 and phosphorene metal-oxide semiconductor field effect transistors",
+          "url": "https://doi.org/10.1063/1.4921806",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 6,
+          "title": "二维半导体晶体管与集成电路研究进展",
+          "url": "http://journal.nudt.edu.cn/gfkjdxxb/article/html/20260310",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 7,
+          "title": "Two-dimensional quantum effects in “ultimate” nanoscale metal-oxide-semiconductor field-effect transistors",
+          "url": "https://doi.org/10.1063/1.3039959",
+          "evidence_level": "abstract",
+          "accepted": false,
+          "reason": "研究硅器件二维量子模拟，不是二维层状半导体材料，属于相近概念误匹配。"
+        },
+        {
+          "id": 8,
+          "title": "二维晶体管路线图 - 知乎",
+          "url": "https://zhuanlan.zhihu.com/p/81894158431",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 9,
+          "title": "Thin film transistors based on two dimensional graphene and graphene/semiconductor heterojunctions",
+          "url": "https://doi.org/10.1039/c6ra27674a",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 10,
+          "title": "【深度解析】二维半导体晶体管：突破摩尔定律的下一代集成 ...",
+          "url": "https://blog.csdn.net/weixin_28731223/article/details/159909363",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        }
+      ]
+    },
+    {
+      "topic": "光子计算",
+      "retrieval_citable_count": 22,
+      "reviewed": 10,
+      "accepted": 10,
+      "entries": [
+        {
+          "id": 1,
+          "title": "Spatial photonic Ising machine: an emerging free-space optical computing architecture [Invited]",
+          "url": "https://doi.org/10.1364/ao.589243",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 2,
+          "title": "【中国科学报】超高并行光计算芯片\"流星一号\"研制成功",
+          "url": "https://www.cas.cn/cm/202506/t20250625_5074327.shtml",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 3,
+          "title": "End-to-end switchless architecture for fault-tolerant photonic quantum computing",
+          "url": "https://doi.org/10.22331/q-2025-07-14-1796",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 4,
+          "title": "260皮秒定乾坤!我国成功研制新型光计算芯片：计算速度突破1.92TOPS",
+          "url": "https://news.17173.com/content/04072026/130316302.shtml",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 5,
+          "title": "Recent Progress of Neuromorphic Computing Based on Silicon Photonics: Electronic–Photonic Co-Design, Device, and Architecture",
+          "url": "https://doi.org/10.3390/photonics9100698",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 6,
+          "title": "将光与极薄半导体中电子\"绑定\"，可进行计算的混合光物质粒子造出",
+          "url": "https://www.xinhuanet.com/liangzi/20260519/e76e41a48be140aabe0ba863f3ccfd26/c.html",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 7,
+          "title": "Model-free optimization and parallel architecture towards monolithic-hybrid-photonic-electronic reservoir computing",
+          "url": "https://doi.org/10.1364/oe.585815",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 8,
+          "title": "片上光子计算新突破 中国科学家造出全新拓扑光子高速路",
+          "url": "https://news.17173.com/content/07232026/090137716.shtml",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 9,
+          "title": "Intrinsic On‐Chip Negative Weight Encoding via Cascaded Microring Architecture for Photonic Computing",
+          "url": "https://doi.org/10.1002/lpor.71402",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 10,
+          "title": "光子存内计算芯片首发，256乘256矩阵规模创全球算力密度之最",
+          "url": "https://www.sohu.com/a/1072495819_122941051",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        }
+      ]
+    },
+    {
+      "topic": "存内计算",
+      "retrieval_citable_count": 22,
+      "reviewed": 10,
+      "accepted": 10,
+      "entries": [
+        {
+          "id": 1,
+          "title": "(Invited) In-Memory Computing with Memristor Circuit Primitives",
+          "url": "https://doi.org/10.1149/ma2020-02312037mtgabs",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 2,
+          "title": "基于新型忆阻器的存内计算原理、研究和挑战 - 知乎",
+          "url": "https://zhuanlan.zhihu.com/p/108874936",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 3,
+          "title": "Halide Perovskite Memristor Crossbar Arrays for Low Voltage in Memory Computing",
+          "url": "https://doi.org/10.1002/admi.202500729",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 4,
+          "title": "存内领域前沿,基于忆阻器的存内计算----浅析忆阻存内计算 ...",
+          "url": "https://cloud.tencent.com/developer/article/2404659",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 5,
+          "title": "In-Memory-Computing Realization with a Photodiode/Memristor Based Vision Sensor",
+          "url": "https://doi.org/10.3390/ma14185223",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 6,
+          "title": "忆阻器存内计算：跨层协同设计破解ai芯片能效瓶颈-csdn博客",
+          "url": "https://blog.csdn.net/weixin_31355483/article/details/161355879",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 7,
+          "title": "AI enabled lead-free halide perovskite memristor crossbar arrays for energy efficient in-memory computing",
+          "url": "https://doi.org/10.1039/d5ma00844a",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 8,
+          "title": "一种基于忆阻器的高效深度可分离卷积存内计算系统级芯片",
+          "url": "https://www.ebiotrade.com/newsf/2026-6/20260610000930715.htm",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 9,
+          "title": "CMOS-Compatible AlScN Memristor on Silicon Exhibiting Short-Term Memory for Reservoir Computing",
+          "url": "https://doi.org/10.3390/biomimetics11080519",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 10,
+          "title": "北大相变忆阻器神经动力学芯片2.12ms与复旦光电脉冲架构双突破，类 ...",
+          "url": "https://www.sohu.com/a/1074892760_122917591",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        }
+      ]
+    },
+    {
+      "topic": "机器人触觉",
+      "retrieval_citable_count": 22,
+      "reviewed": 10,
+      "accepted": 9,
+      "entries": [
+        {
+          "id": 1,
+          "title": "Tactile sensing in intelligent robotic manipulation – a review",
+          "url": "https://doi.org/10.1108/01439910510573318",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 2,
+          "title": "基于机器视觉的四足机器人目标识别与跟随系统设计",
+          "url": "https://doi.org/10.33142/sca.v6i9.9964",
+          "evidence_level": "abstract",
+          "accepted": false,
+          "reason": "主要讨论机器视觉目标识别与跟随，没有触觉感知证据。"
+        },
+        {
+          "id": 3,
+          "title": "Applications and Challenges of Tactile Sensing Technology in Robotic Grasping",
+          "url": "https://doi.org/10.54254/2755-2721/2026.gu33613",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 4,
+          "title": "2026年机器人触觉传感器技术与功能解析 - 知乎",
+          "url": "https://zhuanlan.zhihu.com/p/2005331335414310553",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 5,
+          "title": "A Review of Bioinspired Tactile Sensing Systems for Intelligent Robotic Interaction",
+          "url": "https://doi.org/10.54254/2755-2721/2025.ch24536",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 6,
+          "title": "机器人触觉感知中的数据表示方法综述 - 知乎",
+          "url": "https://zhuanlan.zhihu.com/p/1961465504137999399",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 7,
+          "title": "Vision‐Based Tactile Finger Integrating Fingerpad and Nail Sensing for Robotic Manipulation",
+          "url": "https://doi.org/10.1002/aisy.70526",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 8,
+          "title": "【科技日报】视触觉传感器让机器人学会\"边看边摸\"----中国 ...",
+          "url": "https://www.cas.cn/cm/202608/t20260831_5119354.shtml",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 9,
+          "title": "Multimodal tactile sensing fused with vision for dexterous robotic housekeeping",
+          "url": "https://doi.org/10.1038/s41467-024-51261-5",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 10,
+          "title": "千觉机器人-触觉 点亮物理智能",
+          "url": "https://www.xenserobotics.com/",
+          "evidence_level": "web_text",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        }
+      ]
+    },
+    {
+      "topic": "碳捕集",
+      "retrieval_citable_count": 10,
+      "reviewed": 10,
+      "accepted": 8,
+      "entries": [
+        {
+          "id": 1,
+          "title": "Membrane materials targeting carbon capture and utilization",
+          "url": "https://www.sciencedirect.com/science/article/pii/S277282342200001X",
+          "evidence_level": "web_text",
+          "accepted": false,
+          "reason": "取得的是作者履历，未取得标题对应的碳捕集研究内容。"
+        },
+        {
+          "id": 2,
+          "title": "A comprehensive review on carbon capturing materials and processes for ...",
+          "url": "https://www.sciencedirect.com/science/article/pii/S2468606924002958",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 3,
+          "title": "Review: membrane materials for carbon capture based on ... - Springer",
+          "url": "https://link.springer.com/article/10.1007/s10853-025-11203-y",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 4,
+          "title": "Carbon capture using membrane-based materials and its utilization ...",
+          "url": "https://link.springer.com/article/10.1007/s11696-021-01674-z",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 5,
+          "title": "From pore chemistry to carbon capture, new COFs push beyond membrane performance limits",
+          "url": "https://phys.org/news/2026-05-pore-chemistry-carbon-capture-cofs.html",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 6,
+          "title": "Scalable graphene membranes could supercharge carbon capture",
+          "url": "https://phys.org/news/2025-04-scalable-graphene-membranes-supercharge-carbon.html",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 7,
+          "title": "Carbon Capture Membrane Technology Moves Closer to Commercialization",
+          "url": "https://www.achrnews.com/articles/161036-carbon-capture-membrane-technology-moves-closer-to-commercialization",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 8,
+          "title": "Carbon Capture Materials Research Report 2025-2030: Development of Bio-Derived and Circular Carbon Capture Materials, Integration of Capture Systems With Utilization and ...",
+          "url": "https://finance.yahoo.com/news/carbon-capture-materials-research-report-091900258.html",
+          "evidence_level": "web_text",
+          "accepted": false,
+          "reason": "商业目录发现记录，不算有效证据。"
+        },
+        {
+          "id": 9,
+          "title": "PDF 基于膜分离的沼气及烟气 Co 捕集技术应用进展",
+          "url": "https://eep1987.com/cn/article/pdf/preview/10.20078/j.eep.20240124.pdf",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 10,
+          "title": "PDF Polymeric membranes in carbon capture, utilization, and storage ...",
+          "url": "https://research.chalmers.se/publication/546317/file/546317_Fulltext.pdf",
+          "evidence_level": "search_snippet",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        }
+      ]
+    },
+    {
+      "topic": "热电材料",
+      "retrieval_citable_count": 7,
+      "reviewed": 10,
+      "accepted": 6,
+      "entries": [
+        {
+          "id": 1,
+          "title": "Special Issue “Recent Advances in Thermoelectric Materials for High Efficiency Energy Conversion and Refrigeration”",
+          "url": "https://doi.org/10.3390/ma15051672",
+          "evidence_level": "abstract",
+          "accepted": false,
+          "reason": "编者寄语说明专刊名称，未给出可用于进展分析的研究内容。"
+        },
+        {
+          "id": 2,
+          "title": "多晶块材热电材料Seebeck系数的晶粒尺寸效应",
+          "url": "https://doi.org/10.1360/csb2009-54-21-3278",
+          "evidence_level": "metadata",
+          "accepted": false,
+          "reason": "只有元数据，未取得可引用内容。"
+        },
+        {
+          "id": 3,
+          "title": "Power Conversion and Its Efficiency in Thermoelectric Materials",
+          "url": "https://doi.org/10.3390/e22080803",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 4,
+          "title": "Efficiency calculation of a thermoelectric generator for investigating the applicability of various thermoelectric materials",
+          "url": "https://doi.org/10.1063/1.4976125",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 5,
+          "title": "Effect of cracking on the thermoelectric conversion efficiency of thermoelectric materials",
+          "url": "https://doi.org/10.1063/1.4974848",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 6,
+          "title": "Energy efficiency of thermoelectric materials: A three-dimensional study",
+          "url": "https://doi.org/10.1063/1.5111559",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 7,
+          "title": "High Efficiency Half‐Heusler Thermoelectric Materials for Energy Harvesting",
+          "url": "https://doi.org/10.1002/aenm.201500588",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 8,
+          "title": "Compromise and Synergy in High‐Efficiency Thermoelectric Materials",
+          "url": "https://doi.org/10.1002/adma.201605884",
+          "evidence_level": "abstract",
+          "accepted": true,
+          "reason": "取得的摘要或正文与该主题直接相关；仅按标明的证据级别使用。"
+        },
+        {
+          "id": 9,
+          "title": "Processing high efficiency functional gradient thermoelectric materials",
+          "url": "https://doi.org/10.1016/j.mtphys.2018.06.001",
+          "evidence_level": "metadata",
+          "accepted": false,
+          "reason": "只有元数据，未取得可引用内容。"
+        },
+        {
+          "id": 10,
+          "title": "Designer Entropy Enables High Thermoelectric Power and Efficiency - Zhang - Interdisciplinary Materials - Wiley Online Library",
+          "url": "https://news.google.com/rss/articles/CBMia0FVX3lxTE02YnplaU56SjFWb1VMbFRvSFJRcGFRbnc5R00wWmZCUEM3Tk9GUE9YbWpzT28zQlJNeExoYmVoOERWS21rTU9KSUNFaXBzYzNITUlkYUdIb3FrenRLbEE3SG5DcVNoZks3V1V3?oc=5",
+          "evidence_level": "metadata",
+          "accepted": false,
+          "reason": "只有元数据，未取得可引用内容。"
+        }
+      ]
+    }
+  ],
+  "precision": 0.92
+}

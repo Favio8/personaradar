@@ -1,0 +1,63 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+*.so
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Python environments
+.venv/
+venv/
+env/
+.conda/
+
+# Local configuration and secrets
+**/.env
+**/.env.*
+!**/.env.example
+
+# Build and package output
+build/
+dist/
+*.egg-info/
+rr-dist.tar.gz
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Frontend output reserved for the future admin UI
+node_modules/
+.next/
+out/
+playwright-report/
+test-results/
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+
+# Local logs and runtime files
+*.log
+*.pid
+/data/
+/app/data/
+/volumes/
+/postgres_data/
+/redis_data/
+/research_direction_uploads/
+/lab_direction_uploads/
+/topic_knowledge_uploads/
+/paper_review_documents/
+/support_uploads/
+/docker-compose.override.yml
+
+# Independent search acceptance secrets and image archives
+deploy/searxng/backend.env
+deploy/searxng/*.tar

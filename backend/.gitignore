@@ -1,0 +1,10 @@
+/.env
+/.env.*
+!/.env.example
+/data/
+/app/data/
+/volumes/
+/postgres_data/
+/redis_data/
+/*_uploads/
+/paper_review_documents/

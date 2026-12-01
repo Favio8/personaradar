@@ -1,0 +1,536 @@
+[
+  {
+    "name": "materials_cn",
+    "query": "感算一体 材料 研究进展",
+    "engines": "brave,duckduckgo",
+    "category": "general",
+    "language": "zh-CN",
+    "at": "2026-09-14T09:30:08.148144+00:00",
+    "status": 200,
+    "count": 0,
+    "actual_engines": [],
+    "unresponsive_engines": [
+      [
+        "brave",
+        "timeout"
+      ],
+      [
+        "duckduckgo",
+        "timeout"
+      ]
+    ],
+    "results": [],
+    "seconds": 12.02
+  },
+  {
+    "name": "systems_cn",
+    "query": "感算一体 系统 架构 进展",
+    "engines": "brave,duckduckgo",
+    "category": "general",
+    "language": "zh-CN",
+    "at": "2026-09-14T09:30:23.157631+00:00",
+    "status": 200,
+    "count": 0,
+    "actual_engines": [],
+    "unresponsive_engines": [
+      [
+        "brave",
+        "Suspended: timeout"
+      ],
+      [
+        "duckduckgo",
+        "Suspended: timeout"
+      ]
+    ],
+    "results": [],
+    "seconds": 0.0
+  },
+  {
+    "name": "materials_en",
+    "query": "in-sensor computing materials",
+    "engines": "brave,duckduckgo",
+    "category": "general",
+    "language": "en",
+    "at": "2026-09-14T09:30:26.162249+00:00",
+    "status": 200,
+    "count": 0,
+    "actual_engines": [],
+    "unresponsive_engines": [
+      [
+        "brave",
+        "timeout"
+      ],
+      [
+        "duckduckgo",
+        "SSL error: certificate validation has failed"
+      ]
+    ],
+    "results": [],
+    "seconds": 12.02
+  },
+  {
+    "name": "systems_en",
+    "query": "near-sensor computing architecture",
+    "engines": "brave,duckduckgo",
+    "category": "general",
+    "language": "en",
+    "at": "2026-09-14T09:30:41.168881+00:00",
+    "status": 200,
+    "count": 20,
+    "actual_engines": [
+      "brave"
+    ],
+    "unresponsive_engines": [
+      [
+        "duckduckgo",
+        "SSL error: certificate validation has failed"
+      ]
+    ],
+    "results": [
+      {
+        "title": "Exploring the potential of near-sensor and in-sensor computing systems",
+        "url": "https://techxplore.com/news/2020-12-exploring-potential-near-sensor-in-sensor.html",
+        "content": "In conventional sensory computing ... In near and in-sensor computing architectures, the distance between sensory and computing units is significantly reduced or eliminated....",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2020-12-21T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "1 Near-sensor and in-sensor computing 1 Feichi Zhou1 and Yang Chai1, * 2",
+        "url": "https://ira.lib.polyu.edu.hk/bitstream/10397/100199/1/Zhou_Near-Sensor_In-Sensor_Computing.pdf",
+        "content": "2 | Illustrations of low-level sensory processing architectures and functions. (a) Low-level ... each channel to obtain clean signals for further processing. (c) Low-level olfactory processing. The ... variation of baseline in the raw sensory data can affect the differentiation of gas types in high-level ... Fig. 3| Near-sensor and in-sensor high-level sensory processing.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "ANSA: Adaptive Near-Sensor Architecture for Dynamic DNN ...",
+        "url": "https://web.eecs.umich.edu/~zhengya/papers/pinkham_tcsi23.pdf",
+        "content": "This work presents ANSA, a near-sensor processor for · AR/VR devices. ANSA targets stacked-chip integration with · the sensor and NVMs to achieve efﬁcient computation over · a range of dynamic workloads and at compact processor · size constraints. We present ANSA’s tile-based architecture",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Near-sensor Computing Using Low-cost Stochastic Circuits | Institute of Computer Architecture and Computer Engineering | University of Stuttgart",
+        "url": "https://www.iti.uni-stuttgart.de/en/institute/projects/nscstoch/",
+        "content": "This project aims at developing methods to realize low-cost and power-efficient hardware circuits for near-sensor computing following the Stochastic Computing paradigm. Stochastic computing provides extremely compact, error-tolerant and low-power implementations of complex functions, but at the expense of longer computation times and some degree of inaccuracy.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Recent Progress in Wearable Near-Sensor and In-Sensor Intelligent Perception Systems - PMC",
+        "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC11014300/",
+        "content": "In 2020, the research on near/in-sensor computing systems by Zhou et al. indicated that these systems are primarily designed to solve the problem of large amounts of redundant data being exchanged between sensory and computing units [21]. Compared to the conventional sensor–Analog-to-Digital convertor (ADC)–memory–backend architecture, the ADC and memory capabilities of sensory and computing units are replaced by neuromorphic devices in emerging near/in-sensor computing architectures.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "In-sensor Computing ANN Capacitive Sensors",
+        "url": "https://arxiv.org/html/2405.17295v1",
+        "content": "Due to sensor/processor interface and Von Neumann architecture, the conversion and transmission incur high latency and power consumption, which is a barrier to time-critical applications. To address this problem, we proposed an in-sensor computing paradigm of capacitve image sensors for ANNs.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2024-05-27T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "An Analog-Memoryless Near Sensor Computing Architecture for Always-On Intelligent Perception Applications | Request PDF",
+        "url": "https://www.researchgate.net/publication/339561920_An_Analog-Memoryless_Near_Sensor_Computing_Architecture_for_Always-On_Intelligent_Perception_Applications",
+        "content": "This paper proposes a PIP based Complementary Metal-Oxide-Semiconductor (CMOS) sensor architecture, which allows convolution operation before the column readout circuit to significantly reduce the overall power consumption while improving the resource utilization of the succeeding deep learning accelerator. The simulation results show that the proposed architecture could support the computing efficiency up to 3.37 TOPS/W at the 8-bit weight configuration, which is four times as high as the conventional schemes after normalization.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2019-11-01T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Edge intelligence through in-sensor and near-sensor computing for the artificial intelligence of things | npj Unconventional Computing",
+        "url": "https://www.nature.com/articles/s44335-025-00040-6",
+        "content": "Near-sensor computing employs dedicated analog or digital computing architectures positioned in close proximity to the sensors, thereby minimizing data transfer across physical off-chip interfaces between sensor, memory, and computing ...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2025-10-01T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Near-sensor and in-sensor computing | Request PDF",
+        "url": "https://www.researchgate.net/publication/347006000_Near-sensor_and_in-sensor_computing",
+        "content": "Furthermore, the distinct operating principles of optical, mechanical, and chemical sensors corresponding to the five human senses are discussed. To establish a clear structural framework, we systematically categorize neuromorphic‐integrated sensory systems into near‐sensor and in‐sensor computing architectures based on their level of integration.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2020-11-01T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Near-sensor and in-sensor computing | Research Communities by Springer Nature",
+        "url": "https://communities.springernature.com/posts/near-sensor-and-in-sensor-computing",
+        "content": "This Perspective examines the concept of near-senor and in-sensor computing in which computation tasks are moved partly to the sensory terminals, exploring the challenges facing the field and providing possible solutions for the hardware implementation of integrated sensing and processing units using advanced manufacturing technologies.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2025-09-02T00:00:00",
+        "doi": null
+      }
+    ],
+    "seconds": 10.01
+  },
+  {
+    "name": "news_cn",
+    "query": "感算一体",
+    "engines": "google news,duckduckgo news",
+    "category": "news",
+    "language": "zh-CN",
+    "at": "2026-09-14T09:30:54.188139+00:00",
+    "status": 200,
+    "count": 0,
+    "actual_engines": [],
+    "unresponsive_engines": [
+      [
+        "duckduckgo news",
+        "SSL error: certificate validation has failed"
+      ],
+      [
+        "google news",
+        "CAPTCHA"
+      ]
+    ],
+    "results": [],
+    "seconds": 10.11
+  },
+  {
+    "name": "industry_cn",
+    "query": "感算一体 行业报告 filetype:pdf",
+    "engines": "brave,duckduckgo",
+    "category": "general",
+    "language": "zh-CN",
+    "at": "2026-09-14T09:31:07.300492+00:00",
+    "status": 200,
+    "count": 20,
+    "actual_engines": [
+      "brave"
+    ],
+    "unresponsive_engines": [
+      [
+        "duckduckgo",
+        "SSL error: certificate validation has failed"
+      ]
+    ],
+    "results": [
+      {
+        "title": "1 2025年中国AIDC产业发展白皮书： 智算中心如何撑起大模型时代的蓝图？ China AIDC infrastructure Industry",
+        "url": "https://pdf.dfcfw.com/pdf/H3_AP202507101706460530_1.pdf?1752177028000.pdf=",
+        "content": "异化战略新阶段。领先的厂商依托各自核心禀赋，已初步形成差异化路线，例如百度的“云智一体”全栈整合 、阿里云 · 的“MaaS”与开源生态 、以及火山引擎的应用反哺技术模式 ，市场竞争的焦点已不再是单一的性能称王。 ... 智算成为核心引擎，中美主导两极格局：全球算力建设正从总量扩张转向结构跃迁，2023年全球智算力规模达到875",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "通感算一体化网络 前沿报告 （2021年） 中国通信学会 2022 年1 月",
+        "url": "https://www.china-cic.cn/upload/202202/24/b9f23a4c8b1640babd34a7526beadbc5.pdf",
+        "content": "图2-12 通感一体化系统的实验结果 ..................................................................................................... 38 · 图3-1 通感融合的移动网络 ................................................................................................................... 41 · 图3-2 宏基站和微基站协同感知 ...........................................................................................................",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "2025-2031年中国电子血压计行业研究与前景趋势报告",
+        "url": "https://pdfs.cir.cn/YiYaoBaoJian/55/%E7%94%B5%E5%AD%90%E8%A1%80%E5%8E%8B%E8%AE%A1%E8%A1%8C%E4%B8%9A%E5%89%8D%E6%99%AF%E8%B6%8B%E5%8A%BF_5099955.pdf",
+        "content": "家庭摄像机是面向消费级...生态的感知中枢。目前，家庭摄像机在硬件层面普遍实现了高清化与微型化，高像素传感器与低功耗芯片的普及显著提升了画质表现与续航能力。在软件层面，边缘计算与人工智能算法的本地化部署成为行业标配，使...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "中信博业财融合实践分享",
+        "url": "https://enicnv.oss-cn-beijing.aliyuncs.com/2024/I%E5%AD%A6%E5%90%A7/PPT/2024/2.28/WG.pdf",
+        "content": "We cannot provide a description for this page right now",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "工业智算发展研究报告 （2025 年） 中国工业互联网研究院 2026 年1 月8 日",
+        "url": "https://www.china-aii.com/u/cms/www/202601/%E5%B7%A5%E4%B8%9A%E6%99%BA%E7%AE%97%E5%8F%91%E5%B1%95%E7%A0%94%E7%A9%B6%E6%8A%A5%E5%91%8A%EF%BC%882025%E5%B9%B4%EF%BC%89.pdf",
+        "content": "1．工业智算加速行业关键流程重塑................................................24 · 2．工业智算推动产品创新周期缩短................................................24",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "亚信安全科技股份有限公司2025 年半年度报告 1 / 240 公司代码：688225 公司简称：亚信安全 亚信安全科技股份有限公司 2025 年半年度报告",
+        "url": "http://dataclouds.cninfo.com.cn/shgonggao/2025/2025-08-22/75509bee7e8211f08e3dfa163e957f7a.pdf",
+        "content": "亚信安全科技股份有限公司2025 年半年度报告 ... 打造通感算智融合AI-RAN 产品体系，助力企业数智化转型；公司规划研发Agentic 无线网与核 · 心网，打造具备意图感知、高度自智与自治的5G/6G 专网，向Agentic 自智网络演进，助力运营 ... 在数智领域，新增「渊思• AI 网关」等创新产品，构建起「2 个大模型平台、5 个行业...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "领军国内电感，5G 顺周期多业务迎来新一轮成长",
+        "url": "https://img3.gelonghui.com/pdf/d4990-5bf84a9a-8d29-4b5d-92db-e453465593b3.pdf",
+        "content": "We cannot provide a description for this page right now",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "2025-2031年中国涂布设备行业研究分析与前景趋势预测报告",
+        "url": "https://pdfs.cir.cn/JiXieDianZi/76/%E6%B6%82%E5%B8%83%E8%AE%BE%E5%A4%87%E5%B8%82%E5%9C%BA%E5%89%8D%E6%99%AF%E5%88%86%E6%9E%90_5332576.pdf",
+        "content": "家庭摄像机是面向消费级...生态的感知中枢。目前，家庭摄像机在硬件层面普遍实现了高清化与微型化，高像素传感器与低功耗芯片的普及显著提升了画质表现与续航能力。在软件层面，边缘计算与人工智能算法的本地化部署成为行业标配，使...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "业财融合背景下电商企业财务管理的数字化转型路径探析",
+        "url": "https://pdf.hanspub.org/ecl2025141_1462312720.pdf",
+        "content": "We cannot provide a description for this page right now",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2025-01-13T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "2025-2031年中国太平车行业研究与发展前景分析报告",
+        "url": "https://pdfs.cir.cn/JiaoTongYunShu/23/%E5%A4%AA%E5%B9%B3%E8%BD%A6%E7%9A%84%E7%8E%B0%E7%8A%B6%E4%B8%8E%E5%8F%91%E5%B1%95%E5%89%8D%E6%99%AF_5202123.pdf",
+        "content": "家庭摄像机是面向消费级...生态的感知中枢。目前，家庭摄像机在硬件层面普遍实现了高清化与微型化，高像素传感器与低功耗芯片的普及显著提升了画质表现与续航能力。在软件层面，边缘计算与人工智能算法的本地化部署成为行业标配，使...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      }
+    ],
+    "seconds": 10.01
+  },
+  {
+    "name": "industry_en",
+    "query": "in-sensor computing industry report filetype:pdf",
+    "engines": "brave,duckduckgo",
+    "category": "general",
+    "language": "en",
+    "at": "2026-09-14T09:31:20.321875+00:00",
+    "status": 200,
+    "count": 11,
+    "actual_engines": [
+      "brave"
+    ],
+    "unresponsive_engines": [
+      [
+        "duckduckgo",
+        "Suspended: SSL error: certificate validation has failed"
+      ]
+    ],
+    "results": [
+      {
+        "title": "Top 10 Sensors Market",
+        "url": "https://www.marketsandmarkets.com/Images/perspectives/Top_10_Sensors.pdf",
+        "content": "Revenue Impact Firm - MarketsandMarkets offers market research reports and quantified B2B research on 30000 high growth emerging opportunities to over 10000 clients worldwide. Get detailed insights on emerging technologies and untapped markets.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "1 Near-sensor and in-sensor computing 1 Feichi Zhou1 and Yang Chai1, * 2",
+        "url": "https://ira.lib.polyu.edu.hk/bitstream/10397/100199/1/Zhou_Near-Sensor_In-Sensor_Computing.pdf",
+        "content": "ConvNet image sensor architecture for continuous mobile vision. ACM ... SIGARCH Computer Architecture News 44, 255-266 (2016).",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "State-of-the-Art Comparison of Sensors in Industry 4.0, ...",
+        "url": "http://www.sems-journal.org/index.php/sems/article/download/58/67",
+        "content": "comprehensive perspective on the evolution of sensor technologies and their contribution to · industrial development [16-18]. Furthermore, the integration of emerging fields such as artificial · intelligence (AI), edge computing, and advanced communication networks is expected to expand the",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "© 2014 The Internet of Things (IoT) provides big opportunities",
+        "url": "https://pdfs.semanticscholar.org/77b1/6bcd7b50025aef1b0b111fc7ddcfeec368ff.pdf",
+        "content": "Seven Generations of IoT Sensors to appear….......",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "The Sensor Spectrum: Technology, Trends, and Requirements",
+        "url": "https://db.csail.mit.edu/madden/html/sensorspectrum.pdf",
+        "content": "",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "staging.civicsciencefellows.org - Sensing Technology Current Status And Future Trends Iv Smart Sensors",
+        "url": "https://staging.civicsciencefellows.org/Download_PDFS/u30HHB/244285/Sensing%20Technology%20Current%20Status%20And%20Future%20Trends%20Iv%20Smart%20Sensors.pdf",
+        "content": "We cannot provide a description for this page right now",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2025-08-12T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Sensing as a Service and Big Data",
+        "url": "https://arxiv.org/pdf/1301.0159",
+        "content": "As a result, many sources (sensors, humans, applications) start generating data and organizations · tend to store them for long time due to inexpensive storage · and processing capabilities. Once that big data is stored, a · number of challenges arise such as processing and analysing. Thus big data has become a buzz word in industry...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "freescale.com White Paper The Role of Sensor Fusion and Remote",
+        "url": "https://www.nxp.com/docs/en/white-paper/SENFEIOTLFWP.pdf",
+        "content": "Things (IoT). Advances in sensor fusion for remote emotive computing (emotion sensing",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Sensors-Recent Technology Trends in Computer Technology",
+        "url": "https://iciset.in/Paper8109.pdf",
+        "content": "International Journal of Advanced Research in Science, Commerce, Management and TechnologyInternational Journal of Advanced Research in Science, Commerce, Management and Technology",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "An Overview of Embedded Sensor Networks ISI TR-2004-594⋆",
+        "url": "https://ant.isi.edu/~johnh/PAPERS/Heidemann04a.pdf",
+        "content": "An Overview of Embedded Sensor Networks ISI TR-2004-594 ... Report ISI-TR-556, USC/Information Sciences Institute, Apr.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      }
+    ],
+    "seconds": 0.77
+  },
+  {
+    "name": "control",
+    "query": "钙钛矿 太阳能电池 稳定性",
+    "engines": "brave,duckduckgo",
+    "category": "general",
+    "language": "zh-CN",
+    "at": "2026-09-14T09:31:24.104368+00:00",
+    "status": 200,
+    "count": 0,
+    "actual_engines": [],
+    "unresponsive_engines": [
+      [
+        "brave",
+        "timeout"
+      ],
+      [
+        "duckduckgo",
+        "SSL error: certificate validation has failed"
+      ]
+    ],
+    "results": [],
+    "seconds": 12.0
+  },
+  {
+    "name": "materials_en_repeat",
+    "query": "in-sensor computing materials",
+    "engines": "brave,duckduckgo",
+    "category": "general",
+    "language": "en",
+    "at": "2026-09-14T09:31:39.116131+00:00",
+    "status": 200,
+    "count": 0,
+    "actual_engines": [],
+    "unresponsive_engines": [
+      [
+        "brave",
+        "Suspended: timeout"
+      ],
+      [
+        "duckduckgo",
+        "Suspended: SSL error: certificate validation has failed"
+      ]
+    ],
+    "results": [],
+    "seconds": 0.02
+  }
+]

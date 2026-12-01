@@ -1,0 +1,417 @@
+from __future__ import annotations
+
+import logging
+import math
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session, object_session
+from sqlalchemy.orm.attributes import flag_modified
+
+from app.db.models import MemberProfile, ProfileEvent
+from app.services.commands import split_topics
+
+logger = logging.getLogger(__name__)
+
+W: dict[str, float] = {
+    "interested": 0.3,
+    "deep_dive": 0.5,
+    "not_relevant": 0.2,
+    "comment_positive": 0.4,
+    "comment_negative": 0.3,
+    "search": 0.1,
+    "daily_decay": 0.98,
+    "min_weight": 0.1,
+    "temp_days": 7,
+    "half_life_days": 30,
+    "inferred_cap": 0.8,
+    "event_ttl_days": 90,
+}
+
+FEEDBACK_EVENT_TYPES = {
+    "interested": "feedback_interested",
+    "deep_dive": "feedback_deep_dive",
+    "not_relevant": "feedback_not_relevant",
+    "comment_positive": "feedback_comment",
+    "comment_negative": "feedback_comment_negative",
+}
+
+# Event types whose topics count against the member (inferred negative_topics).
+NEGATIVE_EVENT_TYPES = frozenset({"feedback_not_relevant", "feedback_comment_negative"})
+
+
+def empty_profile_data() -> dict[str, Any]:
+    return {
+        "explicit": {"directions": [], "negative_topics": []},
+        "inferred": {"directions": [], "negative_topics": []},
+        "temporary": {"directions": []},
+    }
+
+
+def ensure_profile_data(profile: MemberProfile) -> dict[str, Any]:
+    raw = profile.profile_data if isinstance(profile.profile_data, dict) else {}
+    data: dict[str, Any] = dict(raw)
+    base = empty_profile_data()
+    for layer in ("explicit", "inferred"):
+        layer_value = data.get(layer)
+        layer_data: dict[str, Any] = layer_value if isinstance(layer_value, dict) else {}
+        base[layer] = {
+            "directions": list(layer_data.get("directions") or []),
+            "negative_topics": list(layer_data.get("negative_topics") or []),
+        }
+    temp_value = data.get("temporary")
+    temp: dict[str, Any] = temp_value if isinstance(temp_value, dict) else {}
+    base["temporary"] = {"directions": list(temp.get("directions") or [])}
+    profile.profile_data = base
+    return base
+
+
+def _flag(profile: MemberProfile) -> None:
+    flag_modified(profile, "profile_data")
+
+
+def _topic_items(names: list[str], weight: float = 1.0) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for name in names:
+        clean = name.strip()
+        if not clean:
+            continue
+        key = clean.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        items.append({"name": clean, "weight": weight})
+    return items
+
+
+def sync_explicit_layer(profile: MemberProfile) -> None:
+    data = ensure_profile_data(profile)
+    directions = (profile.research_direction or "").splitlines()
+    directions.extend(profile.keywords or [])
+    data["explicit"] = {
+        "directions": _topic_items(directions, 1.0),
+        "negative_topics": _topic_items(list(profile.negative_keywords or []), 1.0),
+    }
+    profile.profile_data = data
+    _flag(profile)
+
+
+def record_event(
+    session: Session,
+    member_profile_id: int,
+    event_type: str,
+    payload: dict[str, Any] | None = None,
+) -> ProfileEvent:
+    event = ProfileEvent(
+        member_profile_id=member_profile_id,
+        event_type=event_type,
+        payload=payload,
+    )
+    session.add(event)
+    return event
+
+
+def record_admin_update(profile: MemberProfile, source: str = "admin") -> ProfileEvent | None:
+    session = object_session(profile)
+    sync_explicit_layer(profile)
+    if session is None or profile.id is None:
+        return None
+    event = record_event(
+        session,
+        profile.id,
+        "admin_update",
+        {
+            "source": source,
+            "research_direction": profile.research_direction,
+            "keywords": list(profile.keywords or []),
+            "negative_keywords": list(profile.negative_keywords or []),
+        },
+    )
+    # Explicit settings are person-shared: fan them out to other chats.
+    from app.services.profiles import propagate_explicit_profile
+
+    propagate_explicit_profile(profile)
+    return event
+
+
+def record_feedback_event(
+    session: Session,
+    member_profile_id: int,
+    paper_id: int,
+    action: str,
+    topics: list[str] | None = None,
+) -> ProfileEvent | None:
+    event_type = FEEDBACK_EVENT_TYPES.get(action)
+    if event_type is None:
+        return None
+    delta_key = action if action in W else "search"
+    return record_event(
+        session,
+        member_profile_id,
+        event_type,
+        {
+            "paper_id": paper_id,
+            "topics": [topic.strip() for topic in (topics or []) if topic.strip()],
+            "weight_delta": W[delta_key],
+        },
+    )
+
+
+def record_search_event(
+    session: Session,
+    member_profile_id: int,
+    search_query: str,
+) -> ProfileEvent:
+    topics = split_topics(search_query) or [part for part in search_query.split() if part.strip()]
+    event = record_event(
+        session,
+        member_profile_id,
+        "search",
+        {
+            "search_query": search_query,
+            "topics": topics,
+            "weight_delta": W["search"],
+        },
+    )
+    profile = session.get(MemberProfile, member_profile_id)
+    if profile is not None and topics:
+        data = ensure_profile_data(profile)
+        expires = (datetime.now(UTC).date() + timedelta(days=int(W["temp_days"]))).isoformat()
+        temporary = list(data["temporary"]["directions"])
+        existing = {
+            str(item.get("name", "")).casefold() for item in temporary if isinstance(item, dict)
+        }
+        for topic in topics:
+            if topic.casefold() in existing:
+                continue
+            temporary.append({"name": topic, "weight": 0.6, "expires_at": expires})
+            existing.add(topic.casefold())
+        data["temporary"]["directions"] = temporary[:20]
+        profile.profile_data = data
+        _flag(profile)
+    return event
+
+
+def _parse_event_time(value: datetime | None) -> datetime:
+    if value is None:
+        return datetime.now(UTC)
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _clamp_inferred(weight: float) -> float:
+    return max(0.0, min(float(W["inferred_cap"]), weight))
+
+
+def update_inferred_profile(session: Session, member_profile_id: int) -> dict[str, Any]:
+    profile = session.get(MemberProfile, member_profile_id)
+    if profile is None:
+        return {}
+
+    data = ensure_profile_data(profile)
+    ninety_ago = datetime.now(UTC) - timedelta(days=int(W["event_ttl_days"]))
+    events = list(
+        session.scalars(
+            select(ProfileEvent)
+            .where(
+                ProfileEvent.member_profile_id == member_profile_id,
+                ProfileEvent.created_at >= ninety_ago,
+            )
+            .order_by(ProfileEvent.created_at.asc())
+        )
+    )
+
+    topic_weights: dict[str, float] = {}
+    neg_topic_weights: dict[str, float] = {}
+    lam = math.log(2) / W["half_life_days"]
+    now = datetime.now(UTC)
+
+    for event in events:
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        raw_topics = payload.get("topics")
+        topics: list[str] = []
+        if isinstance(raw_topics, list):
+            topics = [str(item).strip() for item in raw_topics if str(item).strip()]
+        elif payload.get("topic"):
+            topics = [str(payload["topic"]).strip()]
+        if not topics:
+            continue
+        created = _parse_event_time(event.created_at)
+        days = max(0.0, (now - created).total_seconds() / 86400)
+        decay = math.exp(-lam * days)
+        try:
+            raw_delta = payload.get("weight_delta", 0)
+            base_delta = float(str(raw_delta))
+        except (TypeError, ValueError):
+            base_delta = 0.0
+        delta = base_delta * decay
+        if delta <= 0:
+            continue
+        target = neg_topic_weights if event.event_type in NEGATIVE_EVENT_TYPES else topic_weights
+        for topic in topics:
+            target[topic] = target.get(topic, 0.0) + delta
+
+    inferred_dirs_pairs = [
+        (name, round(_clamp_inferred(weight), 2))
+        for name, weight in topic_weights.items()
+        if weight >= W["min_weight"]
+    ]
+    inferred_dirs_pairs.sort(key=lambda pair: pair[1], reverse=True)
+    inferred_dirs = [{"name": name, "weight": weight} for name, weight in inferred_dirs_pairs[:20]]
+
+    inferred_neg_pairs = [
+        (name, round(_clamp_inferred(weight), 2))
+        for name, weight in neg_topic_weights.items()
+        if weight >= W["min_weight"]
+    ]
+    inferred_neg_pairs.sort(key=lambda pair: pair[1], reverse=True)
+    inferred_neg = [{"name": name, "weight": weight} for name, weight in inferred_neg_pairs[:10]]
+
+    today = datetime.now(UTC).date()
+    temporary: list[dict[str, Any]] = []
+    for item in data["temporary"]["directions"]:
+        if not isinstance(item, dict):
+            continue
+        expires_raw = item.get("expires_at")
+        if expires_raw:
+            try:
+                expires = date.fromisoformat(str(expires_raw)[:10])
+            except ValueError:
+                continue
+            if expires < today:
+                continue
+        temporary.append(item)
+
+    data["inferred"] = {"directions": inferred_dirs, "negative_topics": inferred_neg}
+    data["temporary"]["directions"] = temporary
+    profile.profile_data = data
+    _flag(profile)
+    return data
+
+
+def daily_decay_all(session: Session) -> dict[str, int]:
+    profiles_touched = 0
+    offset = 0
+    batch_size = 100
+    while True:
+        profiles = list(
+            session.scalars(
+                select(MemberProfile)
+                .where(MemberProfile.enabled.is_(True))
+                .order_by(MemberProfile.id)
+                .offset(offset)
+                .limit(batch_size)
+            )
+        )
+        if not profiles:
+            break
+        for profile in profiles:
+            data = ensure_profile_data(profile)
+            inferred = data.get("inferred", {})
+            for list_name in ("directions", "negative_topics"):
+                items = inferred.get(list_name) if isinstance(inferred, dict) else []
+                kept: list[dict[str, Any]] = []
+                if isinstance(items, list):
+                    for item in items:
+                        if not isinstance(item, dict):
+                            continue
+                        try:
+                            weight = float(item.get("weight", 0)) * W["daily_decay"]
+                        except (TypeError, ValueError):
+                            continue
+                        weight = round(weight, 2)
+                        if weight >= W["min_weight"]:
+                            kept.append({"name": str(item.get("name", "")), "weight": weight})
+                if isinstance(inferred, dict):
+                    inferred[list_name] = kept
+            data["inferred"] = (
+                inferred
+                if isinstance(inferred, dict)
+                else {"directions": [], "negative_topics": []}
+            )
+            today = datetime.now(UTC).date()
+            temporary: list[dict[str, Any]] = []
+            for item in data["temporary"]["directions"]:
+                if not isinstance(item, dict):
+                    continue
+                expires_raw = item.get("expires_at")
+                if expires_raw:
+                    try:
+                        if date.fromisoformat(str(expires_raw)[:10]) < today:
+                            continue
+                    except ValueError:
+                        continue
+                temporary.append(item)
+            data["temporary"]["directions"] = temporary
+            profile.profile_data = data
+            _flag(profile)
+            profiles_touched += 1
+        session.flush()
+        offset += batch_size
+
+    cutoff = datetime.now(UTC) - timedelta(days=int(W["event_ttl_days"]))
+    result = session.execute(delete(ProfileEvent).where(ProfileEvent.created_at < cutoff))
+    purged = int(getattr(result, "rowcount", 0) or 0)
+    return {"profiles": profiles_touched, "purged_events": purged}
+
+
+def build_context_keywords(
+    profile: MemberProfile,
+) -> tuple[str, list[str], list[str]]:
+    data = ensure_profile_data(profile)
+    positives: list[tuple[str, float]] = []
+    negatives: list[tuple[str, float]] = []
+
+    def collect(layer: str, list_name: str, target: list[tuple[str, float]], cap: float) -> None:
+        layer_data = data.get(layer)
+        if not isinstance(layer_data, dict):
+            return
+        items = layer_data.get(list_name)
+        if not isinstance(items, list):
+            return
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name", "")).strip()
+            if not name:
+                continue
+            try:
+                weight = min(cap, float(item.get("weight", 0)))
+            except (TypeError, ValueError):
+                weight = 0.0
+            if weight >= W["min_weight"]:
+                target.append((name, weight))
+
+    collect("explicit", "directions", positives, 1.0)
+    collect("temporary", "directions", positives, 0.8)
+    collect("inferred", "directions", positives, float(W["inferred_cap"]))
+    collect("explicit", "negative_topics", negatives, 1.0)
+    collect("inferred", "negative_topics", negatives, float(W["inferred_cap"]))
+
+    for keyword in profile.keywords or []:
+        clean = keyword.strip()
+        if clean:
+            positives.append((clean, 1.0))
+    for keyword in profile.negative_keywords or []:
+        clean = keyword.strip()
+        if clean:
+            negatives.append((clean, 1.0))
+
+    def unique_sorted(items: list[tuple[str, float]], limit: int) -> list[str]:
+        best: dict[str, float] = {}
+        labels: dict[str, str] = {}
+        for name, weight in items:
+            key = name.casefold()
+            if weight > best.get(key, -1.0):
+                best[key] = weight
+                labels[key] = name
+        ordered = sorted(best.items(), key=lambda pair: pair[1], reverse=True)
+        return [labels[key] for key, _ in ordered[:limit]]
+
+    direction = (profile.research_direction or "").strip()
+    positive_keywords = unique_sorted(positives, 12)
+    negative_keywords = unique_sorted(negatives, 12)
+    if not positive_keywords and direction:
+        positive_keywords = split_topics(direction) or [direction]
+    return direction, positive_keywords, negative_keywords

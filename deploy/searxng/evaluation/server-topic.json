@@ -1,0 +1,1194 @@
+[
+  {
+    "name": "materials_cn",
+    "endpoint": "http://127.0.0.1:18888",
+    "query": "感算一体 材料 研究进展",
+    "engines": "brave,duckduckgo",
+    "category": "general",
+    "language": "zh-CN",
+    "at": "2026-09-14T11:33:06.720458+00:00",
+    "status": 200,
+    "count": 29,
+    "actual_engines": [
+      "brave",
+      "duckduckgo"
+    ],
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "复旦大学芯片与系统前沿技术研究院在感存算一体智能视觉感知领域取得重要进展",
+        "url": "https://fics.fudan.edu.cn/24/9a/c22203a599194/page.htm",
+        "content": "为了推动解决这个问题，研究人员利用铁电畴调控实现了一种可编程的低维光电二极管阵列，将灵敏的图像探测、权值存储和高级计算的功能集成到了传感器阵列中。利用低维半导体材料进行光电探测，铁电栅介质的不同铁电畴状态存储权重信息，以及不同光电响应权值器件构建的网络连接进行神经网络运算，实现了感存算一体架构。铁电畴调控的可重构光伏型传感器阵列具有低功耗、低时间延迟、硬件结构简单等特征，为构建感存算一体智能视觉系统提供了新的思路。",
+        "engine": "brave",
+        "engines": [
+          "brave",
+          "duckduckgo"
+        ],
+        "publishedDate": "2023-09-29T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "基于忆阻器的感存算一体技术综述",
+        "url": "https://jeit.ac.cn/cn/article/doi/10.11999/JEIT201102?viewType=HTML",
+        "content": "尊敬的读者、作者、审稿人, 关于本刊的投稿、审稿、编辑和出版的任何问题, 您可以本页添加留言。我们将尽快给您答复。谢谢您的支持 · 基于忆阻器的感存算一体技术综述",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2021-06-18T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "面向感存算一体化的光电忆阻器件研究进展",
+        "url": "https://wulixb.iphy.ac.cn/article/doi/10.7498/aps.71.20220350",
+        "content": "脑启发神经形态计算系统有望从根本上突破传统冯·诺依曼计算机系统架构瓶颈, 极大程度地提升数据处理速度和能效. 新型神经形态器件是构建高能效神经形态计算的重要硬件基础. 光电忆阻器作为新兴的纳米智能器件, ...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-07-20T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "电子系方璐课题组在感算一体全光机器视觉研究领域取得新进展",
+        "url": "https://www.tsinghua.edu.cn/info/1175/112158.htm",
+        "content": "近日，相关研究成果以\"并行光子芯片实现纳秒级端到端图像处理、传输和重建\"（Parallel photonic chip for nano-second end-to-end image processing, transmission, and reconstruction）为题，发表在《光学》（Optica）杂志上。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "面向感存算一体化的光电忆阻器件研究进展 单旋宇 王中强 谢君 郑嘉慧 徐海阳 刘益春",
+        "url": "https://wulixb.iphy.ac.cn/article/pdf/preview/10.7498/aps.71.20220350.pdf",
+        "content": "选. 本文将综述面向感存算功能一体化的光电忆阻器研究进展, 包括光电忆阻材料与机制、光电忆阻器件与",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "面向存算一体的神经形态材料与器件综述",
+        "url": "https://www.cjig.cn/zh/article/doi/10.11834/jig.260090/",
+        "content": "本文综述了面向存算一体应用的神经形态材料与器件的最新研究进展。 首先，详细探讨了基于不同材料体系的物理机制与器件实现，包括成熟的硅基场效应器件，以及基于忆阻、相变、铁电、自旋和光电效应的新兴材料器件。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "应用于感存算一体化系统的多模调控忆阻器",
+        "url": "https://wulixb.iphy.ac.cn/cn/article/doi/10.7498/aps.71.20220226",
+        "content": "本文从器件层面综述了应用于感存算一体化系统忆阻器的研究方向和研究进展, 包括视觉、触觉、嗅觉、听觉和多感官耦合类别, 并在器件、工艺与集成、电路系统架构和算法方面指出现阶段的挑战与展望, 为未来神经形态...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-07-10T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Nature Electronics ｜ 北京大学黄如院士-杨玉超教授团队在 ...",
+        "url": "https://ic.pku.edu.cn/en/Research/Researchr/d4fd12e645464cd99288cadd3753d831.htm",
+        "content": "近日，北京大学集成电路学院/集成电路高精尖创新中心黄如院士-杨玉超教授团队在Nature Electronics杂志上发表了题为《Reconfigurable in-sensor processing based on a multi-phototransistor-one-memristor array》的研究论文，在可重构感存算一体集成阵列与硬件系统取得重要进展。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Nature Electronics｜北京大学信息工程学院/广东省存算一体 ...",
+        "url": "https://www.ece.pku.edu.cn/info/1007/2863.htm",
+        "content": "近日，北京大学信息工程学院/广东省存算一体芯片重点实验室-杨玉超教授团队在Nature Electronics杂志上发表了题为《Reconfigurable in-sensor processing based on a multi-phototransistor-one-memristor array》的研究论文，在可重构感存算一体集成阵列与硬件系统取得重要进展。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "“感存算一体化”芯片前景可期，研究成果和企业布局情况如何？ - 知乎",
+        "url": "https://zhuanlan.zhihu.com/p/526795177",
+        "content": "图源：华中科技大学信息存储材料及器件研究所网站 · 从当前的研究成果来看，“感存算一体化”主要是压力感存算一体、光学感存算一体、气体感存算一体三大类。从目前的应用方向来看，“感存算一体化”主要是实现更高效的机器视觉和类脑计算。华南先进光电子研究院樊贞团队的研究就是为了解决传统机器视觉系统由于数据在传感、内存和处理单元之间的反复搬运，导致高能耗和高延迟，难以满足无人驾驶等场景中海量视觉信息实时处理的需求；武汉光电国家研究中心、光学与电子信息学院缪向水教授、叶镭副教授团队则是创新性地提出了一种同质晶体管-存储器架构和新型类脑神经形态硬件。",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      }
+    ],
+    "seconds": 1.56
+  },
+  {
+    "name": "systems_cn",
+    "endpoint": "http://127.0.0.1:18888",
+    "query": "感算一体 系统 架构 进展",
+    "engines": "brave,duckduckgo",
+    "category": "general",
+    "language": "zh-CN",
+    "at": "2026-09-14T11:33:16.281317+00:00",
+    "status": 200,
+    "count": 30,
+    "actual_engines": [
+      "brave",
+      "duckduckgo"
+    ],
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "电子系方璐课题组在感算一体全光机器视觉研究领域取得新进展",
+        "url": "https://www.tsinghua.edu.cn/info/1175/112158.htm",
+        "content": "针对边缘系统面临的感算瓶颈，清华大学电子工程系方璐课题组提出了面向自然场景的感算一体全光智能计算架构，研制了并行化全光感算阵列芯片（optical parallel computational arraychip,OPCAchip），突破了非相干光场矩阵计算的难题，摒弃了\"光感知-电计算\"的感算 ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "【十大科技进展】像人眼一样智能！复旦芯片实现感存算一体化",
+        "url": "https://news.fudan.edu.cn/2024/0920/c31a142239/page.htm",
+        "content": "Nature Materials同期发表“...价其“开发了一种使用铁电调控的非易失性光电二极管传感器阵列来实现感存算一体架构，大大减少了传感和计算单元之间接口处的数据传输和转换，在能耗和延迟方面显示出显著的优势”...",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "电子系方璐课题组在感算一体全光机器视觉研究领域取得新进展",
+        "url": "https://www.sohu.com/a/804343833_121474537",
+        "content": "针对边缘系统面临的感算瓶颈，清华大学电子工程系方璐课题组提出了面向自然场景的感算一体全光智能计算架构，研制了并行化全光感算阵列芯片（optical parallel computational arraychip,OPCAchip），突破了非相干光场矩阵计算的难题，摒弃了\"光感知-电计算 ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Nature Electronics ｜ 北京大学黄如院士-杨玉超教授团队在 ...",
+        "url": "https://ic.pku.edu.cn/en/Research/Researchr/d4fd12e645464cd99288cadd3753d831.htm",
+        "content": "近日，北京大学集成电路学院/集成电路高精尖创新中心黄如院士-杨玉超教授团队在Nature Electronics杂志上发表了题为《Reconfigurable in-sensor processing based on a multi-phototransistor-one-memristor array》的研究论文，在可重构感存算一体集成阵列与硬件系统取得重要进展。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "AI驱动的通感算一体化智能体通信网络架构与关键技术研究",
+        "url": "https://www.sohu.com/a/980518455_121124371",
+        "content": "通过AI与ISCC的双重赋能，本文提出的架构构建了一个感知、通信、计算和决策的闭环体系，使得网络不仅优化资源调度，还能够根据智能体的行为模式和任务驱动需求进行动态优化与跨层协同，这为未来车路协同、无人机编队、智慧制造等场景提供了 ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "深研院信息工程学院/广东省存算一体芯片重点实验室杨玉超课题组在感存算一体领域取得重要进展",
+        "url": "https://news.pku.edu.cn/jxky/341bbcf3bc184fa28fe16c741705ca4c.htm",
+        "content": "通过光晶体管与忆阻器集成阵列、1T1R非易失性忆阻器集成阵列、CMOS外围读写电路及逻辑控制模块实现板级集成，研究团队构建了可重构感存算一体硬件系统。实验结果表明，该系统能够通过外围电路灵活编程，演示多种神经网络算法与图像计算任务，包括光卷积神经网络（OCNN）进行静态图像识别、光循环神经网络（ORNN）实现事件型时序脉冲图像编码处理，以及光脉冲神经网络（OSNN）对不同颜色和形状目标的识别。",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "我国学者与海外合作者在感存算三合一光电二极管研究方面 ...",
+        "url": "https://www.nsfc.gov.cn/p1/3381/2825/140807.html",
+        "content": "为克服因器件或电路复杂架构带来的性能桎梏，联合研究团队成功研制出一种集感存算\"三合一\"多功能一体的氮化镓基（GaN）光电二极管架构，并由此构建规模化二极管阵列，开发出一款新型低功耗类脑视觉相机。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "复旦大学芯片与系统前沿技术研究院在感存算一体智能视觉感知领域取得重要进展",
+        "url": "https://fics.fudan.edu.cn/24/9a/c22203a599194/page.htm",
+        "content": "为了推动解决这个问题，研究人员利用铁电畴调控实现了一种可编程的低维光电二极管阵列，将灵敏的图像探测、权值存储和高级计算的功能集成到了传感器阵列中。利用低维半导体材料进行光电探测，铁电栅介质的不同铁电畴状态存储权重信息，以及不同光电响应权值器件构建的网络连接进行神经网络运算，实现了感存算一体架构。铁电畴调控的可重构光伏型传感器阵列具有低功耗、低时间延迟、硬件结构简单等特征，为构建感存算一体智能视觉系统提供了新的思路。",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2023-09-29T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "清华大学团队研制感存算一体化光电忆阻器阵列，实现多模态 ...",
+        "url": "https://www.bnrist.tsinghua.edu.cn/info/1107/3355.htm",
+        "content": "受生物视觉系统启发的感内计算（in-sensor computing）架构应运而生，因其能在传感端进行原位信息处理，实现感存算一体化，减少数据冗余传输，降低系统延时与能耗，展现出巨大潜力。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "大模型驱动下的存算一体技术：2024年回顾与2025年前瞻 - 知乎",
+        "url": "https://zhuanlan.zhihu.com/p/19782029153",
+        "content": "20.1 联发科（MediaTeK）提出了一款Mobile SoC中用于图像超分辨率的处理器，采用数字存内计算单元作为执行卷积的计算单元，芯片采用了一种多个卷积核之间流水处理的架构，在实现任务的灵活分割的同时尽可能最大化复用激活值，提升系统吞吐和能量效率。最终芯片在3 nm下实现了12 TOPS/ mm^{2} 的算力密度和23.2 TOPS/W的系统能效。 论文链接：https://ieeexplore.ieee.org/abstract/document/10454482",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      }
+    ],
+    "seconds": 0.97
+  },
+  {
+    "name": "materials_en",
+    "endpoint": "http://127.0.0.1:18888",
+    "query": "in-sensor computing materials",
+    "engines": "brave,duckduckgo",
+    "category": "general",
+    "language": "en",
+    "at": "2026-09-14T11:33:25.256815+00:00",
+    "status": 200,
+    "count": 23,
+    "actual_engines": [
+      "brave",
+      "duckduckgo"
+    ],
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "Two-dimensional material-based devices for in-sensor computing | npj Unconventional Computing",
+        "url": "https://www.nature.com/articles/s44335-025-00034-4",
+        "content": "In-sensor computing (ISC) integrates sensing, memory, and processing at the point of data acquisition, enabling real-time, low-power operation. Two-dimensional (2D) materials offer unique advantages for ISC due to their atomic thickness and ...",
+        "engine": "brave",
+        "engines": [
+          "brave",
+          "duckduckgo"
+        ],
+        "publishedDate": "2025-08-04T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "In-Sensor Computing: Materials, Devices, and Integration Technologies - PubMed",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/35808962/",
+        "content": "Here, the hardware implementation of the in-sensor computing paradigm at the device and array levels is discussed. The physical mechanisms that lead to unique sensory response characteristics and their corresponding computing functions are illustrated. In particular, bioinspired device characteristics enable the implementation of the functionalities of neuromorphic computation.",
+        "engine": "brave",
+        "engines": [
+          "brave",
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "(PDF) In‐Sensor Computing: Materials, Devices, and Integration Technologies",
+        "url": "https://www.researchgate.net/publication/361866280_In-Sensor_Computing_Materials_Devices_and_Integration_Technologies",
+        "content": "design among device, array, and system. At the device level, the sensors · with intrinsic computing ability are primarily based on emerging mate- rials, whereas selector devices are based on silicon. The integration of dif- ferent materials needs careful investigation.",
+        "engine": "brave",
+        "engines": [
+          "brave",
+          "duckduckgo"
+        ],
+        "publishedDate": "2022-07-09T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "In-Sensor Computing: Materials, Devices, and Integration Technologies - PolyU Scholars Hub",
+        "url": "https://research.polyu.edu.hk/en/publications/in-sensor-computing-materials-devices-and-integration-technologie/",
+        "content": "The number of sensor nodes in the Internet of Things is growing rapidly, leading to a large volume of data generated at sensory terminals. Frequent data transfer between the sensors and computing units causes severe limitations on the system performance in terms of energy efficiency, speed, and security. To efficiently process a substantial amount of sensory data, a novel computation paradigm ...",
+        "engine": "brave",
+        "engines": [
+          "brave",
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Recent Advances in Two-Dimensional Materials for In-Sensor Computing - MDPI",
+        "url": "https://www.mdpi.com/3042-5999/2/3/9",
+        "content": "Optoelectronic synapses translate optical inputs into conductance states that decay, accumulate or persist, giving the sensor a history-dependent response. In α-In2Se3, ferroelectric polarization couples to optoelectronic processes and supports controllable temporal dynamics for reservoir computing [8]. Monolithic 2D perovskites exploit ion–exciton coupling to generate persistent photocurrent and photonic synaptic behavior for visual preprocessing and low-power memory [9]. 2D phase-change materials provide non-volatile optical states for reconfigurable photonic memory [10]. Similar logic appears in ferroelectric field-effect transistors (FETs), memtransistors and memristor arrays, where a sensing event writes or updates a local conductance state.",
+        "engine": "brave",
+        "engines": [
+          "brave",
+          "duckduckgo"
+        ],
+        "publishedDate": "2026-07-17T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Emerging 2D materials hardware for in-sensor computing - Nanoscale Horizons (RSC Publishing)",
+        "url": "https://pubs.rsc.org/en/content/articlelanding/2025/nh/d4nh00405a",
+        "content": "The advent of the novel in-sensor/near-sensor computing paradigm significantly eliminates the need for frequent data transfer between sensory terminals and processing units by integrating sensing and computing functions into a single device. This approach surpasses the traditional configuration of separate sensing and processing units, thereby greatly simplifying system complexity. Two-dimensional materials (2DMs) show immense promise for implementing in-sensor computing systems owing to their exceptional material properties and the flexibility they offer in designing innovative device architectures with heterostructures.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2024-11-12T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "High‐Precision In‐Sensor Computing Reaching Up to 10 Bits - Guo - 2026 - Advanced Materials - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202519096",
+        "content": "To overcome this, we introduce a polarization energy focusing strategy, enabled by a tailored compositional distribution of ferroelectric and semiconductor materials. This approach yields the first in-sensor computing device with reconfigurable precision reaching 10 bits.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2026-02-22T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Optoelectronic Devices for In‐Sensor Computing - Ren - 2025 - Advanced Materials - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202407476",
+        "content": "Recently, optical phase change materials have drawn much attention for tuning optical phase and intensity with nonvolatile performance, thereby bringing about the near-zero-power-consumption computing.[26] Nowadays, nonvolatile optical devices with large scale for optical matrix are usually achieved by integrating phase change material with microheaters, such as TiNx and Si p-i-n junction onto optical waveguide.[27-29]",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2024-07-14T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "In‐Sensor Computing: Materials, Devices, and Integration Technologies",
+        "url": "https://scite.ai/reports/in-sensor-computing-materials-devices-and-YZvNJGAz",
+        "content": "“…Namely, the configurable potentiation and depression characteristics are achieved in our optoelectronic synapse under optical pulse stimulation, corresponding to the positive and negative synaptic weights in an artificial neural network, which is of great significance for neuromorphic computing. [ 72–74 ]…” · Section: Resultsmentioning · confidence: 99% Li · 1, Zhao · 2, Ma · 3 et al. 2025 · Adv Funct Materials ·",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "In‐Sensor Computing: Materials, Devices, and Integration Technologies - Wan - 2023 - Advanced Materials - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202203830",
+        "content": "Here, the hardware implementation of the in-sensor computing paradigm at the device and array levels is discussed. The physical mechanisms that lead to unique sensory response characteristics and their corresponding computing functions are illustrated. In particular, bioinspired device characteristics enable the implementation of the functionalities of neuromorphic computation.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2022-07-09T00:00:00",
+        "doi": null
+      }
+    ],
+    "seconds": 0.92
+  },
+  {
+    "name": "systems_en",
+    "endpoint": "http://127.0.0.1:18888",
+    "query": "near-sensor computing architecture",
+    "engines": "brave,duckduckgo",
+    "category": "general",
+    "language": "en",
+    "at": "2026-09-14T11:33:34.177578+00:00",
+    "status": 200,
+    "count": 24,
+    "actual_engines": [
+      "brave",
+      "duckduckgo"
+    ],
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "Edge intelligence through in-sensor and near-sensor computing for the artificial intelligence of things | npj Unconventional Computing",
+        "url": "https://www.nature.com/articles/s44335-025-00040-6",
+        "content": "Near-sensor computing employs dedicated analog or digital computing architectures positioned in close proximity to the sensors, thereby minimizing data transfer across physical off-chip interfaces between sensor, memory, and computing ...",
+        "engine": "brave",
+        "engines": [
+          "brave",
+          "duckduckgo"
+        ],
+        "publishedDate": "2025-10-01T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Near-sensor and in-sensor computing | Nature Electronics",
+        "url": "https://www.nature.com/articles/s41928-020-00501-9",
+        "content": "We classify functions into low-level and high-level processing, and discuss the implementation of near-sensor and in-sensor computing for different physical sensing systems. We also analyse the existing challenges in the field and provide possible solutions for the hardware implementation of integrated sensing and processing units using advanced manufacturing technologies. This is a preview of subscription content, access via your institution ... Instant access to the full article PDF. ... Fig. 1: Sensory computing architectures.",
+        "engine": "brave",
+        "engines": [
+          "brave",
+          "duckduckgo"
+        ],
+        "publishedDate": "2020-11-17T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing | Springer Nature Link",
+        "url": "https://link.springer.com/book/10.1007/978-3-031-11506-6",
+        "content": "This book provides a detailed introduction to near-sensor and in-sensor computing paradigms, their working mechanisms, development trends and future directions. The authors also provide a comprehensive review of current progress in this area, analyze existing challenges in the field, and offer possible solutions.",
+        "engine": "brave",
+        "engines": [
+          "brave",
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Near-sensor and in-sensor computing | Research Communities by Springer Nature",
+        "url": "https://communities.springernature.com/posts/near-sensor-and-in-sensor-computing",
+        "content": "Near-sensor and in-sensor computing - Nature Electronics This Perspective examines the concept of near-senor and in-sensor computing in which computation tasks are moved partly to the sensory terminals, exploring the challenges facing the field and providing possible solutions for the hardware implementation of integrated sensing and processing units using advanced manufacturing technologies.",
+        "engine": "brave",
+        "engines": [
+          "brave",
+          "duckduckgo"
+        ],
+        "publishedDate": "2025-09-02T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Neuromorphic Near‐Sensor and In‐Sensor Computing Enabled by Next‐Generation Material‐Based Sensors - Jung - Advanced Science - Wiley Online Library",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/advs.75742",
+        "content": "Near-sensor computing features physically distinct sensing and computing elements that are placed in extremely close proximity, often connected through vertical interconnects rather than long-distance buses, enabling immediate calculation upon ...",
+        "engine": "brave",
+        "engines": [
+          "brave",
+          "duckduckgo"
+        ],
+        "publishedDate": "2026-05-21T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Near-sensor and in-sensor computing | Request PDF",
+        "url": "https://www.researchgate.net/publication/347006000_Near-sensor_and_in-sensor_computing",
+        "content": "Furthermore, the distinct operating principles of optical, mechanical, and chemical sensors corresponding to the five human senses are discussed. To establish a clear structural framework, we systematically categorize neuromorphic‐integrated sensory systems into near‐sensor and in‐sensor computing architectures based on their level of integration.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2020-11-01T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Near-sensor and in-sensor Computing | PDF | System On A Chip | Electronics",
+        "url": "https://www.scribd.com/document/911410873/Near-sensor-and-in-sensor-Computing",
+        "content": "his creates signiicant problems in terms o energy con-sumption, response time, data storage, communication bandwidth and security.his data prolieration places particular inormation process-ing demands on sensor-rich platorms (such as intelligent vehicles, autonomous and microrobots and wearable electronics) and in applications with strict delay requirements (such as real-time video analysis and cooperative autonomous driving). o overcome this, computing architectures will need to shit rom a computing-centric approach to a data-centric approach, with a particular ocus on per-ormance and energy eiciency. One approach is near-sensor and in-sensor computing, where tasks including data generation, col-lection and computation are perormed close to or, in some cases within, the sensory devices",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "In-Sensor & Near-Sensor Computing",
+        "url": "https://www.nature.com/collections/ahbjagjffh",
+        "content": "Key areas for exploration in this field include: Integrated Architectures, Circuits and Algorithms: Research into innovative architectures that incorporate processing directly within or adjacent to sensors.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Near-ideal in-memory sensing and computing devices using ferroelectrics | Nature Materials",
+        "url": "https://www.nature.com/articles/s41563-023-01692-0",
+        "content": "A compact, time- and energy-efficient computing architecture — based on ferroelectric-defined reconfigurable two-dimensional photodiode arrays — is shown to be capable of in-memory sensing and computing.",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2023-11-28T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Exploring the potential of near-sensor and in-sensor computing systems",
+        "url": "https://techxplore.com/news/2020-12-exploring-potential-near-sensor-in-sensor.html",
+        "content": "In conventional sensory computing ... In near and in-sensor computing architectures, the distance between sensory and computing units is significantly reduced or eliminated....",
+        "engine": "brave",
+        "engines": [
+          "brave"
+        ],
+        "publishedDate": "2020-12-21T00:00:00",
+        "doi": null
+      }
+    ],
+    "seconds": 1.0
+  },
+  {
+    "name": "news_cn",
+    "endpoint": "http://127.0.0.1:18888",
+    "query": "感算一体",
+    "engines": "google news,duckduckgo news",
+    "category": "news",
+    "language": "zh-CN",
+    "at": "2026-09-14T11:33:43.170319+00:00",
+    "status": 200,
+    "count": 24,
+    "actual_engines": [
+      "duckduckgo news"
+    ],
+    "unresponsive_engines": [
+      [
+        "google news",
+        "Suspended: CAPTCHA"
+      ]
+    ],
+    "results": [
+      {
+        "title": "专注于神经拟态感存算一体芯片研发，「九天睿芯」获亿元级A轮融资",
+        "url": "https://www.36kr.com/p/1402055980909955",
+        "content": "打破神经拟态学术研究与可落地性的鸿沟, 九天睿芯成为首家研发出最小最低功耗的神经拟态感存算一体商业芯片 36氪获悉，九天睿芯近日获亿元级A轮融资，该轮融资由韦豪创芯和浦东科创联合领投，华义创投，磐缠投资以及上海物枢跟投；去年获陆奇博士奇绩创坛Pre-A轮融资。九天睿芯CEO刘洪杰告诉36氪，此轮融资主要用于新产品研发和人员扩充的工作。 九天睿芯2018年创立于深圳，在成都、瑞士、上海设有分部。公司",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2021-09-16T23:59:00",
+        "doi": null
+      },
+      {
+        "title": "物理AI从产业叙事走向基本面重估 以SENASIC琻捷看端侧感算入口的产业 ...",
+        "url": "https://news.qq.com/rain/a/20260908A04AL800",
+        "content": "物理AI的本质，是人工智能从虚拟数字世界向真实物理世界完成跃迁，核心在于打通物理信号感知-端侧预处理-仿真训练-模型决策-硬件执行-物理数据回流迭代的完整闭环。本文立足完整物理AI产业框架，厘清真正物理AI的技术边界、核心壁垒，建立真产业标的甄别标尺；并以部分企业为样本，结合3年、5年、10年产业周期，拆解不同阶段真实放量赛道。 一、行业叙事泡沫背景下：真正物理AI完整闭环、稀缺壁垒及标的甄别 一",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2026-09-08T09:03:00",
+        "doi": null
+      },
+      {
+        "title": "算力网建设加快推进，如何赋能千行百业",
+        "url": "https://news.qq.com/rain/a/20260911A0DLHJ00",
+        "content": "\"六张网\"之一的算力网正在加快建设。工业和信息化部日前印发的《信息通信行业发展\"十五五\"规划》（下称《规划》）提出，提升算力设施发展水平，深化算力协同发展能力，强化公共算力服务能力。到2030年，我国智能算力规模较2025年增长超5倍。近日，第一财经记者参加\"算力中国行\"（京津冀）媒体调研活动，探访多家智算...",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2026-09-11T18:08:00",
+        "doi": null
+      },
+      {
+        "title": "星宸科技陈立敬：端侧AI SoC驶入增长快车道 探索感算一体化解决方案",
+        "url": "https://finance.sina.com.cn/stock/relnews/cn/2026-06-15/doc-inicnyqp8170161.shtml",
+        "content": "2026年5月27日至29日，第十届集微大会在上海张江科学会堂隆重举行。 本届大会以 \"AI重构未来、生态协同致远\"为主题，由半导体投资联盟、浦东科创、ICT知识产权发展联盟和海望资本联合主办，爱集微承办，汇聚全球资源，共筑产业新生态。 星宸科技股份 ...",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2026-06-15T20:17:00",
+        "doi": null
+      },
+      {
+        "title": "智能安防行业：大模型与感存算一体驱动下的存储革新",
+        "url": "https://www.doit.com.cn/p/544780.html",
+        "content": "2025年中国国际社会公共安全博览会（CPSE 安博会）近日在深圳如期举办。本届展会集中展示了人工智能、安防、大数据、大模型、云计算、低空安全等在内的新兴产业生态最新产品与解决方案。其中，人工智能，尤其是AI大模型的应用，成为现场最受关注的话题之一",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2023-07-14T17:26:00",
+        "doi": null
+      },
+      {
+        "title": "聚焦通感算智一体化，构筑\"AI+信息通信\"产业新生态",
+        "url": "https://www.cnii.com.cn/rmydb/202606/t20260610_743082.html",
+        "content": "近日，工业和信息化部印发《\"人工智能+信息通信\"创新发展实施意见（2026—2028年）》（以下简称《实施意见》）。作为国家\"人工智能+\"行动在信息通信领域的专项落地文件，《实施意见》既是对国家顶层战略的精准细化与实操落地，也是推动我国信息通信 ...",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2026-06-10T00:01:00",
+        "doi": null
+      },
+      {
+        "title": "传感器芯片正以\"感算一体\"与定制化突破机器人感知边界",
+        "url": "https://www.eet-china.com/mp/a469438.html",
+        "content": "随着机器人技术从工业自动化向服务、医疗、特种作业等多领域深度渗透，传感器作为机器人的\"感知器官\"，其性能直接决定了机器人的环境认知、精准控制与自主决策能力。而传感器芯片作为核心部件，更是成为影响机器人响应速度、精度、功耗及稳定性的 ...",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2026-01-21T19:00:00",
+        "doi": null
+      },
+      {
+        "title": "全国一体化算力监测落地 算力网建设提速",
+        "url": "https://www.xinhuanet.com/tech/20260914/addaf6cad49a477881164c537bfab688/c.html",
+        "content": "我国正按照\"点、链、网、面\"思路体系化推进全国一体化算力网建设。截至今年6月，我国智算规模达2185EFLOPS（FP16），同比增长177%，建成超70条连通算力枢纽、重点区域的算力传输通道，批复17个国家算力互联互通区域节点。",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2026-09-14T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "面向6G的云化通感一体化基站原型：核心能力、关键技术与工程化探索",
+        "url": "https://www.cww.net.cn/article?id=C9A2CD41FCD547BEA52C629BF1005061",
+        "content": "通信世界网消息（CWW）随着通信网络从\"万物互联\"向\"万物智联\"演进，6G不仅意味着通信能力的又一次飞跃，更肩负着使能智能应用、构建数字世界基石的使命。国际电信联盟（ITU）于2023年定义了6G六大需求特征，其核心可归结为\"通感一体、空天一体、通 ...",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2026-01-22T17:34:00",
+        "doi": null
+      },
+      {
+        "title": "存算一体写入十五五规划，谁在埋头解决通用与软件生态难题？",
+        "url": "https://tech.ifeng.com/c/8sws8qiwpUL",
+        "content": "狂飙的AI，正给传统计算架构带来空前压力。 国家数据局最新统计显示，截至2026年3月，我国日均AI token调用量已突破140万亿。这一数据较2025年底的100万亿，在短短三个月内增长了40%以上；若与2024年初的1000亿相比，两年间累计增幅更是超过1000倍。 这些数据背后 ...",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2026-05-08T06:21:00",
+        "doi": null
+      }
+    ],
+    "seconds": 1.34
+  },
+  {
+    "name": "industry_cn",
+    "endpoint": "http://127.0.0.1:18888",
+    "query": "感算一体 行业报告 filetype:pdf",
+    "engines": "brave,duckduckgo",
+    "category": "general",
+    "language": "zh-CN",
+    "at": "2026-09-14T11:33:52.522251+00:00",
+    "status": 200,
+    "count": 10,
+    "actual_engines": [
+      "duckduckgo"
+    ],
+    "unresponsive_engines": [
+      [
+        "brave",
+        "too many requests"
+      ]
+    ],
+    "results": [
+      {
+        "title": "PDF \"十五五\"期间中国通感算一体化解决方案行业前景预测及企业 ...",
+        "url": "https://doc.51baogao.cn/20251029/4050598.pdf",
+        "content": "中道泰和通过对通感算一体化解决方案行业长期跟踪监测，分析通感算一体化解决方案行业需求、供给 、经营特性、获取能力、产业链和价值链等多方面的内容，整合行业、市场、企业、用户等多层面数据 和信息资源，为客户提供深度的通感算一体化 ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF 通感算一体化网络 前沿报告",
+        "url": "https://px.china-cic.cn/upload/202202/24/b9f23a4c8b1640babd34a7526beadbc5.pdf",
+        "content": "通感算一体化网络是指同时具备物理-数字空间感知、泛在智能通信与计算能力的网络。 该网络内的各网元设备通过通感算软硬件资源的协同与共享,实现多维感知、协作通信、智能计算功能的深度融合、互惠增强,进而使网络具备新型 及广域智能协作的 ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF 2026-2030年通感算控一体化解决方案行业发展前景及趋势 ...",
+        "url": "https://doc.51baogao.cn/20251019/3382532.pdf",
+        "content": "这不仅是企业管理者必须回答的生存命题，更是投资者与政策制定者关注的焦点。 本报告正是基于这一宏大背景，旨在通过对全球及中国通感算控一体化解决方案行业的全景式扫描与数 据穿透，为您呈现一幅清晰、精准、前瞻的行业发展蓝图。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF 全球与中国存算一体集成芯片行业发展调研及前景趋势分析 ...",
+        "url": "https://pdfs.cir.cn/JiXieDianZi/02/%E5%AD%98%E7%AE%97%E4%B8%80%E4%BD%93%E9%9B%86%E6%88%90%E8%8A%AF%E7%89%87%E7%8E%B0%E7%8A%B6%E5%8F%8A%E5%8F%91%E5%B1%95%E8%B6%8B%E5%8A%BF_5865902.pdf",
+        "content": "报告科学预测了存算一体集成芯片市场前景与发展方向,重点评估了存算一体集成芯片重点企业的竞争格局与品牌影响力,同时挖掘存算一体集成芯片细分领域的增长潜力与投资机遇,并对行业风险进行专业分析,为投资者和企业决策者提供前瞻性参考。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF 2025-2031年全球与中国存算一体芯片行业发展调研及市场 ...",
+        "url": "https://pdfs.cir.cn/JiXieDianZi/63/%E5%AD%98%E7%AE%97%E4%B8%80%E4%BD%93%E8%8A%AF%E7%89%87%E5%8F%91%E5%B1%95%E5%89%8D%E6%99%AF%E5%88%86%E6%9E%90_3723563.pdf",
+        "content": "报告通过SWOT分析,揭示了存算一体芯片行业机遇与潜在风险,为投资者提供了全面的现状分析与前景评估,助力挖掘投资价值并优化决策。 同时,报告从投资、生产及营销等角度提出可行性建议,为存算一体芯片行业参与者提供科学参考,推动行业可持续发展。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF 2025-2030 年中国存算一体芯片行业投 资契机分析及深度 ...",
+        "url": "https://www.chinairn.com/userfiles/20250221/20250221144818750.pdf",
+        "content": "最全面、研究最为深入、数据资源最为强大的行业研究报告系列。 《中国行业研究咨询报告》充分体现了中研普华所特有的与国际接轨的咨询背景和专家智力资源的优势,以客户需求为导向,以行业为主线,全面整合行业、市场、企业等多层面信息源,依据 ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF 存算一体芯片发展现状、趋势与挑战 - Scichina",
+        "url": "http://scis.scichina.com/cn/2024/SSI-2023-0311.pdf",
+        "content": "基于国家 自然科学基金委员会第347 期\"双清论坛(青年)\", 本文介绍存算一体芯片领域当前的研究现状, 分析 了存算一体芯片技术对我国的重要战略意义, 展望了未来亟待解决的关键科学问题与技术挑战, 并进 一步给出了该领域的发展趋势和建议.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "2026-2031年全球及中国存算一体产业（技术、存储、芯片及 ...",
+        "url": "https://bg.qianzhan.com/report/downCatalogPDF?gid=afffcea71a744c1e",
+        "content": "第1章: 存算一体产业综述及数据来源说明 1.1 存算一体概念界定 1.1.1 存算一体的定义/概念形成 1.1.2 存算一体的优势及市场驱动力 1.1.3 存算一体所处行业 1.1.4 存算一体市场监管",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF 华金证券*行业快报*半导体*从云到端/存算一体,Ai带动存力 ...",
+        "url": "https://pdf.dfcfw.com/pdf/H3_AP202501061641827585_1.pdf?1736197598000.pdf",
+        "content": "根 据存储与计算的距离远近,将广义存算一体的技术方案分为三大类, 分别是近存计算(PNM)、存内处理(PIM) 和存内计算(CIM), 其中,近存计算和存内计算是目前存算一体技术实现主流路径。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF 2025-2031年中国存算一体行业市场动态分析及投资战略研判报告",
+        "url": "https://m.chyxx.com/pdf/25/88/1232588.pdf",
+        "content": "o^橣竕瞦縄諯篞olo^橣艠燰檼ololo^橣檼m艠燰焢甴ololp^橣滶ズololq^橣疂暬ololr^橣滶ズolols^橣羕灻olp^綝癗竕瞦縄諯羕篞olplo^綝癗b檼 ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      }
+    ],
+    "seconds": 0.97
+  },
+  {
+    "name": "industry_en",
+    "endpoint": "http://127.0.0.1:18888",
+    "query": "in-sensor computing industry report filetype:pdf",
+    "engines": "brave,duckduckgo",
+    "category": "general",
+    "language": "en",
+    "at": "2026-09-14T11:34:01.481631+00:00",
+    "status": 200,
+    "count": 10,
+    "actual_engines": [
+      "duckduckgo"
+    ],
+    "unresponsive_engines": [
+      [
+        "brave",
+        "Suspended: too many requests"
+      ]
+    ],
+    "results": [
+      {
+        "title": "PDF Near-sensor and in-sensor computing - Nature",
+        "url": "https://www.nature.com/articles/s41928-020-00501-9.pdf",
+        "content": "Near-/in-sensor computing is an interdisciplinary field of research, covering materials, devices, circuits, architectures, algorithms and integration technologies.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF Technology Landscape Review of In-Sensor Photonic Intelligence: From ...",
+        "url": "https://www.ece.nus.edu.sg/stfpage/elelc/Publication/2025/aisens-01-00005-v3.pdf",
+        "content": "In-sensor computing instead aims to perform initial processing or even full pattern recognition within the sensor hardware, before the data are fully digitized or transmitted. In other words, the sensor itself becomes a primitive computer, executing, for example, feature extraction or neural network inference on the analog signals it receives.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF Near-sensor and in-sensor computing - Hong Kong Polytechnic University",
+        "url": "https://ira.lib.polyu.edu.hk/bitstream/10397/100199/1/Zhou_Near-Sensor_In-Sensor_Computing.pdf",
+        "content": "47 collects and consumes the data locally. 2 48 Near-sensor and in-sensor computing paradigms emerge as effective alternatives for 49 efficient sensory data processing by residing computing units at sensor endpoint or 50 equipping sensors with computing capabilities to reduce or eliminate data transfer and at the sensor/processor interface.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF e l e c tr os tati c al l y dop e d s i l i c on I n - s e n s or op ...",
+        "url": "https://www.researchsquare.com/article/rs-1186104/v1.pdf",
+        "content": "ch in-sensor computing, which was indeed demonstrated with electrostatically doped, but non-silicon, photodiodes. CMOS image sensors are currently incapabl of in-sensor computing, as their chemically doped photodiodes cannot produce electrically tunable photocurrents. Here we report in-sensor computing with an array of electrostatically doped ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF In-sensor wireless computing for intelligent remote sensing",
+        "url": "https://www.nature.com/articles/s44460-026-00043-1.pdf",
+        "content": "In this work, we report an in-sensor wireless computing scheme that enables optical sensing, compression and wireless signal modula-tion within one step.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF In‐Sensor‐Memory Computing for Post‐Von Neumann ... - Springer",
+        "url": "https://link.springer.com/content/pdf/10.1007/s40820-026-02191-y.pdf",
+        "content": "In response, both academia and industry have accelerated efforts to explore post-von Neumann computing paradigms that reorganize how information is sensed, stored, and processed. Early approaches focused on near-sensor computing (NSC), which physically relocates digital processors closer to the sensor interface to minimize transmission latency [4].",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF A Future Perspective on In-Sensor Computing",
+        "url": "http://devp-service.oss-cn-beijing.aliyuncs.com/561116d035f611eca3d6506b4b3f16ce/file_1661845227529.pdf",
+        "content": "This paper presented a summary of two different kinds of archi-tecture (i.e., with computing inside or near the sensing units) uti-lized in in-sensor computing and then discussed future development directions (including architecture matching with algorithms, 3D integration technology, novel material systems, and advanced devices).",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Performance Analysis of Edge and In-Sensor AI Processors: A Comparative ...",
+        "url": "https://arxiv.org/pdf/2603.08725v1",
+        "content": "F. In-Sensor Computing In-sensor processors execute inference directly in the sensor readout pipeline, eliminating high-bandwidth video transmis-sion and reducing system power by orders of magnitude. 3D-stacked ConvNet-in-sensor architectures integrate DSP/NPU logic beneath the pixel array for near-zero-latency access.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF Advance in Ai Sensor and Aiot Technology",
+        "url": "https://www.ece.nus.edu.sg/stfpage/elelc/Publication/2025/Advance_in_AI_Sensor_and_AIoT_Technology.pdf",
+        "content": "Finally, we explore photonic waveguides for in-sensor computing, enabling real-time, low-latency edge processing. These developments highlight the transformative role of AI-integrated sensors in advancing intelligent sensing, computing, and interaction within AIoT ecosystems.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Exploiting In-Sensor Computing for Energy-Efficient Earth Observation",
+        "url": "https://arxiv.org/pdf/2606.01271",
+        "content": "Abstract. The rapid growth of the satellite industry has driven a signif-icant increase in geospatial data acquisition, highlighting a critical bot-tleneck: the severe disparity between the volume of collected sensor data and the limited downlink bandwidth available to ground stations. While On-Board Computing (OBC) has helped address this by pre-processing data in orbit, this article further ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      }
+    ],
+    "seconds": 0.86
+  },
+  {
+    "name": "control",
+    "endpoint": "http://127.0.0.1:18888",
+    "query": "钙钛矿 太阳能电池 稳定性",
+    "engines": "brave,duckduckgo",
+    "category": "general",
+    "language": "zh-CN",
+    "at": "2026-09-14T11:34:10.354362+00:00",
+    "status": 200,
+    "count": 10,
+    "actual_engines": [
+      "duckduckgo"
+    ],
+    "unresponsive_engines": [
+      [
+        "brave",
+        "Suspended: too many requests"
+      ]
+    ],
+    "results": [
+      {
+        "title": "北京化工大学研究成果——钙钛矿太阳能电池光稳定性：挑战 ...",
+        "url": "https://zhuanlan.zhihu.com/p/2077771646023344645",
+        "content": "研究背景近年来，钙钛矿太阳能电池 (Perovskite Solar Cells, PSCs) 凭借高光电转换效率、低成本制备以及优异的溶液加工特性，迅速成为新一代光伏技术的重要研究方向。目前，PSCs的认证效率已突破26%，展现出广阔…",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "钙钛矿太阳能电池稳定性因素及封装可靠性提升 - 知乎",
+        "url": "https://zhuanlan.zhihu.com/p/1931410459212363389",
+        "content": "对于商用太阳能电池而言，效率、寿命和成本是三个关键参数。 钙钛矿太阳能电池在效率方面极具竞争力，其成本仅约为硅基太阳能电池的一半。 然而，其寿命仍是主要问题。 因此，提升长期稳定性以延长寿命，是钙钛矿太阳能电池研发的首要任务。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "北京化工大学谭占鳌教授、于润楠副教授团队—钙钛矿太阳能 ...",
+        "url": "https://paper.sciencenet.cn/htmlpaper/2026/7/202671014551436152832.shtm",
+        "content": "近日，北京化工大学谭占鳌教授、于润楠副教授团队在 Nanomaterials 期刊发表综述文章，系统总结了近年来钙钛矿太阳能电池在紫外稳定性方面的研究进展，从紫外降解机理、外部防护策略以及器件内部优化等多个角度，对提升PSCs光稳定性的关键技术进行 ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "李永舫/孟磊团队在高效稳定反式钙钛矿太阳能电池阴极缓冲层 ...",
+        "url": "https://ic.cas.cn/news/kyjz/202609/t20260903_8276759.html",
+        "content": "该工作通过Ga掺杂实现了对SnO2纳米颗粒晶面结构、电子结构和表面化学的协同调控，在保持溶液加工低成本和可扩展优势的同时，构筑了兼具高电子传输性能、低界面复合损失和优异热稳定性的无机阴极缓冲层，为实现高效、稳定的反式钙钛矿太阳能 ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "最新Science!环境学院赵一新教授团队AI4S赋能钙钛矿太阳 ...",
+        "url": "https://sese.sjtu.edu.cn/post/detail/3373",
+        "content": "该成果展示了一条切实可行且前景广阔的AI4S赋能钙钛矿太阳能电池 全链条设计路径，实现了从\"实验试错\"向\"机理驱动+智能迭代\"的转型，有望加速钙钛矿太阳能电池的产业化进程。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF 钙钛矿太阳能电池稳定性研究进展 - Ustb",
+        "url": "https://cje.ustb.edu.cn/cn/article/pdf/preview/10.13374/j.issn2095-9389.2019.06.24.006.pdf",
+        "content": "摘要从钙钛矿晶格结构和器件结构入手,介绍了钙钛矿电池的发展历程,总结了A 位,B 位及X位的组分调控方法、一步法、两步法及其他成膜方法,形貌控制方法,最后,详细讨论了钙钛矿太阳能电池稳定性的影响因素,光热湿等因素是引起钙钛矿晶体分解,导致电池性能下降的主要原因....",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "钙钛矿太阳能电池的稳定性因素及封装提升性能 - Nju",
+        "url": "https://pip.nju.edu.cn/CN/Y2024/V44/I1/19",
+        "content": "钙钛矿太阳能电池作为第三代新概念太阳能电池，具有光电转换效率高、成本低和加工灵 活等优点，近年来发展迅速，虽然其光电转换效率逐渐可与硅电池相媲美，已接近工业应用水平， 但钙钛矿太阳能电池工业应用核心问题是其稳定性。 如何使钙钛矿太阳能电池长期保持高效率是 研究人员需要解决的最大问题。...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "钙钛矿太阳能电池稳定性研究进展",
+        "url": "https://cje.ustb.edu.cn/article/id/834ea80d-c69d-4e0e-a2fd-83f303ad5129",
+        "content": "最后，稳定性问题已经成为阻碍钙钛矿电池产业化的最大的障碍，介绍了钙钛矿太阳能电池当前稳定性问题的主要解决方案：开发更稳定的钙钛矿结构，开发用于控制晶粒生长的新添加剂，以及选择具有优异性能的空穴传输层和电子传输层。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "钙钛矿/硅叠层太阳能电池研究获进展----中国科学院",
+        "url": "https://www.cas.cn/syky/202605/t20260522_5110295.shtml",
+        "content": "钙钛矿/硅叠层太阳能电池具备突破单结硅电池理论效率极限的潜力。而实际制备过程中，在工业级金字塔绒面硅衬底上制备钙钛矿层时，金字塔尖端处的钙钛矿薄膜往往过薄甚至出现针孔，导致局部电学分流，降低了器件性能和稳定性。 近日，中国科学院宁波材料技术与工程研究所提出钙钛矿/硅叠 ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "钙钛矿电池效率达27.2% 稳定性获重大突破_数字化行业 ...",
+        "url": "https://dt.zol.com.cn/1079/10799629.html",
+        "content": "该工艺显著提升了材料质量，所制备的钙钛矿薄膜载流子寿命达到20微秒，界面缺陷态密度低至每立方厘米仅10个数量级。 此项研究在同时提升电池效率与长期稳定性方面实现了协同突破，为推动钙钛矿太阳能电池向规模化应用迈进提供了坚实的技术基础。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      }
+    ],
+    "seconds": 0.84
+  },
+  {
+    "name": "materials_en_repeat",
+    "endpoint": "http://127.0.0.1:18888",
+    "query": "in-sensor computing materials",
+    "engines": "brave,duckduckgo",
+    "category": "general",
+    "language": "en",
+    "at": "2026-09-14T11:34:19.211948+00:00",
+    "status": 200,
+    "count": 10,
+    "actual_engines": [
+      "duckduckgo"
+    ],
+    "unresponsive_engines": [
+      [
+        "brave",
+        "Suspended: too many requests"
+      ]
+    ],
+    "results": [
+      {
+        "title": "Two-dimensional material-based devices for in-sensor computing",
+        "url": "https://www.nature.com/articles/s44335-025-00034-4",
+        "content": "In-sensor computing (ISC) integrates sensing, memory, and processing at the point of data acquisition, enabling real-time, low-power operation. Two-dimensional (2D) materials offer unique ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "In‐Sensor Computing: Materials, Devices, and Integration Technologies ...",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/abs/10.1002/adma.202203830",
+        "content": "The paradigm of in-sensor computing integrates computing functions into sensory networks, exhibiting high speed, energy efficiency, and computation throughout. The hardware implementation of in-senso...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "In-sensor computing: A comprehensive review - ScienceDirect",
+        "url": "https://www.sciencedirect.com/science/chapter/edited-volume/pii/B9780443299810000100",
+        "content": "In-sensor computing refers to the integration of computing and data processing capabilities directly within sensor devices. Instead of transmitting raw data to a separate processing unit for analysis, in-sensor computing enables sensors to process and interpret data locally, often in real time, before transmitting relevant information to higher level systems or applications. This approach is ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "In‐Sensor Computing: Materials, Devices, and Integration Technologies",
+        "url": "https://www.researchgate.net/publication/361866280_In-Sensor_Computing_Materials_Devices_and_Integration_Technologies",
+        "content": "The number of sensor nodes in the Internet of Things is growing rapidly, leading to a large volume of data generated at sensory terminals. Frequent data transfer between the sensors and computing ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Recent Advances in Two-Dimensional Materials for In-Sensor Computing - MDPI",
+        "url": "https://www.mdpi.com/3042-5999/2/3/9",
+        "content": "In-sensor computing (ISC) mitigates data-transfer overhead by embedding signal processing directly within the detection stage, such as filtering, weighting, integration, and storage, thereby enabling downstream circuits to process compressed physical representations rather than raw stimuli.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Emerging 2D materials hardware for in-sensor computing",
+        "url": "https://pubs.rsc.org/nh/article/10/2/205/856608/Emerging-2D-materials-hardware-for-in-sensor",
+        "content": "Two-dimensional materials (2DMs) show immense promise for implementing in-sensor computing systems owing to their exceptional material properties and the flexibility they offer in designing innovative device architectures with heterostructures.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Two-dimensional materials for integrated sensing - Nature",
+        "url": "https://www.nature.com/articles/s41563-026-02551-4",
+        "content": "Two-dimensional (2D) materials are promising for in situ encoding and optoelectronic sensing in computing technologies. This Review discusses integrated optoelectronic sensing based on 2D ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "In-Sensor Computing: Materials, Devices, and Integration Technologies",
+        "url": "https://research.polyu.edu.hk/en/publications/in-sensor-computing-materials-devices-and-integration-technologie/",
+        "content": "The number of sensor nodes in the Internet of Things is growing rapidly, leading to a large volume of data generated at sensory terminals. Frequent data transfer between the sensors and computing units causes severe limitations on the system performance in terms of energy efficiency, speed, and security. To efficiently process a substantial amount of sensory data, a novel computation paradigm ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF In-Sensor Computing: Materials, Devices, and Integration Technologies",
+        "url": "https://www.researchgate.net/profile/Yang-Chai-4/publication/361866280_In-Sensor_Computing_Materials_Devices_and_Integration_Technologies/links/62e731753c0ea878877239ed/In-Sensor-Computing-Materials-Devices-and-Integration-Technologies.pdf?origin=publication_detail",
+        "content": "The number of sensor nodes in the Internet of Things is growing rapidly, leading to a large volume of data generated at sensory terminals. Frequent data transfer between the sensors and computing ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Optoelectronic Devices for In-Sensor Computing",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202407476?af=R",
+        "content": "In-sensor computing integrates perception, memory, and processing functions within sensors, enabling sensory terminals to perform data compression and data structuring. Here, vision sensors are adopted as an example and discuss the functions of electronic, optical, and optoelectronic hardware for visual processing.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      }
+    ],
+    "seconds": 0.95
+  }
+]

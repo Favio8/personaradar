@@ -1,0 +1,34 @@
+use_default_settings:
+  engines:
+    keep_only:
+      - duckduckgo
+      - brave
+      - bing
+      - google
+      - bing news
+      - google news
+      - duckduckgo news
+      - crossref
+      - arxiv
+search:
+  formats: [html, json]
+  autocomplete: ""
+server:
+  limiter: false
+  public_instance: false
+valkey:
+  url: valkey://127.0.0.1:16389/0
+outgoing:
+  pool_connections: 4
+  retries: 0
+  proxies:
+    all://:
+      - http://127.0.0.1:7897
+  request_timeout: 12.0
+  max_request_timeout: 20.0
+engines:
+  - name: crossref
+    disabled: false
+  - name: arxiv
+    disabled: false
+

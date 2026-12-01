@@ -1,0 +1,158 @@
+name: research-radar-firecrawl
+
+# Self-hosted Firecrawl for lab-material URL scraping.
+# The API is reachable only from the main stack's `fetch` network and is not
+# published to the host. Dependency services live on an internal network.
+# Pin images by digest; see .env.example and README.zh.md.
+
+x-firecrawl-common: &firecrawl-common
+  restart: unless-stopped
+  logging:
+    driver: "json-file"
+    options:
+      max-size: "10m"
+      max-file: "3"
+      compress: "true"
+
+services:
+  firecrawl-api:
+    <<: *firecrawl-common
+    image: ${FIRECRAWL_IMAGE:?pin a Firecrawl image digest in .env}
+    command: ["node", "dist/src/harness.js", "--start-docker"]
+    networks: [fetch, fc_internal, fc_egress]
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "3002"
+      USE_DB_AUTHENTICATION: "false"
+      ENV: local
+      REDIS_URL: redis://firecrawl-redis:6379
+      REDIS_RATE_LIMIT_URL: redis://firecrawl-redis:6379
+      PLAYWRIGHT_MICROSERVICE_URL: http://firecrawl-playwright:3000/scrape
+      NUQ_RABBITMQ_URL: amqp://${FC_RABBITMQ_USER:-firecrawl}:${FC_RABBITMQ_PASSWORD:?set FC_RABBITMQ_PASSWORD}@firecrawl-rabbitmq:5672
+      POSTGRES_USER: ${FC_PG_USER:-firecrawl}
+      POSTGRES_PASSWORD: ${FC_PG_PASSWORD:?set FC_PG_PASSWORD}
+      POSTGRES_DB: ${FC_PG_DB:-postgres}
+      POSTGRES_HOST: firecrawl-nuq-postgres
+      POSTGRES_PORT: "5432"
+      NUQ_BACKEND: ${NUQ_BACKEND:-pg}
+      BULL_AUTH_KEY: ${FC_BULL_AUTH_KEY:?set FC_BULL_AUTH_KEY}
+      NUM_WORKERS_PER_QUEUE: "2"
+      CRAWL_CONCURRENT_REQUESTS: "2"
+      MAX_CONCURRENT_JOBS: "2"
+      BROWSER_POOL_SIZE: "2"
+      ALLOW_LOCAL_WEBHOOKS: ${FC_ALLOW_LOCAL_WEBHOOKS:-false}
+      BLOCK_MEDIA: "true"
+      PROXY_SERVER: ${PROXY_SERVER:-}
+      PROXY_USERNAME: ${PROXY_USERNAME:-}
+      PROXY_PASSWORD: ${PROXY_PASSWORD:-}
+      HARNESS_STARTUP_TIMEOUT_MS: "60000"
+      LOGGING_LEVEL: info
+    depends_on:
+      firecrawl-redis:
+        condition: service_healthy
+      firecrawl-rabbitmq:
+        condition: service_healthy
+      firecrawl-nuq-postgres:
+        condition: service_healthy
+      firecrawl-playwright:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3002/v0/health/readiness').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    cpus: 2.0
+    mem_limit: 4g
+    memswap_limit: 4g
+
+  firecrawl-playwright:
+    <<: *firecrawl-common
+    image: ${FIRECRAWL_PLAYWRIGHT_IMAGE:?pin a Playwright image digest in .env}
+    networks: [fc_internal, fc_egress]
+    environment:
+      PORT: "3000"
+      MAX_CONCURRENT_PAGES: "2"
+      ALLOW_LOCAL_WEBHOOKS: ${FC_ALLOW_LOCAL_WEBHOOKS:-false}
+      BLOCK_MEDIA: "true"
+      PROXY_SERVER: ${PROXY_SERVER:-}
+      PROXY_USERNAME: ${PROXY_USERNAME:-}
+      PROXY_PASSWORD: ${PROXY_PASSWORD:-}
+    shm_size: "1gb"
+    cpus: 2.0
+    mem_limit: 3g
+    memswap_limit: 3g
+
+  firecrawl-redis:
+    <<: *firecrawl-common
+    image: ${FC_REDIS_IMAGE:?pin a Redis image digest in .env}
+    networks: [fc_internal]
+    command:
+      ["redis-server", "--bind", "0.0.0.0", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 512m
+
+  firecrawl-rabbitmq:
+    <<: *firecrawl-common
+    image: ${FC_RABBITMQ_IMAGE:?pin a RabbitMQ image digest in .env}
+    networks: [fc_internal]
+    environment:
+      RABBITMQ_DEFAULT_USER: ${FC_RABBITMQ_USER:-firecrawl}
+      RABBITMQ_DEFAULT_PASS: ${FC_RABBITMQ_PASSWORD:?set FC_RABBITMQ_PASSWORD}
+    volumes:
+      - fc_rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    mem_limit: 1g
+
+  firecrawl-nuq-postgres:
+    <<: *firecrawl-common
+    image: ${FC_NUQ_PG_IMAGE:?pin a nuq-postgres image digest in .env}
+    networks: [fc_internal]
+    environment:
+      POSTGRES_USER: ${FC_PG_USER:-firecrawl}
+      POSTGRES_PASSWORD: ${FC_PG_PASSWORD:?set FC_PG_PASSWORD}
+      POSTGRES_DB: ${FC_PG_DB:-postgres}
+    volumes:
+      - fc_nuq_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${FC_PG_USER:-firecrawl} -d ${FC_PG_DB:-postgres}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    mem_limit: 1g
+
+networks:
+  # Created by the main research-radar compose project; only app API/core
+  # workers and this Firecrawl API join it.
+  fetch:
+    external: true
+    name: research-radar-fetch
+  fc_internal:
+    name: research-radar-firecrawl_internal
+    internal: true
+  fc_egress:
+    name: research-radar-firecrawl_egress
+
+volumes:
+  fc_rabbitmq:
+  fc_nuq_pgdata:

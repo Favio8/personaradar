@@ -1,0 +1,665 @@
+[
+  {
+    "name": "ddg_materials_repeat",
+    "endpoint": "http://127.0.0.1:18888",
+    "query": "in-sensor computing materials",
+    "engines": "duckduckgo",
+    "category": "general",
+    "language": "en",
+    "at": "2026-09-14T11:34:49.927664+00:00",
+    "status": 200,
+    "count": 10,
+    "actual_engines": [
+      "duckduckgo"
+    ],
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "In‐Sensor Computing: Materials, Devices, and Integration Technologies ...",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/abs/10.1002/adma.202203830",
+        "content": "The paradigm of in-sensor computing integrates computing functions into sensory networks, exhibiting high speed, energy efficiency, and computation throughout. The hardware implementation of in-senso...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Two-dimensional material-based devices for in-sensor computing",
+        "url": "https://www.nature.com/articles/s44335-025-00034-4",
+        "content": "In-sensor computing (ISC) integrates sensing, memory, and processing at the point of data acquisition, enabling real-time, low-power operation. Two-dimensional (2D) materials offer unique ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "In‐Sensor Computing: Materials, Devices, and Integration Technologies",
+        "url": "https://www.researchgate.net/publication/361866280_In-Sensor_Computing_Materials_Devices_and_Integration_Technologies",
+        "content": "The number of sensor nodes in the Internet of Things is growing rapidly, leading to a large volume of data generated at sensory terminals. Frequent data transfer between the sensors and computing ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "In-sensor computing: A comprehensive review - ScienceDirect",
+        "url": "https://www.sciencedirect.com/science/chapter/edited-volume/pii/B9780443299810000100",
+        "content": "In-sensor computing refers to the integration of computing and data processing capabilities directly within sensor devices. Instead of transmitting raw data to a separate processing unit for analysis, in-sensor computing enables sensors to process and interpret data locally, often in real time, before transmitting relevant information to higher level systems or applications. This approach is ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "In-Sensor Computing: Materials, Devices, and Integration Technologies",
+        "url": "https://research.polyu.edu.hk/en/publications/in-sensor-computing-materials-devices-and-integration-technologie/",
+        "content": "The number of sensor nodes in the Internet of Things is growing rapidly, leading to a large volume of data generated at sensory terminals. Frequent data transfer between the sensors and computing units causes severe limitations on the system performance in terms of energy efficiency, speed, and security. To efficiently process a substantial amount of sensory data, a novel computation paradigm ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF In-Sensor Computing: Materials, Devices, and Integration Technologies",
+        "url": "https://www.researchgate.net/profile/Yang-Chai-4/publication/361866280_In-Sensor_Computing_Materials_Devices_and_Integration_Technologies/links/62e731753c0ea878877239ed/In-Sensor-Computing-Materials-Devices-and-Integration-Technologies.pdf?origin=publication_detail",
+        "content": "The number of sensor nodes in the Internet of Things is growing rapidly, leading to a large volume of data generated at sensory terminals. Frequent data transfer between the sensors and computing ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Optoelectronic Devices for In-Sensor Computing",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202407476?af=R",
+        "content": "In-sensor computing for data compression and structuring. a) The architecture of the conventional sensory system. External stimuli are detected by multiple sensors, then converted into digital signals through analog-to-digital conversion, stored in memory, and finally processed by processors. b) Vision sensors can perform in-situ compression of sensory data, such as i) dimensionality reduction ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Recent Advances in Two-Dimensional Materials for In-Sensor Computing - MDPI",
+        "url": "https://www.mdpi.com/3042-5999/2/3/9",
+        "content": "In-sensor computing (ISC) mitigates data-transfer overhead by embedding signal processing directly within the detection stage, such as filtering, weighting, integration, and storage, thereby enabling downstream circuits to process compressed physical representations rather than raw stimuli.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Emerging 2D materials hardware for in-sensor computing",
+        "url": "https://pubs.rsc.org/nh/article/10/2/205/856608/Emerging-2D-materials-hardware-for-in-sensor",
+        "content": "Two-dimensional materials (2DMs) show immense promise for implementing in-sensor computing systems owing to their exceptional material properties and the flexibility they offer in designing innovative device architectures with heterostructures.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "In-Sensor Computing: Materials, Devices, and Integration ... - PubMed",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/35808962/",
+        "content": "The number of sensor nodes in the Internet of Things is growing rapidly, leading to a large volume of data generated at sensory terminals. Frequent data transfer between the sensors and computing units causes severe limitations on the system performance in terms of energy efficiency, speed, and secu …",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      }
+    ],
+    "seconds": 1.16
+  },
+  {
+    "name": "ddg_systems_repeat",
+    "endpoint": "http://127.0.0.1:18888",
+    "query": "near-sensor computing architecture",
+    "engines": "duckduckgo",
+    "category": "general",
+    "language": "en",
+    "at": "2026-09-14T11:35:06.084756+00:00",
+    "status": 200,
+    "count": 10,
+    "actual_engines": [
+      "duckduckgo"
+    ],
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "Edge intelligence through in-sensor and near-sensor computing for the ...",
+        "url": "https://www.nature.com/articles/s44335-025-00040-6",
+        "content": "In-sensor computing embeds lightweight processing directly within each pixel, while near-sensor architectures co-locate computing units adjacent to the sensor array.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Near-sensor and in-sensor computing - Nature Electronics",
+        "url": "https://www.nature.com/articles/s41928-020-00501-9",
+        "content": "We classify functions into low-level and high-level processing, and discuss the implementation of near-sensor and in-sensor computing for different physical sensing systems.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing | Springer Nature Link",
+        "url": "https://link.springer.com/book/10.1007/978-3-031-11506-6",
+        "content": "This book provides an introduction to near-sensor and in-sensor computing paradigms, their working mechanisms, development trends and future directions.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "PDF Near-sensor and in-sensor computing - Hong Kong Polytechnic University",
+        "url": "https://ira.lib.polyu.edu.hk/bitstream/10397/100199/1/Zhou_Near-Sensor_In-Sensor_Computing.pdf",
+        "content": "553 Fig. 1 | Conventional sensory architecture, near-sensor computing and in-sensor computing 554 architectures for processing sensory data. In conventional computing architecture, analogue 555 outputs from the sensors are first converted to digital signals that are stored in memory. Processing 556 units load data from memory units, and then transmit output signals back to memory for storage ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "FALCON: A Fast and Low-Power Current-Mode Near-Sensor-Computing ...",
+        "url": "https://ieeexplore.ieee.org/document/11539336/",
+        "content": "Near-sensor computing (NSC) has emerged as a promising paradigm for edge visual processing and data compression, to mitigate data transmission and computing overheads at IoT nodes. However, existing NSC still suffers from limited precision, reduced frame rate and low energy efficiency under complex DNN tasks due to inefficient analog memory, exponential computation overheads and considerable ...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Near-sensor Computing for Rapid Visuotactile Perception",
+        "url": "https://arxiv.org/pdf/2608.05725",
+        "content": "Near-sensor architecture for ultrafast visuotactile sensing High-resolution visuotactile sensors typically rely on imaging arrays to capture the deformation of a soft elastomer. Under structured illumination, a prominent class of these sensors essentially measures the local surface gradient at each point rather than depth directly [1, 2, 6, 8].",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Near-sensor and in-sensor computing - Research Communities by Springer ...",
+        "url": "https://communities.springernature.com/posts/near-sensor-and-in-sensor-computing",
+        "content": "Near-sensor and in-sensor computing - Nature Electronics This Perspective examines the concept of near-senor and in-sensor computing in which computation tasks are moved partly to the sensory terminals, exploring the challenges facing the field and providing possible solutions for the hardware implementation of integrated sensing and processing units using advanced manufacturing technologies.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Arithmetic Logic Unit Circuit Designed for Near-Sensor Computing ...",
+        "url": "https://ieeexplore.ieee.org/document/10230865",
+        "content": "The ALU is intended to process a custom-made algorithm for a near-sensor computing architecture that requires low power and large bit width operation. We completed the ALU design using a large-scale complementary CNFET circuit (number of CNFETs in this circuit is 8160).",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Near-Sensor Edge Computing System Enabled by a CMOS ... - Springer",
+        "url": "https://link.springer.com/article/10.1007/s40820-025-01743-y",
+        "content": "This work introduces a near-sensor edge computing (NSEC) system, built on a bilayer AlN/Si waveguide platform, to provide real-time, energy-efficient AI capabilities at the edge.",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Neuromorphic Near‐Sensor and In‐Sensor Computing Enabled by Next ...",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/advs.75742",
+        "content": "This Review presents a structural framework that classifies neuromorphic sensing into near-sensor and in-sensor architectures, clarifying physical coupling between sensing and computation. The framew...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      }
+    ],
+    "seconds": 0.98
+  },
+  {
+    "name": "ddg_cn_repeat",
+    "endpoint": "http://127.0.0.1:18888",
+    "query": "感算一体 材料 研究进展",
+    "engines": "duckduckgo",
+    "category": "general",
+    "language": "zh-CN",
+    "at": "2026-09-14T11:35:22.064345+00:00",
+    "status": 200,
+    "count": 10,
+    "actual_engines": [
+      "duckduckgo"
+    ],
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "复旦大学芯片与系统前沿技术研究院在感存算一体智能视觉 ...",
+        "url": "https://fics.fudan.edu.cn/24/9a/c22203a599194/page.htm",
+        "content": "随着忆阻材料的出现，将存储和计算模块结合在一起的存内计算技术得到了广泛的发展。 近年来，受多功能图像传感器的启发，结合了传感功能和计算功能的感内计算技术也得到了广泛的探索。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "电子系方璐课题组在感算一体全光机器视觉研究领域取得新进展",
+        "url": "https://www.tsinghua.edu.cn/info/1175/112158.htm",
+        "content": "近日，相关研究成果以\"并行光子芯片实现纳秒级端到端图像处理、传输和重建\"（Parallel photonic chip for nano-second end-to-end image processing, transmission, and reconstruction）为题，发表在《光学》（Optica）杂志上。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Nature Electronics ｜ 北京大学黄如院士-杨玉超教授团队在 ...",
+        "url": "https://ic.pku.edu.cn/en/Research/Researchr/d4fd12e645464cd99288cadd3753d831.htm",
+        "content": "近日，北京大学集成电路学院/集成电路高精尖创新中心黄如院士-杨玉超教授团队在Nature Electronics杂志上发表了题为《Reconfigurable in-sensor processing based on a multi-phototransistor-one-memristor array》的研究论文，在可重构感存算一体集成阵列与硬件系统取得重要进展。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "Nature Electronics｜北京大学信息工程学院/广东省存算一体 ...",
+        "url": "https://www.ece.pku.edu.cn/info/1007/2863.htm",
+        "content": "近日，北京大学信息工程学院/广东省存算一体芯片重点实验室-杨玉超教授团队在Nature Electronics杂志上发表了题为《Reconfigurable in-sensor processing based on a multi-phototransistor-one-memristor array》的研究论文，在可重构感存算一体集成阵列与硬件系统取得重要进展。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "像人眼一样智能!复旦芯片实现感存算一体化 - 知乎",
+        "url": "https://zhuanlan.zhihu.com/p/2298800218",
+        "content": "Nature Materials同期发表\" 研究简报 \"对成果进行了亮点报道，评价其\"开发了一种使用铁电调控的非易失性光电二极管传感器阵列来实现感存算一体架构，大大减少了传感和计算单元之间接口处的数据传输和转换，在能耗和延迟方面显示出显著的优势\"。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "清华大学团队研制感存算一体化光电忆阻器阵列，实现多模态 ...",
+        "url": "https://www.bnrist.tsinghua.edu.cn/info/1107/3355.htm",
+        "content": "针对上述挑战，清华大学集成电路学院、信息国家研究中心研究团队研制了 具有多模态的感存算一体化光电忆阻器阵列，搭建了单片集成的感内计算原型系统，用于处理多阶视觉任务。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "上海技物所突破感存算一体化红外光电器件，构建动目标智能 ...",
+        "url": "https://www.sitp.cas.cn/xwzx/kydt/202506/t20250625_7875007.html",
+        "content": "受生物感知机制启发，研究团队提出面向\"感知-存储-计算\"一体化的新型生物启发的光电探测系统，突破传统器件架构壁垒，显著提升了动态视觉处理能力。 其中，一项关键研究基于火甲虫对中红外火焰信号的敏锐感知机制。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "红外感存算一体器件：突破冯·诺依曼瓶颈的智能感知新范式",
+        "url": "https://blog.csdn.net/weixin_28709715/article/details/161110739",
+        "content": "最近，上海技术物理研究所在红外感存算一体神经形态光电器件上取得的新进展，让我这个在光电探测和智能传感领域摸爬滚打了十几年的工程师感到非常兴奋。 这不仅仅是一个实验室里的技术突破，它指向的是一个我们期待已久的未来：让传感器本身就能\"思考\"。 传统的红外探测系统是怎么工作的？ 简单来说，它就像一个\"眼睛\"加一个\"大脑\"的组合。 红外焦平面阵列（探测器）负责\"看见\"热辐射信号，将光信号转换成电信号；然后，这些海量的电信号数据通过复杂的读出电路，被传输到后端独立的处理器（比如CPU或GPU）进行存储和计算，最终识别出目标是什么。 这个过程，我们称之为\"感-传-存-算分离\"架构。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "清华大学材料科学与工程研究院《材料科学论坛》学术报告 ...",
+        "url": "https://www.mse.tsinghua.edu.cn/info/1136/3878.htm",
+        "content": "人工神经元方面，我们提出并证明了一种基于逆压电效应的新型压电神经元，它利用d31模式压电悬臂梁模拟神经元中的离子通道开关，实现了完备的泄露、积分、点火、复位等神经元功能，且表现出高可靠性、高速和较低能耗。...",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      },
+      {
+        "title": "成果｜ 纳光电子前沿科学中心杨玉超教授团队在可重构感存算 ...",
+        "url": "https://noefab.pku.edu.cn/info/1025/2266.htm",
+        "content": "近日，中心杨玉超教授团队在Nature Electronics杂志上发表了题为《Reconfigurable in-sensor processing based on a multi-phototransistor-one-memristor array》的研究论文，在可重构感存算一体集成阵列与硬件系统取得重要进展。",
+        "engine": "duckduckgo",
+        "engines": [
+          "duckduckgo"
+        ],
+        "publishedDate": null,
+        "doi": null
+      }
+    ],
+    "seconds": 0.99
+  },
+  {
+    "name": "ddg_news_repeat",
+    "endpoint": "http://127.0.0.1:18888",
+    "query": "in-sensor computing",
+    "engines": "duckduckgo news",
+    "category": "news",
+    "language": "en",
+    "at": "2026-09-14T11:35:38.051553+00:00",
+    "status": 200,
+    "count": 4,
+    "actual_engines": [
+      "duckduckgo news"
+    ],
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "Achieving energy-efficient in-Sensor computing via ferroelectric reconfigurable homojunctions",
+        "url": "https://www.eurekalert.org/news-releases/1138477",
+        "content": "Conventional CMOS vision systems suffer from severe power consumption and data latency due to the physical separation of sensing and processing units. While in-sensor computing architectures offer a promising solution by integrating processing units ...",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2026-08-03T00:01:00",
+        "doi": null
+      },
+      {
+        "title": "Soft microelectronics technologies enabling wearable AI for digital health",
+        "url": "https://www.sciencedaily.com/releases/2024/10/241022133034.htm",
+        "content": "Developing edge-computing and AI capabilities from wearable sensors enhances their intelligence, critical for the AI of Things, and reduces power consumption by minimizing data exchange between sensory terminals and computing units. This enables wearable ...",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2024-10-22T00:00:00",
+        "doi": null
+      },
+      {
+        "title": "Ionic-electronic photodetector brings in-sensor vision closer to reality",
+        "url": "https://phys.org/news/2025-08-ionic-electronic-photodetector-sensor-vision.html",
+        "content": "In an advance at the intersection of neuromorphic engineering and photonics, researchers have developed an ionic-electronic photodetector that not only detects light but also performs in-sensor image processing, offering the potential to surpass some ...",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2025-08-04T15:16:00",
+        "doi": null
+      },
+      {
+        "title": "Stacked carbon nanotube films turn a touch sensor into a self-computing skin",
+        "url": "https://www.nanowerk.com/spotlight/spotid=68637.php",
+        "content": "A flexible electronic skin stacks carbon nanotube layers to sense touch position and pressure simultaneously, performing classification through its physical structure rather than external processors. (Nanowerk Spotlight) Pick up a coffee cup and your hand ...",
+        "engine": "duckduckgo news",
+        "engines": [
+          "duckduckgo news"
+        ],
+        "publishedDate": "2026-02-06T12:00:00",
+        "doi": null
+      }
+    ],
+    "seconds": 1.76
+  },
+  {
+    "name": "crossref_materials",
+    "endpoint": "http://127.0.0.1:18888",
+    "query": "in-sensor computing materials",
+    "engines": "crossref",
+    "category": "science",
+    "language": "en",
+    "at": "2026-09-14T11:35:54.816084+00:00",
+    "status": 200,
+    "count": 17,
+    "actual_engines": [
+      "crossref"
+    ],
+    "unresponsive_engines": [],
+    "results": [
+      {
+        "title": "Decision letter for \"TaOx-based self-rectifying memristor for highly compact thermal in-sensor computing system\"",
+        "url": "https://www.webofscience.com/api/gateway/wos/peer-review/10.1039/D4TC02677B",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2024-10-03T01:01:00",
+        "doi": "10.1039/d4tc02677b/v3/decision1"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing (Short-Term Plasticity in 2D Materials for Neuromorphic Computing)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_2",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_2"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing (Neuromorphic Vision Based on van der Waals Heterostructure Materials)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_4",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_4"
+      },
+      {
+        "title": "Decision letter for \"Persistent Photoconductivity Enables In-Sensor Binarization and Reservoir Computing in a Single Organic Phototransistor\"",
+        "url": "https://www.webofscience.com/api/gateway/wos/peer-review/10.1039/D5TC04070A",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2026-02-19T01:01:00",
+        "doi": "10.1039/d5tc04070a/v2/decision1"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing (Bioinspired In-Sensor Computing Devices for Visual Adaptation)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_3",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_3"
+      },
+      {
+        "title": "Monolithic 3D Integration of Analog RRAM‐Based Computing‐in‐Memory and Sensor for Energy‐Efficient Near‐Sensor Computing (Adv. Mater. 22/2024)",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202470164",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2024-05-01T01:00:00",
+        "doi": "10.1002/adma.202470164"
+      },
+      {
+        "title": "High Performance Computing for Wireless Sensor Network Node",
+        "url": "https://ieeexplore.ieee.org/document/10009612/",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-11-10T01:01:00",
+        "doi": "10.1109/icaccm56405.2022.10009612"
+      },
+      {
+        "title": "Flexible Neuromorphic Electronics for Wearable Near‐Sensor and In‐Sensor Computing Systems",
+        "url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adma.202416073",
+        "content": "<jats:title>Abstract</jats:title> <jats:p>Flexible neuromorphic architectures that emulate biological cognitive systems hold great promise for smart wearable electronics. To realize neuro‐inspired sensing and computing electronics, artificial sensory neurons that detect and process external stimuli must be integrated with central nervous systems capable of parallel computation. In near‐sensor computing, synaptic devices, and sensors are used to emulate sensory neurons and receptors, respectively. In contrast, in in‐sensor computing, a single multifunctional device serves as both the receptor and neuron. Bio‐inspired cognitive systems efficiently detect and process stimuli through data structuring techniques, significantly reducing data volume and enabling the extension of neuromorphic applications to smart wearable systems. To construct wearable near‐ and in‐sensor computing, it is crucial to develop artificial sensory neurons and central nervous synapses that replicate the biological functionalities. Additionally, the integrated systems must exhibit high mechanical flexibility and integration density. This review addresses research on flexible bio‐inspired cognitive systems, …",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2025-01-19T01:01:00",
+        "doi": "10.1002/adma.202416073"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing (Multimodal Sensory Computing)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_9",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_9"
+      },
+      {
+        "title": "Analysis on Network-based Sensor Technology",
+        "url": "http://www.atlantis-press.com/php/paper-details.php?id=25900064",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2018-01-01T00:00:00",
+        "doi": "10.2991/icmmct-18.2018.68"
+      }
+    ],
+    "seconds": 3.42
+  },
+  {
+    "name": "crossref_systems",
+    "endpoint": "http://127.0.0.1:18888",
+    "query": "near-sensor computing architecture",
+    "engines": "crossref",
+    "category": "science",
+    "language": "en",
+    "at": "2026-09-14T11:36:13.237250+00:00",
+    "status": 200,
+    "count": 6,
+    "actual_engines": [
+      "crossref"
+    ],
+    "unresponsive_engines": [
+      [
+        "crossref",
+        "unexpected crash"
+      ]
+    ],
+    "results": [
+      {
+        "title": "Near-sensor and In-sensor Computing (Bioinspired In-Sensor Computing Devices for Visual Adaptation)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_3",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_3"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing (Multimodal Sensory Computing)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_9",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_9"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing (Short-Term Plasticity in 2D Materials for Neuromorphic Computing)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_2",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_2"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing (Neural Computing with Photonic Media)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_8",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_8"
+      },
+      {
+        "title": "Near-sensor and In-sensor Computing (Neuromorphic Computing Based on Memristor Dynamics)",
+        "url": "https://link.springer.com/10.1007/978-3-031-11506-6_1",
+        "content": "",
+        "engine": "crossref",
+        "engines": [
+          "crossref"
+        ],
+        "publishedDate": "2022-01-01T00:00:00",
+        "doi": "10.1007/978-3-031-11506-6_1"
+      }
+    ],
+    "seconds": 2.53
+  }
+]

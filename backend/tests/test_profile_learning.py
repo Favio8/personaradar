@@ -1,0 +1,232 @@
+from datetime import UTC, datetime, timedelta
+
+from app.db.models import MemberProfile, ProfileEvent
+from app.services.pipeline import is_excluded, to_member_context
+from app.services.profile_learning import (
+    W,
+    build_context_keywords,
+    daily_decay_all,
+    record_feedback_event,
+    record_search_event,
+    sync_explicit_layer,
+    update_inferred_profile,
+)
+from app.services.sources.base import PaperCandidate
+
+
+def test_sync_explicit_layer_from_keywords() -> None:
+    profile = MemberProfile(
+        primary_chat_id="chat",
+        open_id="ou",
+        research_direction="医学影像",
+        keywords=["分割", "检测"],
+        negative_keywords=["区块链"],
+        profile_data={},
+    )
+    sync_explicit_layer(profile)
+    directions = profile.profile_data["explicit"]["directions"]  # type: ignore[index]
+    negatives = profile.profile_data["explicit"]["negative_topics"]  # type: ignore[index]
+    names = {item["name"] for item in directions}
+    assert "医学影像" in names
+    assert "分割" in names
+    assert all(item["weight"] == 1.0 for item in directions)
+    assert negatives[0]["name"] == "区块链"
+
+
+def test_update_inferred_from_feedback_and_search() -> None:
+    now = datetime.now(UTC)
+
+    class FakeScalars:
+        def __init__(self, rows: list[ProfileEvent]) -> None:
+            self.rows = rows
+
+        def __iter__(self):  # type: ignore[no-untyped-def]
+            return iter(self.rows)
+
+    class FakeSession:
+        def __init__(self, profile: MemberProfile, events: list[ProfileEvent]) -> None:
+            self.profile = profile
+            self.events = events
+
+        def get(self, model, pk):  # type: ignore[no-untyped-def]
+            if model is MemberProfile and pk == 1:
+                return self.profile
+            return None
+
+        def scalars(self, statement):  # type: ignore[no-untyped-def]
+            return FakeScalars(self.events)
+
+    profile = MemberProfile(
+        id=1,
+        primary_chat_id="chat",
+        open_id="ou",
+        research_direction="",
+        keywords=[],
+        negative_keywords=[],
+        profile_data={},
+    )
+    events = [
+        ProfileEvent(
+            member_profile_id=1,
+            event_type="feedback_interested",
+            payload={"topics": ["半监督学习"], "weight_delta": 0.3},
+            created_at=now - timedelta(days=1),
+        ),
+        ProfileEvent(
+            member_profile_id=1,
+            event_type="search",
+            payload={"topics": ["半监督学习", "扩散模型"], "weight_delta": 0.1},
+            created_at=now,
+        ),
+        ProfileEvent(
+            member_profile_id=1,
+            event_type="feedback_not_relevant",
+            payload={"topics": ["区块链"], "weight_delta": 0.2},
+            created_at=now,
+        ),
+    ]
+    data = update_inferred_profile(FakeSession(profile, events), 1)  # type: ignore[arg-type]
+    inferred_names = [item["name"] for item in data["inferred"]["directions"]]
+    assert "半监督学习" in inferred_names
+    assert data["inferred"]["directions"][0]["weight"] <= W["inferred_cap"]
+    neg_names = [item["name"] for item in data["inferred"]["negative_topics"]]
+    assert "区块链" in neg_names
+
+
+def test_build_context_merges_layers() -> None:
+    profile = MemberProfile(
+        id=1,
+        primary_chat_id="chat",
+        open_id="ou",
+        research_direction="A",
+        keywords=["A"],
+        negative_keywords=[],
+        profile_data={
+            "inferred": {"directions": [{"name": "huge", "weight": 0.7}], "negative_topics": []},
+            "explicit": {"directions": [{"name": "A", "weight": 1.0}], "negative_topics": []},
+            "temporary": {"directions": [{"name": "temp", "weight": 0.6}]},
+        },
+    )
+    _, keywords, _ = build_context_keywords(profile)
+    assert "A" in keywords
+    assert "huge" in keywords
+    assert "temp" in keywords
+
+
+def test_daily_decay_reduces_weight() -> None:
+    class FakeSession:
+        def __init__(self, profiles: list[MemberProfile]) -> None:
+            self.profiles = profiles
+            self.calls = 0
+
+        def scalars(self, statement):  # type: ignore[no-untyped-def]
+            class Result:
+                def __init__(self, rows: list[MemberProfile]) -> None:
+                    self.rows = rows
+
+                def __iter__(self):  # type: ignore[no-untyped-def]
+                    return iter(self.rows)
+
+            self.calls += 1
+            if self.calls == 1:
+                return Result(self.profiles)
+            return Result([])
+
+        def flush(self) -> None:
+            return None
+
+        def execute(self, statement):  # type: ignore[no-untyped-def]
+            class R:
+                rowcount = 2
+
+            return R()
+
+    profile = MemberProfile(
+        id=1,
+        primary_chat_id="chat",
+        open_id="ou",
+        enabled=True,
+        research_direction="",
+        keywords=[],
+        negative_keywords=[],
+        profile_data={
+            "inferred": {
+                "directions": [{"name": "topic", "weight": 0.2}],
+                "negative_topics": [{"name": "noise", "weight": 0.11}],
+            },
+            "explicit": {"directions": [], "negative_topics": []},
+            "temporary": {"directions": []},
+        },
+    )
+    result = daily_decay_all(FakeSession([profile]))  # type: ignore[arg-type]
+    assert result["profiles"] == 1
+    assert result["purged_events"] == 2
+    weight = profile.profile_data["inferred"]["directions"][0]["weight"]  # type: ignore[index]
+    assert weight == round(0.2 * W["daily_decay"], 2)
+
+
+def test_build_context_and_exclude_use_inferred_negatives() -> None:
+    profile = MemberProfile(
+        id=1,
+        primary_chat_id="chat",
+        open_id="ou",
+        research_direction="计算机视觉",
+        keywords=["检测"],
+        negative_keywords=[],
+        profile_data={
+            "explicit": {
+                "directions": [{"name": "计算机视觉", "weight": 1.0}],
+                "negative_topics": [],
+            },
+            "inferred": {
+                "directions": [{"name": "半监督", "weight": 0.4}],
+                "negative_topics": [{"name": "blockchain", "weight": 0.5}],
+            },
+            "temporary": {"directions": []},
+        },
+    )
+    context = to_member_context(profile)
+    assert "半监督" in context.keywords or "检测" in context.keywords
+    paper = PaperCandidate(
+        source="arxiv",
+        external_id="1",
+        title="Blockchain ledger",
+        authors=[],
+        abstract="A blockchain system",
+        url="https://example.com",
+    )
+    assert is_excluded(paper, profile)
+
+
+def test_record_feedback_and_search_payload() -> None:
+    class FakeSession:
+        def __init__(self) -> None:
+            self.added: list[object] = []
+            self.profile = MemberProfile(
+                id=7,
+                primary_chat_id="c",
+                open_id="o",
+                research_direction="",
+                keywords=[],
+                negative_keywords=[],
+                profile_data={},
+            )
+
+        def add(self, obj) -> None:  # type: ignore[no-untyped-def]
+            self.added.append(obj)
+
+        def get(self, model, pk):  # type: ignore[no-untyped-def]
+            if model is MemberProfile and pk == 7:
+                return self.profile
+            return None
+
+    session = FakeSession()
+    event = record_feedback_event(session, 7, 99, "interested", topics=["cs.CV"])  # type: ignore[arg-type]
+    assert event is not None
+    assert event.event_type == "feedback_interested"
+    assert event.payload is not None
+    assert event.payload["topics"] == ["cs.CV"]
+
+    search_event = record_search_event(session, 7, "图神经网络、推荐系统")  # type: ignore[arg-type]
+    assert search_event.event_type == "search"
+    assert session.profile.profile_data["temporary"]["directions"]  # type: ignore[index]

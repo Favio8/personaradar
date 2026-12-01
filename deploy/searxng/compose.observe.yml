@@ -1,0 +1,4 @@
+services:
+  evaluator:
+    command: ["python", "scripts/evaluate_topic_search.py", "--observe-hours", "48", "--output", "/evaluation/observe-48h.jsonl"]
+    restart: "on-failure:3"
