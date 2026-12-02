@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 W: dict[str, float] = {
     "interested": 0.3,
     "deep_dive": 0.5,
+    "zotero_saved": 0.4,
     "not_relevant": 0.2,
     "comment_positive": 0.4,
     "comment_negative": 0.3,
@@ -157,6 +158,43 @@ def record_feedback_event(
             "weight_delta": W[delta_key],
         },
     )
+
+
+def record_zotero_saved_event(
+    session: Session,
+    member_profile_id: int,
+    paper_id: int,
+    topics: list[str] | None = None,
+) -> ProfileEvent | None:
+    # Serialize simultaneous saves before checking the event and rebuilding this profile.
+    session.execute(
+        select(MemberProfile.id)
+        .where(MemberProfile.id == member_profile_id)
+        .with_for_update(key_share=True)
+    )
+    existing = session.scalar(
+        select(ProfileEvent.id).where(
+            ProfileEvent.member_profile_id == member_profile_id,
+            ProfileEvent.event_type == "zotero_saved",
+            ProfileEvent.payload["paper_id"].as_integer() == paper_id,
+        )
+    )
+    if existing is not None:
+        return None
+    event = record_event(
+        session,
+        member_profile_id,
+        "zotero_saved",
+        {
+            "paper_id": paper_id,
+            "topics": [item["name"] for item in _topic_items(topics or [])],
+            "weight_delta": W["zotero_saved"],
+            "source": "zotero_manual",
+        },
+    )
+    session.flush()
+    update_inferred_profile(session, member_profile_id)
+    return event
 
 
 def record_search_event(
@@ -351,7 +389,12 @@ def daily_decay_all(session: Session) -> dict[str, int]:
         offset += batch_size
 
     cutoff = datetime.now(UTC) - timedelta(days=int(W["event_ttl_days"]))
-    result = session.execute(delete(ProfileEvent).where(ProfileEvent.created_at < cutoff))
+    # An expired save no longer contributes weight, but still identifies a repeat save.
+    result = session.execute(
+        delete(ProfileEvent).where(
+            ProfileEvent.created_at < cutoff, ProfileEvent.event_type != "zotero_saved"
+        )
+    )
     purged = int(getattr(result, "rowcount", 0) or 0)
     return {"profiles": profiles_touched, "purged_events": purged}
 

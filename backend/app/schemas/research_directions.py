@@ -97,6 +97,7 @@ class DirectionPatchRequest(BaseModel):
 
 
 class DirectionPaperCreateRequest(BaseModel):
+    reference_role: Literal["representative", "background"] = "representative"
     expected_revision: int = Field(ge=1)
     input_kind: InputKind
     value: str = Field(min_length=1, max_length=4000)

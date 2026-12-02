@@ -34,6 +34,9 @@ class PaperSource:
     def search(self, query: str, max_results: int = 10) -> list[PaperCandidate]:
         raise NotImplementedError
 
+    def search_window(self, query: str, since: datetime, max_results: int) -> list[PaperCandidate]:
+        return self.search(query, max_results=max_results)
+
     def enrich(self, paper: PaperCandidate) -> PaperCandidate:
         return paper
 

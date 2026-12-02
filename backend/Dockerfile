@@ -24,7 +24,8 @@ COPY backend/alembic.ini ./alembic.ini
 COPY --chown=appuser:appuser backend/app ./app
 COPY --chown=appuser:appuser backend/scripts ./scripts
 
-RUN mkdir -p /app/data/topic_knowledge /app/data/paper_reviews /app/data/support \
+RUN install -d -m 0700 -o appuser -g appuser /app/data/workspace_settings \
+    && mkdir -p /app/data/topic_knowledge /app/data/paper_reviews /app/data/support \
     && chown -R appuser:appuser /app/data/topic_knowledge /app/data/paper_reviews /app/data/support \
     && chown appuser:appuser /app
 

@@ -1,19 +1,24 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useBlocker } from 'react-router-dom'
 import {
   Alert, App, Button, Card, Collapse, Descriptions, Drawer, Empty, Form, Input,
   Modal, Select, Space, Spin, Tag, Typography, Upload,
 } from 'antd'
-import { HistoryOutlined, PlusOutlined, SaveOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { HistoryOutlined, ImportOutlined, PlusOutlined, SaveOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { api, ApiError } from '../api'
 import { PageTitle } from '../components/Common'
 import { guardedProfileNavigation } from '../components/profileNavigation'
+import { type DirtySource, dirtyLabels, dirtySources, discardDirty, saveDirty, setDirtySource } from '../components/leaveGuard'
+import { useModelReadiness } from '../components/modelReadiness'
+import { legacyDirectionDrafts, splitLegacyDirections } from '../components/legacyDirections'
 import './researchDirections.css'
 import type {
   AcademicProfile, DirectionDetail, DirectionHistory, DirectionLimits, DirectionListResponse,
-  DirectionPaper, DirectionStructured,
+  DirectionPaper, DirectionStructured, PortalProfileBundle,
 } from '../types'
+
+const drawerSize = 'min(680px, 100vw)'
 
 const stateLabel: Record<string, string> = {
   draft: '草稿', generating: '正在整理', ready: '待确认', failed: '整理失败',
@@ -79,6 +84,7 @@ function PaperCard({ paper, actions }: { paper: DirectionPaper; actions?: React.
         <Tag color={paper.parse_status === 'failed' ? 'error' : paper.parse_status === 'ambiguous' ? 'warning' : undefined}>
           {parseLabel[paper.parse_status] ?? '待核对'}
         </Tag>
+        <Tag>{paper.reference_role === 'background' ? '方向参考' : '代表论文'}</Tag>
         <Tag>{materialLabel[paper.material_level] ?? '资料有限'}</Tag>
         {paper.verified && <Tag color="success">已核对</Tag>}
         {paper.duplicate_of && <Tag color="warning">与另一条重复，只计一篇</Tag>}
@@ -145,16 +151,17 @@ export function ProfileSummary() {
   </Space>
 }
 
-function DirectionEditor({ detail, limits, lastActive, previousPrimary, fallback, recommendationsEnabled }: {
+function DirectionEditor({ detail, limits, lastActive, previousPrimary, fallback, recommendationsEnabled, modelBlocked }: {
   detail: DirectionDetail; limits: DirectionLimits; lastActive: boolean; previousPrimary?: string; fallback: string; recommendationsEnabled: boolean
+  /** Why AI drafting is unavailable right now, e.g. the local model is still downloading. */
+  modelBlocked?: string
 }) {
   const { message, modal } = App.useApp()
   const client = useQueryClient()
   const [form] = Form.useForm<Values>()
-  const [paperForm] = Form.useForm<{ input_kind: string; value: string; title?: string; abstract?: string }>()
+  const [paperForm] = Form.useForm<{ reference_role: string; input_kind: string; value: string; title?: string; abstract?: string }>()
   const [editPaperForm] = Form.useForm<{ input_kind: string; value: string; title?: string; abstract?: string }>()
   const [dirty, setDirty] = useState(false)
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname && !nextLocation.pathname.endsWith('/login'))
   const dirtyRef = useRef(false)
   const baseline = useRef(detail)
   const [remote, setRemote] = useState(false)
@@ -199,6 +206,8 @@ function DirectionEditor({ detail, limits, lastActive, previousPrimary, fallback
     void client.invalidateQueries({ queryKey: ['research-directions'] })
     void client.invalidateQueries({ queryKey: ['academic-profile'] })
     void client.invalidateQueries({ queryKey: ['portal-overview'] })
+    void client.invalidateQueries({ queryKey: ['portal-profile-bundle'] })
+    void client.invalidateQueries({ queryKey: ['radar-profile-events'] })
   }
   const store = (data: DirectionDetail) => {
     apply(data)
@@ -237,50 +246,14 @@ function DirectionEditor({ detail, limits, lastActive, previousPrimary, fallback
   }
   useEffect(() => { persistRef.current = persist })
   useEffect(() => {
-    let promptOpen = false
-    const beforeUnload = (event: BeforeUnloadEvent) => { if (dirtyRef.current) { event.preventDefault(); event.returnValue = '' } }
-    const beforeLeave = (event: Event) => {
-      if (!dirtyRef.current) return
-      event.preventDefault()
-      if (promptOpen) return
-      promptOpen = true
-      const proceed = (event as CustomEvent<{ proceed: () => void }>).detail.proceed
-      const dialog = modal.confirm({
-        title: '有未保存的修改',
-        content: '可以先保存再离开，也可以放弃这次修改。',
-        okText: '保存并继续', cancelText: '继续编辑',
-        onOk: async () => {
-          try { await persistRef.current(); promptOpen = false; dialog.destroy(); proceed() }
-          catch (error) { message.error(errorText(error) || '请检查输入后再保存'); throw error }
-        },
-        onCancel: () => { promptOpen = false },
-        footer: (_, { OkBtn, CancelBtn }) => <Space wrap>
-          <Button danger onClick={() => { dirtyRef.current = false; setDirty(false); form.setFieldsValue(valuesOf(baseline.current)); setRemote(false); promptOpen = false; dialog.destroy(); proceed() }}>放弃修改</Button>
-          <CancelBtn /><OkBtn />
-        </Space>,
-      })
-    }
-    window.addEventListener('beforeunload', beforeUnload)
-    window.addEventListener('portal-before-leave', beforeLeave)
-    return () => { window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('portal-before-leave', beforeLeave) }
-  }, [modal, form, message])
-  useEffect(() => {
-    if (blocker.state !== 'blocked') return
-    const dialog = modal.confirm({
-      title: '有未保存的修改', content: '先保存再离开，或放弃这次修改。',
-      okText: '保存并继续', cancelText: '继续编辑',
-      onOk: async () => {
-        try { await persistRef.current(); dialog.destroy(); blocker.proceed() }
-        catch (error) { message.error(errorText(error) || '请检查输入后再保存'); throw error }
-      },
-      onCancel: () => blocker.reset(),
-      footer: (_, { OkBtn, CancelBtn }) => <Space wrap>
-        <Button danger onClick={() => { dirtyRef.current = false; setDirty(false); blocker.proceed(); dialog.destroy() }}>放弃修改</Button>
-        <CancelBtn /><OkBtn />
-      </Space>,
-    })
-    return () => dialog.destroy()
-  }, [blocker, modal, message])
+    const key = 'direction-' + detail.id
+    setDirtySource(key, dirty ? {
+      label: '研究方向“' + detail.draft.name + '”', inPage: true,
+      save: () => persistRef.current(),
+      discard: () => { dirtyRef.current = false; setDirty(false); form.setFieldsValue(valuesOf(baseline.current)); setRemote(false) },
+    } : null)
+    return () => setDirtySource(key, null)
+  }, [dirty, detail.id, detail.draft.name, form])
   async function perform(action: () => Promise<unknown>) {
     setBusy(true)
     try { await action() } catch (error) { const text = errorText(error); if (text) message.error(text) } finally { setBusy(false) }
@@ -317,13 +290,13 @@ function DirectionEditor({ detail, limits, lastActive, previousPrimary, fallback
     const saved = await persist()
     if (input.input_kind === 'pdf_upload') {
       if (!uploadFile) throw new Error('请选择 PDF 文件')
-      await api('/api/member/research-directions/' + detail.id + '/papers/upload?expected_revision=' + saved.draft.revision, {
+      await api('/api/member/research-directions/' + detail.id + '/papers/upload?expected_revision=' + saved.draft.revision + '&reference_role=' + encodeURIComponent(input.reference_role), {
         method: 'POST', headers: { 'Content-Type': 'application/pdf', 'X-Filename': encodeURIComponent(uploadFile.name), 'X-Filename-Encoding': 'utf-8' },
         body: uploadFile,
       })
     } else {
       await api('/api/member/research-directions/' + detail.id + '/papers', {
-        method: 'POST', body: JSON.stringify({ expected_revision: saved.draft.revision, input_kind: input.input_kind, value: input.value }),
+        method: 'POST', body: JSON.stringify({ expected_revision: saved.draft.revision, input_kind: input.input_kind, value: input.value, reference_role: input.reference_role }),
       })
     }
     setPaperOpen(false); paperForm.resetFields(); setUploadFile(null)
@@ -341,8 +314,9 @@ function DirectionEditor({ detail, limits, lastActive, previousPrimary, fallback
   }
   const count = detail.draft.verified_paper_count
   const max = limits.confirm_max_papers ?? 3
-  const generateReason = current.description.trim().length < (limits.description_min ?? 20) ? '请补充研究描述，至少 ' + (limits.description_min ?? 20) + ' 个字' : ''
-  const confirmReason = !current.name.trim() ? '请填写方向名称' : generateReason || (activeTask ? '说明仍在整理，请等待完成' : papers.some(paper => !paper.verified || paper.duplicate_of) ? '请核对或移除已添加的论文' : count > max ? '代表论文最多保留 ' + max + ' 篇' : hasStructured && (!structured.normalized_name.trim() || !structured.matching_summary.trim()) ? '请补全说明中的规范名称和匹配摘要' : '')
+  const descriptionReason = current.description.trim().length < (limits.description_min ?? 20) ? '请补充研究描述，至少 ' + (limits.description_min ?? 20) + ' 个字' : ''
+  const generateReason = descriptionReason || (modelBlocked ? 'AI 整理暂不可用：' + modelBlocked : '')
+  const confirmReason = !current.name.trim() ? '请填写方向名称' : descriptionReason || (activeTask ? '说明仍在整理，请等待完成' : papers.some(paper => !paper.verified || paper.duplicate_of) ? '请核对或移除已添加的论文' : count > max ? '代表论文最多保留 ' + max + ' 篇' : hasStructured && (!structured.normalized_name.trim() || !structured.matching_summary.trim()) ? '请补全说明中的规范名称和匹配摘要' : '')
   const openPaper = () => { paperForm.resetFields(); setUploadFile(null); setPaperOpen(true) }
   const tagSelect = (field: keyof DirectionStructured, label: string, extra?: string) => (
     <Form.Item key={field} name={['structured', field]} label={label} extra={extra ?? fieldBasis(field)}>
@@ -387,7 +361,7 @@ function DirectionEditor({ detail, limits, lastActive, previousPrimary, fallback
         <Form.Item name="excluded_topics" label="这个方向暂不关注什么（选填）" extra="仅限制本方向；所有方向都不想看的主题，请到“推荐偏好”设置。">
           <Select mode="tags" open={false} suffixIcon={null} placeholder="回车添加" />
         </Form.Item>
-        <div className="rd-section-heading"><Typography.Title level={5}>代表论文（选填）</Typography.Title><span className="rd-caption">已核对 {count} 篇，最多 {max} 篇</span></div>
+        <div className="rd-section-heading"><Typography.Title level={5}>代表论文与方向参考（选填）</Typography.Title><span className="rd-caption">已核对 {count} 篇，最多 {max} 篇</span></div>
         {papers.length === 0 && <Typography.Paragraph type="secondary">可以直接确认方向；添加论文能帮助 AI 更准确地细化说明。</Typography.Paragraph>}
         {papers.map(paper => <PaperCard key={paper.id} paper={paper} actions={<Space wrap size={6}>
           {!paper.verified && paper.parse_status !== 'pending' && paper.parse_status !== 'ambiguous' && paper.parse_status !== 'failed' && !paper.duplicate_of &&
@@ -398,13 +372,16 @@ function DirectionEditor({ detail, limits, lastActive, previousPrimary, fallback
             method: 'POST', body: JSON.stringify({ expected_revision: saved.draft.revision, ref_id: paper.id, candidate_index: index, verified: true }),
           }))}><span>{candidate.title}</span><small>{[candidate.authors?.join(', '), candidate.year, candidate.doi].filter(Boolean).join(' · ')}</small></Button>)}
           <Button size="small" onClick={() => { editPaperForm.setFieldsValue({ input_kind: paper.input_kind, value: paper.raw_input, title: paper.title ?? '', abstract: paper.abstract ?? '' }); setEditingPaper(paper) }}>修改 / 补充</Button>
-          {paper.parse_status === 'failed' && <Button size="small" onClick={() => void paperAction(saved => api('/api/member/research-directions/' + detail.id + '/papers/' + paper.id + '/resolve?expected_revision=' + saved.draft.revision, { method: 'POST' }))}>重试解析</Button>}
+          {(paper.parse_status === 'failed' || (['pdf_upload', 'pdf_url'].includes(paper.input_kind) && paper.parse_status !== 'pending')) &&
+            <Button size="small" onClick={() => void paperAction(saved => api('/api/member/research-directions/' + detail.id + '/papers/' + paper.id + '/resolve?expected_revision=' + saved.draft.revision, { method: 'POST' }))}>
+              {paper.parse_status === 'failed' ? '重试解析' : '重新识别 PDF'}
+            </Button>}
           <Button size="small" danger type="text" onClick={() => modal.confirm({
             title: '从草稿移除这篇论文？', content: '已有生效版本和论文库中的原记录都会保留。', okText: '移除',
             onOk: () => paperAction(saved => api('/api/member/research-directions/' + detail.id, { method: 'PATCH', body: JSON.stringify({ expected_revision: saved.draft.revision, removed_ref_ids: [paper.id] }) })),
           })}>移除</Button>
         </Space>} />)}
-        <Button icon={<PlusOutlined aria-hidden />} block onClick={openPaper}>添加代表论文</Button>
+        <Button icon={<PlusOutlined aria-hidden />} block onClick={openPaper}>添加论文</Button>
       </section>
       {hasStructured && <section className="rd-step-content rd-structured-editor">
         <Typography.Title level={5}>方向说明</Typography.Title>
@@ -429,13 +406,14 @@ function DirectionEditor({ detail, limits, lastActive, previousPrimary, fallback
     {!archived && <div className="rd-actions">
       <div className="rd-action-buttons">
         <Button icon={<SaveOutlined aria-hidden />} loading={busy} onClick={() => void perform(async () => { await persist(); message.success(detail.active_version ? '修改已保存，确认生效后才会替换当前推荐方向' : '草稿已保存，可稍后继续；确认生效后才会用于推荐') })}>保存草稿</Button>
-        <Button icon={<ThunderboltOutlined aria-hidden />} loading={busy || Boolean(activeTask)} disabled={Boolean(generateReason) || Boolean(activeTask)} onClick={generate}>AI 整理说明</Button>
+        <Button icon={<ThunderboltOutlined aria-hidden />} loading={busy || Boolean(activeTask)} disabled={Boolean(generateReason) || Boolean(activeTask)} title={generateReason || undefined} onClick={generate}>AI 整理说明</Button>
         <Button type="primary" loading={busy} disabled={Boolean(confirmReason)} onClick={() => void confirm()}>确认方向</Button>
       </div>
-      <span className="rd-caption" role="status">{confirmReason || '“保存草稿”留待下次继续；“确认方向”保存并生效。AI 整理和代表论文都可选。'}</span>
+      <span className="rd-caption" role="status">{confirmReason || (modelBlocked && !descriptionReason ? 'AI 整理暂不可用：' + modelBlocked + '。仍可保存草稿或直接确认方向。' : '“保存草稿”留待下次继续；“确认方向”保存并生效。AI 整理和代表论文都可选。')}</span>
     </div>}
-    <Modal title="添加代表论文" open={paperOpen} onCancel={() => setPaperOpen(false)} okText="添加并解析" confirmLoading={busy} onOk={() => void addPaper()} destroyOnHidden>
-      <Form name={'rd-paper-add-' + detail.id} form={paperForm} layout="vertical" initialValues={{ input_kind: 'title' }}>
+    <Modal title="添加画像论文" open={paperOpen} onCancel={() => setPaperOpen(false)} okText="添加并解析" confirmLoading={busy} onOk={() => void addPaper()} destroyOnHidden>
+      <Form name={'rd-paper-add-' + detail.id} form={paperForm} layout="vertical" initialValues={{ input_kind: 'title', reference_role: 'representative' }}>
+        <Form.Item name="reference_role" label="论文用途"><Select options={[{ value: 'representative', label: '我的代表论文' }, { value: 'background', label: '方向参考论文' }]} /></Form.Item>
         <Form.Item name="input_kind" label="输入方式"><Select virtual={false} options={[
           { value: 'title', label: '标题' }, { value: 'doi', label: 'DOI' }, { value: 'arxiv', label: 'arXiv 编号或链接' },
           { value: 'url', label: '公开论文链接' }, { value: 'pdf_url', label: '公开 PDF 链接' }, { value: 'pdf_upload', label: '上传 PDF' },
@@ -462,11 +440,11 @@ function DirectionEditor({ detail, limits, lastActive, previousPrimary, fallback
         <Form.Item name="abstract" label="补充摘要或你的理解" extra="将标记为本人补充，不覆盖论文库中的出版原文。"><Input.TextArea autoSize={{ minRows: 3, maxRows: 7 }} maxLength={4000} /></Form.Item>
       </Form>
     </Modal>
-    <Drawer title="当前生效说明" open={activeOpen} onClose={() => setActiveOpen(false)} width={680}>
+    <Drawer title="当前生效说明" open={activeOpen} onClose={() => setActiveOpen(false)} size={drawerSize}>
       {detail.active_version && <><Typography.Paragraph type="secondary">v{detail.active_version.version_no} · {dateText(detail.active_version.confirmed_at)}确认</Typography.Paragraph>
         <ReadDescription structured={detail.active_version.structured} papers={detail.active_version.papers} excluded={detail.active_version.excluded_topics} /></>}
     </Drawer>
-    <Drawer title="版本与修改记录" open={historyOpen} onClose={() => setHistoryOpen(false)} width={680}>
+    <Drawer title="版本与修改记录" open={historyOpen} onClose={() => setHistoryOpen(false)} size={drawerSize}>
       {history.isPending ? <Spin /> : history.isError ? <Alert type="error" title="历史加载失败" description={errorText(history.error)} /> : history.data && <>
         <Collapse items={history.data.versions.map((version, index) => {
           const previous = history.data.versions[index + 1]
@@ -488,15 +466,90 @@ function DirectionEditor({ detail, limits, lastActive, previousPrimary, fallback
   </div>
 }
 
-export default function PortalResearchDirectionsPage({ embedded = false }: { embedded?: boolean }) {
+/** The single unsaved-changes guard for the profile page; editors register in leaveGuard. */
+function useLeaveGuard() {
+  const { modal, message } = App.useApp()
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirtySources().length > 0
+    && currentLocation.pathname !== nextLocation.pathname && !nextLocation.pathname.endsWith('/login'))
+  const prompt = useCallback((list: DirtySource[], proceed: () => void, cancel: () => void) => {
+    const dialog = modal.confirm({
+      title: '有未保存的修改',
+      content: '未保存：' + dirtyLabels(list) + '。可以先保存再离开，也可以放弃这些修改。',
+      okText: '保存并继续', cancelText: '继续编辑',
+      onOk: async () => {
+        try { await saveDirty(list); dialog.destroy(); proceed() }
+        catch (error) { message.error(errorText(error) || '请检查输入后再保存'); throw error }
+      },
+      onCancel: cancel,
+      footer: (_, { OkBtn, CancelBtn }) => <Space wrap>
+        <Button danger onClick={() => { discardDirty(list); dialog.destroy(); proceed() }}>放弃修改</Button>
+        <CancelBtn /><OkBtn />
+      </Space>,
+    })
+    return dialog
+  }, [modal, message])
+  useEffect(() => {
+    let promptOpen = false
+    const beforeUnload = (event: BeforeUnloadEvent) => { if (dirtySources().length) { event.preventDefault(); event.returnValue = '' } }
+    const beforeLeave = (event: Event) => {
+      const list = dirtySources(true)
+      if (!list.length) return
+      event.preventDefault()
+      if (promptOpen) return
+      promptOpen = true
+      const proceed = (event as CustomEvent<{ proceed: () => void }>).detail.proceed
+      prompt(list, () => { promptOpen = false; proceed() }, () => { promptOpen = false })
+    }
+    window.addEventListener('beforeunload', beforeUnload)
+    window.addEventListener('portal-before-leave', beforeLeave)
+    return () => { window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('portal-before-leave', beforeLeave) }
+  }, [prompt])
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return
+    const dialog = prompt(dirtySources(), () => blocker.proceed(), () => blocker.reset())
+    return () => dialog.destroy()
+  }, [blocker, prompt])
+}
+
+/** First-run card: one call to action, plus a path for a free-text direction saved before structured directions. */
+function EmptyDirections({ legacy, onCreate, onImport, importing }: {
+  legacy: string[]; onCreate: () => void; onImport: () => void; importing: boolean
+}) {
+  return <section className="rd-empty" aria-labelledby="rd-empty-title">
+    {legacy.length > 0 ? <>
+      <Typography.Title level={4} id="rd-empty-title">把已有的研究方向整理成结构化方向</Typography.Title>
+      <Typography.Paragraph type="secondary">
+        你之前填写的方向仍在用于推荐。引入后可逐条修改、补充代表论文并确认；确认前原有内容保持不变。
+      </Typography.Paragraph>
+      <div className="rd-legacy-list" aria-label="原有研究方向"><Tags items={legacy} /></div>
+      <Space wrap>
+        <Button type="primary" icon={<ImportOutlined aria-hidden />} loading={importing} onClick={onImport}>核对并引入为草稿</Button>
+        <Button type="link" onClick={onCreate}>改为从头新建</Button>
+      </Space>
+    </> : <>
+      <Typography.Title level={4} id="rd-empty-title">先写下一个研究方向</Typography.Title>
+      <Typography.Paragraph type="secondary">
+        用一句名称和一段描述告诉系统你在研究什么。代表论文和 AI 整理都可以之后再补，确认后才会用于推荐。
+      </Typography.Paragraph>
+      <Button type="primary" size="large" icon={<PlusOutlined aria-hidden />} onClick={onCreate}>创建第一个方向</Button>
+    </>}
+  </section>
+}
+
+export default function PortalResearchDirectionsPage({ embedded = false, personal = false }: { embedded?: boolean; personal?: boolean }) {
   const { message } = App.useApp()
   const client = useQueryClient()
+  useLeaveGuard()
+  const model = useModelReadiness()
   const [selected, setSelected] = useState<number | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [createForm] = Form.useForm<{ name: string; description: string }>()
   const [creating, setCreating] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
+  const [importItems, setImportItems] = useState<string[]>([])
   const list = useQuery({ queryKey: ['research-directions', 'all'], queryFn: () => api<DirectionListResponse>('/api/member/research-directions?include_archived=true') })
-  const profiles = useQuery({ queryKey: ['portal-profiles'], queryFn: () => api<{ research_direction: string; keywords: string[] }[]>('/api/member/profiles') })
+  const profiles = useQuery({ queryKey: ['portal-profiles'], enabled: !personal, queryFn: () => api<{ research_direction: string; keywords: string[] }[]>('/api/member/profiles') })
+  const bundle = useQuery({ queryKey: ['portal-profile-bundle'], enabled: personal, queryFn: () => api<PortalProfileBundle>('/api/member/profile') })
   const currentId = selected ?? (list.data?.items.find(item => !item.archived) ?? list.data?.items[0])?.id ?? null
   const detail = useQuery({
     queryKey: ['research-direction', currentId],
@@ -504,15 +557,22 @@ export default function PortalResearchDirectionsPage({ embedded = false }: { emb
     refetchInterval: query => query.state.data?.tasks.some(task => task.status === 'queued' || task.status === 'running')
       || query.state.data?.draft.papers.some(paper => paper.parse_status === 'pending') ? 1500 : false,
   })
-  if (list.isPending) return <Spin />
+  if (list.isPending || (personal && bundle.isPending && list.data?.items.length === 0)) return <Spin />
   if (list.isError) return <Alert type="error" showIcon title="加载方向失败" description={errorText(list.error)} action={<Button onClick={() => void list.refetch()}>重试</Button>} />
   if (!list.data.enabled) return <Empty description="研究方向尚未开放，原有偏好仍可使用" />
+  const limits = list.data.limits
   const active = list.data.items.filter(item => !item.archived)
   const archived = list.data.items.filter(item => item.archived)
   const current = detail.data
   const primary = list.data.items.find(item => item.id !== currentId && !item.archived && item.active_version?.relation_type === 'primary')
-  const fallback = profiles.data?.map(profile => profile.research_direction || profile.keywords.join('、')).filter(Boolean).join('；') || '现有通用推荐规则'
+  const ownProfile = bundle.data?.profile
+  const legacy = personal && ownProfile && !ownProfile.has_confirmed_directions ? splitLegacyDirections(ownProfile.research_direction) : []
+  const fallback = (personal ? ownProfile?.research_direction.trim() || ownProfile?.keywords.join('、') : undefined)
+    || profiles.data?.map(profile => profile.research_direction || profile.keywords.join('、')).filter(Boolean).join('；') || '现有通用推荐规则'
+  const capacity = (limits.max_directions ?? 10) - active.length
+  const modelBlocked = model.readiness.canRunModel ? undefined : model.readiness.title
   const choose = (id: number) => guardedProfileNavigation(() => setSelected(id))
+  const openCreate = () => guardedProfileNavigation(() => setCreateOpen(true))
   const create = async () => {
     setCreating(true)
     try {
@@ -523,38 +583,80 @@ export default function PortalResearchDirectionsPage({ embedded = false }: { emb
       message.success('草稿已创建，可以直接确认方向，也可以先用 AI 整理说明')
     } catch (error) { const text = errorText(error); if (text) message.error(text) } finally { setCreating(false) }
   }
+  const importLegacy = async () => {
+    const drafts = legacyDirectionDrafts(importItems, capacity, limits.name_max ?? 100)
+    if (!drafts.length) { message.warning('请至少保留一个方向'); return }
+    setCreating(true)
+    let firstId: number | null = null
+    let created = 0
+    try {
+      for (const draft of drafts) {
+        const data = await api<{ id: number }>('/api/member/research-directions', { method: 'POST', body: JSON.stringify({ ...draft, relation_type: 'focus', excluded_topics: [] }) })
+        firstId ??= data.id
+        created += 1
+      }
+      setImportOpen(false)
+      message.success('已引入 ' + created + ' 个方向草稿。核对描述后点击“确认方向”即可生效')
+    } catch (error) {
+      if (created) setImportItems(drafts.slice(created).map(draft => draft.description || draft.name))
+      message.error((created ? '已引入 ' + created + ' 个，其余未完成：' : '') + (errorText(error) || '引入失败'))
+    } finally {
+      setCreating(false)
+      if (firstId !== null) setSelected(firstId)
+      await client.invalidateQueries({ queryKey: ['research-directions'] })
+    }
+  }
   const choice = (items: typeof active) => items.map(item => (
     <button key={item.id} className={'rd-direction-choice' + (item.id === currentId ? ' is-selected' : '')} aria-pressed={item.id === currentId} onClick={() => choose(item.id)}>
       <span>{item.name}</span><small>{item.active_version?.relation_type === 'primary' && !item.archived ? '主要 · ' : ''}{stateLabel[item.state]}{item.active_version ? ' · v' + item.active_version.version_no : ''}</small>
     </button>
   ))
+  const empty = list.data.items.length === 0
   return <div className="research-directions">
     {!embedded && <PageTitle title="我的研究方向" description="填写材料，核对说明，再确认生效" />}
-    <div className="rd-toolbar">
-      <Typography.Text type="secondary">方向与代表论文由你统一维护，确认后才更新画像。</Typography.Text>
-      <Button type="primary" icon={<PlusOutlined aria-hidden />} disabled={active.length >= (list.data.limits.max_directions ?? 10)} onClick={() => guardedProfileNavigation(() => setCreateOpen(true))}>新增方向</Button>
-    </div>
-    <div className="rd-mobile-picker"><Select virtual={false} aria-label="选择研究方向" value={currentId} className="rd-full" onChange={choose} options={list.data.items.map(item => ({ value: item.id, label: item.name + ' · ' + stateLabel[item.state] }))} placeholder="选择一个方向" /></div>
-    <div className="rd-layout">
-      <aside className="rd-sidebar">
-        <Typography.Title level={5}>我的方向</Typography.Title>
-        {active.length ? choice(active) : <Typography.Paragraph type="secondary">先创建一个方向</Typography.Paragraph>}
-        {archived.length > 0 && <Collapse ghost items={[{ key: 'archived', label: '已归档（' + archived.length + '）', children: choice(archived) }]} />}
-      </aside>
-      <main className="rd-main">
-        {current && <DirectionEditor key={current.id} detail={current} limits={list.data.limits}
-          recommendationsEnabled={list.data.recommendations_enabled !== false}
-          previousPrimary={primary?.active_version?.structured.normalized_name || primary?.name}
-          lastActive={Boolean(current.active_version) && active.filter(item => item.active_version).length === 1}
-          fallback={fallback} />}
-        {!current && (detail.isError ? <Alert type="error" title="加载方向失败" description={errorText(detail.error)} /> : currentId !== null ? <Spin /> : <Card><Empty description="用一个方向和几篇论文，告诉系统你的研究兴趣"><Button type="primary" onClick={() => setCreateOpen(true)}>创建第一个方向</Button></Empty></Card>)}
-      </main>
-    </div>
+    {empty ? <EmptyDirections legacy={legacy} importing={creating} onCreate={openCreate}
+      onImport={() => { setImportItems(legacy.slice(0, Math.max(0, capacity))); setImportOpen(true) }} /> : <>
+      <div className="rd-toolbar">
+        <Typography.Text type="secondary">方向与代表论文在这里统一维护，确认后才更新画像。</Typography.Text>
+        <Button icon={<PlusOutlined aria-hidden />} disabled={capacity <= 0} onClick={openCreate}>新增方向</Button>
+      </div>
+      {legacy.length > 0 && <Alert className="rd-legacy-note" type="info" showIcon title="确认任一方向前，推荐仍沿用原有方向"
+        description={<Tags items={legacy} />} />}
+      <div className="rd-mobile-picker"><Select virtual={false} aria-label="选择研究方向" value={currentId} className="rd-full" onChange={choose} options={list.data.items.map(item => ({ value: item.id, label: item.name + ' · ' + stateLabel[item.state] }))} placeholder="选择一个方向" /></div>
+      <div className="rd-layout">
+        <aside className="rd-sidebar" aria-label="我的方向">
+          <Typography.Title level={5}>我的方向</Typography.Title>
+          {active.length ? choice(active) : <Typography.Paragraph type="secondary" className="rd-caption">进行中的方向都已归档</Typography.Paragraph>}
+          {archived.length > 0 && <Collapse ghost items={[{ key: 'archived', label: '已归档（' + archived.length + '）', children: choice(archived) }]} />}
+        </aside>
+        <main className="rd-main">
+          {current ? <DirectionEditor key={current.id} detail={current} limits={limits}
+            recommendationsEnabled={list.data.recommendations_enabled !== false}
+            previousPrimary={primary?.active_version?.structured.normalized_name || primary?.name}
+            lastActive={Boolean(current.active_version) && active.filter(item => item.active_version).length === 1}
+            fallback={fallback} modelBlocked={modelBlocked} />
+            : detail.isError ? <Alert type="error" title="加载方向失败" description={errorText(detail.error)} action={<Button onClick={() => void detail.refetch()}>重试</Button>} /> : <Spin />}
+        </main>
+      </div>
+    </>}
+    {personal && ownProfile?.has_confirmed_directions && ownProfile.research_direction.trim() && <Collapse ghost size="small"
+      items={[{ key: 'legacy', label: '查看原有方向记录', children: <div>
+        <p>当前推荐使用已确认的结构化方向。以下是你在引入方向前保存的内容。</p>
+        <Tags items={splitLegacyDirections(ownProfile.research_direction)} />
+      </div> }]} />}
     <Modal title="新增研究方向" destroyOnHidden open={createOpen} onCancel={() => setCreateOpen(false)} okText="创建草稿" confirmLoading={creating} onOk={() => void create()}>
       <Form name="rd-create" form={createForm} layout="vertical">
-        <Form.Item name="name" label="方向名称" rules={[{ required: true, whitespace: true, message: '请填写方向名称' }, { min: list.data.limits.name_min ?? 2 }]}><Input maxLength={list.data.limits.name_max ?? 100} placeholder="例如：事件相机的低功耗目标检测" /></Form.Item>
-        <Form.Item name="description" label="简单说说你在研究什么（可稍后补充）"><Input.TextArea autoSize={{ minRows: 3, maxRows: 6 }} maxLength={list.data.limits.description_max ?? 1500} /></Form.Item>
+        <Form.Item name="name" label="方向名称" rules={[{ required: true, whitespace: true, message: '请填写方向名称' }, { min: limits.name_min ?? 2 }]}><Input maxLength={limits.name_max ?? 100} placeholder="例如：事件相机的低功耗目标检测" /></Form.Item>
+        <Form.Item name="description" label="简单说说你在研究什么（可稍后补充）"><Input.TextArea autoSize={{ minRows: 3, maxRows: 6 }} maxLength={limits.description_max ?? 1500} /></Form.Item>
       </Form>
+    </Modal>
+    <Modal title="引入原有研究方向" destroyOnHidden open={importOpen} onCancel={() => setImportOpen(false)}
+      okText={'创建 ' + Math.min(importItems.length, Math.max(0, capacity)) + ' 个草稿'} okButtonProps={{ disabled: !importItems.length }}
+      confirmLoading={creating} onOk={() => void importLegacy()}>
+      <Typography.Paragraph type="secondary">每一项会成为一个方向草稿。可以删除不需要的项，或输入后回车新增；较长的描述会保留在方向描述里。</Typography.Paragraph>
+      <Select mode="tags" className="rd-full" aria-label="要引入的方向" value={importItems} onChange={setImportItems}
+        maxCount={Math.max(1, capacity)} tokenSeparators={['\n', '；', ';']} open={false} suffixIcon={null} />
+      {legacy.length > capacity && <Typography.Paragraph type="warning" className="rd-caption">最多还能创建 {Math.max(0, capacity)} 个方向，其余内容仍保留在原有画像中。</Typography.Paragraph>}
     </Modal>
   </div>
 }

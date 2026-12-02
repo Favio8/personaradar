@@ -3,6 +3,9 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
 from app.api.router import build_api_router
@@ -56,7 +59,31 @@ def create_app() -> FastAPI:
         # Serialize JSON timestamps as Beijing time (+08:00) by default.
         default_response_class=BeijingJSONResponse,
     )
+    if settings.single_user_mode:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=[
+                "http://tauri.localhost",
+                "https://tauri.localhost",
+                "tauri://localhost",
+                "http://localhost:3000",
+                "http://127.0.0.1:3000",
+                "http://localhost:5173",
+                "http://127.0.0.1:5173",
+            ],
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
     application.include_router(build_api_router(single_user_mode=settings.single_user_mode))
+
+    @application.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError) -> Response:
+        if request.url.path.startswith("/api/member/workspace-settings"):
+            # Validation errors can carry the original body, including an API key.
+            errors = [{"loc": error["loc"], "msg": error["msg"]} for error in exc.errors()]
+            return BeijingJSONResponse(status_code=422, content={"detail": errors})
+        return await request_validation_exception_handler(request, exc)
 
     @application.exception_handler(SupportError)
     async def support_error(request: Request, exc: SupportError) -> Response:
@@ -78,6 +105,7 @@ def create_app() -> FastAPI:
                 "/api/member/support",
                 "/api/admin/support",
                 "/api/agent/support",
+                "/api/member/workspace-settings",
             )
         ) or (
             path.startswith(("/api/member/lab-directions/", "/api/admin/lab-directions/"))

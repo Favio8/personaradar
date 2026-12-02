@@ -1,0 +1,422 @@
+"""Member settings, export receipts and resumable Zotero delivery."""
+
+import hashlib
+import json
+import logging
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.db.models import (
+    MemberProfile,
+    MemberRecommendation,
+    Paper,
+    PaperSummary,
+)
+from app.db.models_zotero import ZoteroExport, ZoteroSetting
+from app.services.profile_learning import record_zotero_saved_event
+from app.services.zotero_client import (
+    ZoteroClient,
+    ZoteroClientError,
+    normalize_paper_identifiers,
+    render_child_note_html,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def authorize_local_member(
+    session: Session,
+    settings: Settings,
+    member_profile_id: int,
+    *,
+    client: ZoteroClient | None = None,
+) -> dict[str, Any]:
+    key, server = (client or ZoteroClient(settings)).authorize_local()
+    session.execute(
+        select(MemberProfile.id).where(MemberProfile.id == member_profile_id).with_for_update()
+    )
+    pref = _setting(session, member_profile_id) or ZoteroSetting(
+        member_profile_id=member_profile_id,
+        auto_export_must_read=settings.zotero_auto_export_must_read,
+    )
+    pref.local_api_key, pref.local_server_id = key, server
+    session.add(pref)
+    session.flush()
+    return get_settings_payload(session, settings, member_profile_id)
+
+
+def enqueue_auto_must_read_exports(
+    session: Session, settings: Settings, *, job_id: str, client: ZoteroClient | None = None
+) -> list[str]:
+    if settings.zotero_mode == "disabled":
+        return []
+    query = (
+        select(MemberRecommendation, Paper, PaperSummary)
+        .join(Paper, Paper.id == MemberRecommendation.paper_id)
+        .outerjoin(PaperSummary, PaperSummary.paper_id == Paper.id)
+        .outerjoin(
+            ZoteroSetting, ZoteroSetting.member_profile_id == MemberRecommendation.member_profile_id
+        )
+        .where(
+            MemberRecommendation.job_id == job_id,
+            MemberRecommendation.status == "pushed",
+            func.coalesce(
+                ZoteroSetting.auto_export_must_read, settings.zotero_auto_export_must_read
+            ),
+        )
+        .order_by(MemberRecommendation.member_profile_id, MemberRecommendation.id)
+    )
+    ids = []
+    for rec, paper, summary in session.execute(query):
+        snapshot = (rec.combined_evidence or {}).get("decision_snapshot")
+        if not isinstance(snapshot, dict) or snapshot.get("deliverable") is not True:
+            continue
+        decision = snapshot.get("decision") or {}
+        if decision.get("tier") != "must_read" or decision.get("critic_passed") is not True:
+            continue
+        try:
+            row, created = enqueue_paper_export(
+                session,
+                settings,
+                member_profile_id=rec.member_profile_id,
+                paper=paper,
+                summary=summary,
+                decision_snapshot=snapshot,
+                trigger="auto",
+                client=client,
+            )
+        except ZoteroClientError as exc:
+            logger.warning("Skipping Zotero export for recommendation %s: %s", rec.id, exc.code)
+            continue
+        if created:
+            ids.append(row.id)
+    return ids
+
+
+def export_payload(row: ZoteroExport) -> dict[str, Any]:
+    return {
+        "export_id": row.id,
+        "paper_id": row.paper_id,
+        "status": row.status,
+        "mode": row.mode,
+        "library_id": row.library_id,
+        "collection_key": row.collection_key,
+        "collection_path": row.collection_path,
+        "trigger": row.trigger,
+        "item_key": row.item_key,
+        "note_key": row.note_key,
+        "retryable": row.retryable,
+        "error_code": row.error_code,
+        "error_message": row.error_message,
+        "created_at": row.created_at.isoformat(),
+        "finished_at": row.finished_at.isoformat() if row.finished_at else None,
+    }
+
+
+def _setting(session: Session, member: int) -> ZoteroSetting | None:
+    return session.scalar(select(ZoteroSetting).where(ZoteroSetting.member_profile_id == member))
+
+
+def _client(settings: Settings, pref: ZoteroSetting | None) -> ZoteroClient:
+    return ZoteroClient(
+        settings,
+        local_api_key=pref.local_api_key if pref else None,
+        local_server_id=pref.local_server_id if pref else None,
+    )
+
+
+def _same_library(pref: ZoteroSetting | None, client: ZoteroClient) -> bool:
+    return not pref or pref.destination_library in (None, f"{client.mode}:{client.library_id}")
+
+
+def get_settings_payload(
+    session: Session, settings: Settings, member_profile_id: int
+) -> dict[str, Any]:
+    pref = _setting(session, member_profile_id)
+    client = _client(settings, pref)
+    same = _same_library(pref, client)
+    return {
+        "mode": settings.zotero_mode,
+        "library_id": _client(settings, pref).library_id
+        if settings.zotero_mode != "disabled"
+        else "",
+        "default_collection_key": (
+            (pref.default_collection_key if pref else None)
+            or settings.zotero_default_collection_key
+        )
+        if same
+        else "",
+        "auto_export_must_read": (
+            same and (pref.auto_export_must_read if pref else settings.zotero_auto_export_must_read)
+        ),
+        "local_authorized": bool(pref and pref.local_api_key and pref.local_server_id),
+        "web_configured": bool(
+            settings.zotero_library_id and settings.zotero_api_key.get_secret_value()
+        ),
+        "external_transfer_notice": (
+            "论文元数据和精读笔记将发送至 Zotero Web 个人库。"
+            if settings.zotero_mode == "web"
+            else ""
+        ),
+    }
+
+
+def get_collections_payload(
+    session: Session,
+    settings: Settings,
+    member_profile_id: int,
+    *,
+    page: int = 1,
+    page_size: int = 100,
+    client: ZoteroClient | None = None,
+) -> dict[str, Any]:
+    if page < 1 or page_size < 1:
+        raise ValueError("page and page_size must be positive")
+    pref = _setting(session, member_profile_id)
+    client = client or _client(settings, pref)
+    result = client.list_collections()
+    start = (page - 1) * page_size
+    items = result["items"]
+    return {
+        **result,
+        "items": items[start : start + page_size],
+        "total": len(items),
+        "page": page,
+        "page_size": page_size,
+        "default_collection_key": (pref.default_collection_key if pref else None)
+        or settings.zotero_default_collection_key
+        if _same_library(pref, client)
+        else "",
+    }
+
+
+def _destination(client: ZoteroClient, key: str) -> tuple[str, str]:
+    if client.mode == "disabled":
+        raise ZoteroClientError("zotero_disabled", "Zotero 导出已关闭")
+    if not key:
+        raise ZoteroClientError("collection_not_found", "请选择目标目录")
+    result = client.list_collections()
+    item = next((item for item in result["items"] if item["key"] == key), None)
+    if item is None:
+        raise ZoteroClientError("collection_not_found", "目标目录不存在")
+    if not result["can_write"] or not item["can_write"]:
+        raise ZoteroClientError(result["reason_code"] or "no_write_permission", "目标目录不可写")
+    return result["library_id"], item["path"]
+
+
+def update_settings_payload(
+    session: Session,
+    settings: Settings,
+    member_profile_id: int,
+    *,
+    default_collection_key: str | None = None,
+    auto_export_must_read: bool | None = None,
+    client: ZoteroClient | None = None,
+) -> dict[str, Any]:
+    session.execute(
+        select(MemberProfile.id).where(MemberProfile.id == member_profile_id).with_for_update()
+    )
+    pref = _setting(session, member_profile_id)
+    if pref is None:
+        pref = ZoteroSetting(
+            member_profile_id=member_profile_id,
+            auto_export_must_read=settings.zotero_auto_export_must_read,
+        )
+    key = (
+        default_collection_key
+        if default_collection_key is not None
+        else pref.default_collection_key
+    )
+    auto = pref.auto_export_must_read if auto_export_must_read is None else auto_export_must_read
+    if default_collection_key or auto:
+        client = client or _client(settings, pref)
+        library, _ = _destination(client, key or settings.zotero_default_collection_key)
+        pref.destination_library = f"{client.mode}:{library}"
+    pref.default_collection_key = key or None
+    pref.auto_export_must_read = auto
+    session.add(pref)
+    session.flush()
+    return get_settings_payload(session, settings, member_profile_id)
+
+
+def _dedupe_key(mode: str, library: str, paper: Paper, collection: str, version: str) -> str:
+    ids = normalize_paper_identifiers(paper)
+    identity = ids["doi"] or ids["arxiv_id"] or ids["canonical_url"] or ids["source_key"]
+    return hashlib.sha256(
+        json.dumps([mode, library, identity, collection, version]).encode()
+    ).hexdigest()
+
+
+def enqueue_paper_export(
+    session: Session,
+    settings: Settings,
+    *,
+    member_profile_id: int,
+    paper: Paper,
+    summary: PaperSummary | None,
+    decision_snapshot: dict[str, Any] | None,
+    collection_key: str | None = None,
+    trigger: Literal["manual", "auto"] = "manual",
+    idempotency_key: str | None = None,
+    client: ZoteroClient | None = None,
+) -> tuple[ZoteroExport, bool]:
+    # All enqueue requests for this member share the lock, including first-time inserts.
+    session.execute(
+        select(MemberProfile.id).where(MemberProfile.id == member_profile_id).with_for_update()
+    )
+    query = select(ZoteroExport).where(ZoteroExport.member_profile_id == member_profile_id)
+    if idempotency_key is not None:
+        existing = session.scalar(query.where(ZoteroExport.idempotency_key == idempotency_key))
+        if existing is not None:
+            return existing, False
+    pref = _setting(session, member_profile_id)
+    key = (
+        collection_key
+        or (pref.default_collection_key if pref else "")
+        or settings.zotero_default_collection_key
+    )
+    client = client or _client(settings, pref)
+    if not collection_key and not _same_library(pref, client):
+        raise ZoteroClientError("collection_not_found", "请重新选择当前资料库的归档文件夹")
+    library_id, path = _destination(client, key)
+    note, version = render_child_note_html(paper, summary, decision_snapshot)
+    dedupe = _dedupe_key(client.mode, library_id, paper, key, version)
+    existing = session.scalar(
+        query.where(ZoteroExport.dedupe_key == dedupe, ZoteroExport.status != "failed")
+        .order_by(ZoteroExport.created_at.desc())
+        .limit(1)
+    )
+    if existing is not None:
+        if existing.status != "partial":
+            return existing, False
+        existing.status = "queued"
+        existing.retryable = False
+        existing.error_code = existing.error_message = existing.finished_at = None
+        session.flush()
+        return existing, True
+    row = ZoteroExport(
+        member_profile_id=member_profile_id,
+        paper_id=paper.id,
+        mode=client.mode,
+        library_id=library_id,
+        collection_key=key,
+        collection_path=path,
+        trigger=trigger,
+        idempotency_key=idempotency_key,
+        dedupe_key=dedupe,
+        note_version=version,
+        note_html=note,
+        status="queued",
+    )
+    session.add(row)
+    session.flush()
+    return row, True
+
+
+def execute_zotero_export(
+    session: Session, settings: Settings, export_id: str, *, client: ZoteroClient | None = None
+) -> ZoteroExport:
+    query = (
+        select(ZoteroExport)
+        .where(ZoteroExport.id == export_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    row = session.execute(query).scalar_one()
+    if row.status == "succeeded":
+        return row
+    row.status = "running"
+    row.finished_at = row.error_code = row.error_message = None
+    row.retryable = False
+    session.commit()
+
+    # Reacquire after each durable receipt. Concurrent deliveries can continue from that receipt.
+    row = session.execute(query).scalar_one()
+    if row.status == "succeeded":
+        return row
+    client = client or _client(settings, _setting(session, row.member_profile_id))
+    try:
+        if settings.zotero_mode == "disabled":
+            raise ZoteroClientError("zotero_disabled", "Zotero 导出已关闭")
+        if (
+            settings.zotero_mode != row.mode
+            or client.mode != row.mode
+            or client.library_id != row.library_id
+        ):
+            raise ZoteroClientError("unauthorized", "当前模式或库与导出目标不一致")
+        # Different destinations can enqueue the same paper. Serialize parent lookup/creation.
+        paper_query = select(Paper).where(Paper.id == row.paper_id)
+        if row.item_key is None:
+            paper_query = paper_query.with_for_update(key_share=True)
+        paper = session.execute(paper_query).scalar_one()
+        summary = session.scalar(select(PaperSummary).where(PaperSummary.paper_id == row.paper_id))
+        evidence = session.scalar(
+            select(MemberRecommendation.combined_evidence)
+            .where(
+                MemberRecommendation.member_profile_id == row.member_profile_id,
+                MemberRecommendation.paper_id == row.paper_id,
+            )
+            .order_by(MemberRecommendation.recommended_at.desc(), MemberRecommendation.id.desc())
+            .limit(1)
+        )
+        snapshot = (evidence or {}).get("decision_snapshot")
+        note, version = (
+            (row.note_html, row.note_version)
+            if row.note_html
+            else render_child_note_html(
+                paper, summary, snapshot if isinstance(snapshot, dict) else None
+            )
+        )
+
+        def token(stage: str) -> str:
+            if stage == "note" and row.note_html:
+                # One version of a child note belongs to its parent in the library,
+                # even if the parent is added to another collection afterwards.
+                identity = json.dumps([row.mode, row.library_id, row.item_key, version])
+                return hashlib.sha256(identity.encode()).hexdigest()[:32]
+            return hashlib.sha256(f"{export_id}/{stage}".encode()).hexdigest()[:32]
+
+        if not row.item_key:
+            row.item_key = client.ensure_parent_in_collection(
+                paper=paper, collection_key=row.collection_key, write_token=token("parent")
+            )
+            session.commit()
+            row = session.execute(query).scalar_one()
+        if not row.note_key:
+            row.note_key = client.create_child_note(
+                parent_item_key=str(row.item_key), note_html=note, write_token=token("note")
+            )
+            row.note_version = version
+            row.dedupe_key = _dedupe_key(
+                row.mode, row.library_id, paper, row.collection_key, version
+            )
+            session.commit()
+            row = session.execute(query).scalar_one()
+        if row.status == "succeeded":
+            return row
+        client.verify_readback(
+            item_key=str(row.item_key),
+            collection_key=row.collection_key,
+            note_key=str(row.note_key),
+        )
+        if row.trigger == "manual" and not row.feedback_recorded:
+            record_zotero_saved_event(
+                session,
+                row.member_profile_id,
+                row.paper_id,
+                topics=(summary.keywords if summary else None) or paper.categories,
+            )
+            row.feedback_recorded = True
+        row.status = "succeeded"
+        row.error_code = row.error_message = None
+        row.retryable = False
+    except ZoteroClientError as exc:
+        row.status = "partial" if row.item_key else "failed"
+        row.retryable, row.error_code, row.error_message = exc.retryable, exc.code, exc.message
+    row.finished_at = datetime.now(UTC)
+    session.commit()
+    return row

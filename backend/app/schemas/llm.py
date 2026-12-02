@@ -1,6 +1,6 @@
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 
 def _as_text(value: Any) -> Any:
@@ -162,3 +162,65 @@ class PaperAnalysis(BaseModel):
 
     _coerce_text = field_validator("summary_zh", "method", "limitations", mode="before")(_as_text)
     _coerce_lists = field_validator("contributions", "keywords", mode="before")(_as_list)
+
+
+ALLOWED_PLAN_SOURCES = ("arxiv", "semantic_scholar", "pubmed", "crossref")
+
+
+class GoalPlan(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    queries: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(
+        min_length=1, max_length=6
+    )
+    sources: list[Literal["arxiv", "semantic_scholar", "pubmed", "crossref"]] = Field(
+        min_length=1, max_length=4
+    )
+    lookback_days: int = Field(default=7, ge=1, le=90)
+    rationale: str = Field(min_length=1, max_length=500)
+
+    @field_validator("queries", "sources", mode="before")
+    @classmethod
+    def clean_entries(cls, value: Any, info: ValidationInfo) -> Any:
+        if isinstance(value, (list, tuple)) and all(isinstance(item, str) for item in value):
+            if info.field_name == "queries":
+                value = [item.strip() for item in value if item.strip()]
+            return list(dict.fromkeys(value))
+        return value
+
+
+class EvidenceItem(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    source_id: str = Field(min_length=1, max_length=128)
+    page: int | None = Field(default=None, ge=1)
+    locator: str = Field(min_length=1, max_length=128)
+    observed: str = Field(min_length=1, max_length=600)
+
+
+class PaperDecision(BaseModel):
+    schema_version: Literal[1] = 1
+    tier: Literal["must_read", "daily_digest", "discard"]
+    raw_relevance: int = Field(ge=0, le=100)
+    summary_zh: str = Field(min_length=1, max_length=2000)
+    core_method: str = Field(default="", max_length=1000)
+    key_results: list[str] = Field(default_factory=list, max_length=8)
+    must_read_reason: str = Field(default="", max_length=1000)
+    topic_fit: list[str] = Field(default_factory=list, max_length=8)
+    evidence: list[EvidenceItem] = Field(default_factory=list, max_length=16)
+    critic_passed: bool = False
+    critic_reason: str = Field(default="", max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_must_read(self) -> "PaperDecision":
+        if self.tier == "must_read" and not (
+            self.critic_passed
+            and self.must_read_reason.strip()
+            and self.topic_fit
+            and self.key_results
+            and self.evidence
+        ):
+            raise ValueError(
+                "must_read requires critic approval, reason, topic fit, results and evidence"
+            )
+        return self

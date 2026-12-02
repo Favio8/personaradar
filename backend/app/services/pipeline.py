@@ -1,11 +1,14 @@
 import logging
+import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
+import httpx
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -25,7 +28,13 @@ from app.db.models import (
     PushLog,
 )
 from app.db.models_research_directions import PaperMatchDirection
-from app.schemas.llm import DirectionContext, MemberContext, PaperAnalysis
+from app.schemas.llm import (
+    ALLOWED_PLAN_SOURCES,
+    DirectionContext,
+    GoalPlan,
+    MemberContext,
+    PaperAnalysis,
+)
 from app.services.arxiv_rss_service import ArxivRssError, ArxivRssService
 from app.services.arxiv_service import ArxivService
 from app.services.cards import (
@@ -83,7 +92,7 @@ from app.services.jobs import (
     mark_job_failed,
     mark_job_running,
 )
-from app.services.llm_service import LlmService, PaperScreeningOutcome
+from app.services.llm_service import LlmService, LlmUnavailableError, PaperScreeningOutcome
 from app.services.member_chats import open_ids_for_chat, profiles_for_chat
 from app.services.night_queue import (
     PUSH_MODE_DIRECT,
@@ -93,6 +102,8 @@ from app.services.night_queue import (
     push_mode,
     realtime_enabled_for_chat,
 )
+from app.services.paper_decision import evaluate_paper_decision
+from app.services.paper_documents import personal_pdf
 from app.services.paper_reviews import card_evidence, paper_input_hash
 from app.services.profile_learning import build_context_keywords
 from app.services.rate_limiter import SlidingWindowLimiter
@@ -108,6 +119,7 @@ from app.services.sources.base import PaperCandidate, PaperSource, dedupe_by_doi
 from app.services.sources.crossref import CrossrefSource
 from app.services.sources.pubmed import PubMedSource
 from app.services.sources.semantic_scholar import SemanticScholarSource
+from app.services.zotero_client import render_child_note_html
 
 logger = logging.getLogger(__name__)
 
@@ -326,8 +338,7 @@ def _profile_has_content(
     resolved = settings or get_settings()
     if (
         session is not None
-        and not resolved.single_user_mode
-        and resolved.research_direction_recommendations_enabled
+        and resolved.use_confirmed_directions
     ):
         from app.services.research_directions import direction_contexts_for_open_id
 
@@ -375,8 +386,7 @@ def to_member_context(
     directions: list[DirectionContext] = []
     if (
         session is not None
-        and not resolved.single_user_mode
-        and resolved.research_direction_recommendations_enabled
+        and resolved.use_confirmed_directions
     ):
         from app.services.research_directions import direction_contexts_for_open_id
 
@@ -864,6 +874,110 @@ class PipelineService:
             current.progress = max(current.progress, min(value, 99))
             self._session.commit()
 
+    def _discover_from_goal_plan(
+        self, goal_plan: GoalPlan, contexts: list[MemberContext], candidate_limit: int,
+        on_progress: Callable[[int], None] | None = None,
+    ) -> CandidateDiscovery:
+        cutoff = datetime.now(UTC) - timedelta(days=goal_plan.lookback_days)
+        per_query_limit = max(1, math.ceil(candidate_limit / len(goal_plan.queries)))
+        hits: list[PaperCandidate] = []
+        errors: list[str] = []
+        executed_sources: list[str] = []
+        rss_categories: list[str] = []
+        rss_papers: list[PaperCandidate] = []
+        fallback_reason = None
+        sources = list(goal_plan.sources)
+        for index, name in enumerate(sources):
+            if on_progress:
+                on_progress(5 + 27 * index // len(sources))
+            if name not in ALLOWED_PLAN_SOURCES:
+                continue
+            executed_sources.append(name)
+            if name == "arxiv":
+                try:
+                    papers = self._arxiv.search(
+                        goal_plan.queries, candidate_limit, lookback_days=goal_plan.lookback_days
+                    )
+                except (httpx.HTTPError, OSError, RuntimeError, TimeoutError) as exc:
+                    errors.append(f"{name}: {exc}")
+                    papers = []
+                hits.extend(from_arxiv_paper(paper) for paper in papers)
+                if not papers:
+                    if "crossref" not in sources:
+                        sources.append("crossref")
+                    fallback_reason = "arXiv 检索无可用结果，已查询 arXiv 公告和 Crossref"
+                    executed_sources.append("arxiv_rss")
+                    try:
+                        search_context = MemberContext(
+                            member_profile_id=0,
+                            open_id="",
+                            research_direction="; ".join(goal_plan.queries),
+                            keywords=goal_plan.queries,
+                        )
+                        rss_categories = self._llm.select_arxiv_categories([search_context])
+                        rss_papers = [
+                            from_arxiv_paper(paper)
+                            for paper in self._arxiv_rss.fetch(
+                                rss_categories, self._settings.arxiv_rss_max_candidates
+                            )
+                        ]
+                        ranked_rss = sorted(
+                            rss_papers, key=lambda p: lexical_score(p, search_context), reverse=True
+                        )
+                        hits.extend(
+                            p for p in ranked_rss[:candidate_limit]
+                            if lexical_score(p, search_context) > 0
+                        )
+                    except (ArxivRssError, ValueError, RuntimeError) as exc:
+                        errors.append(f"arxiv_rss: {exc}")
+                continue
+            if name not in self._sources:
+                if name == "pubmed":
+                    self._sources[name] = PubMedSource()
+                elif name == "semantic_scholar":
+                    self._sources[name] = SemanticScholarSource(
+                        api_key=self._settings.semantic_scholar_api_key.get_secret_value()
+                    )
+                else:
+                    self._sources[name] = CrossrefSource(mailto=self._settings.crossref_mailto)
+            for query in goal_plan.queries:
+                try:
+                    hits.extend(
+                        self._sources[name].search_window(
+                            query, cutoff, max_results=per_query_limit
+                        )
+                    )
+                except (httpx.HTTPError, OSError, TimeoutError) as exc:
+                    errors.append(f"{name}: {exc}")
+                    # Rate limits and authorization failures apply to the entire source.
+                    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (
+                        401, 403, 429
+                    ):
+                        break
+            if (
+                name == "semantic_scholar" and not hits and errors
+                and "crossref" not in sources
+            ):
+                sources.append("crossref")
+                fallback_reason = "Semantic Scholar 暂不可用，已改查 Crossref"
+        pool = dedupe_by_doi(
+            [p for p in hits if p.published_at is None or p.published_at >= cutoff]
+        )
+        selected, scores, screen_errors, count = self._shortlist_and_screen(
+            pool, contexts, candidate_limit, lite=False, allow_rescue=False, on_progress=on_progress
+        )
+        return CandidateDiscovery(
+            candidates=selected,
+            source="goal_plan:" + ",".join(executed_sources),
+            terms=list(goal_plan.queries),
+            categories=rss_categories,
+            rss_raw_count=len(rss_papers),
+            fallback_reason=fallback_reason,
+            errors=tuple(errors + screen_errors),
+            screen_scores=scores,
+            screened_count=count,
+        )
+
     def _discover_candidates(
         self,
         job_kind: str,
@@ -873,7 +987,10 @@ class PipelineService:
         on_progress: Callable[[int], None] | None = None,
         direction_config: dict[str, object] | None = None,
         chat_id: str | None = None,
+        goal_plan: GoalPlan | None = None,
     ) -> CandidateDiscovery:
+        if goal_plan is not None:
+            return self._discover_from_goal_plan(goal_plan, contexts, candidate_limit, on_progress)
         config = normalize_direction_config(direction_config)
         if query:
             if on_progress:
@@ -1002,6 +1119,7 @@ class PipelineService:
         *,
         lite: bool,
         on_progress: Callable[[int], None] | None = None,
+        allow_rescue: bool = True,
     ) -> tuple[list[PaperCandidate], dict[str, dict[int, int]], list[str], int]:
         shortlist, lexical, zero_hit = select_lexical_shortlist(
             pool,
@@ -1009,7 +1127,7 @@ class PipelineService:
             min_per_member=self._settings.discovery_min_per_member,
             limit=self._settings.discovery_llm_shortlist_limit,
         )
-        if not lite and zero_hit:
+        if allow_rescue and not lite and zero_hit:
             rescued = self._rescue_zero_hit_members(contexts, zero_hit)
             if rescued:
                 merged = {(item.source, item.external_id): item for item in pool}
@@ -1211,7 +1329,13 @@ class PipelineService:
         requester_open_id: str | None,
         contexts: list[MemberContext] | None = None,
         chat_id: str | None = None,
+        evaluate_decisions: bool = False,
+        profile_version: str = "",
     ) -> list[int]:
+        analysis_model = (
+            self._settings.minicpm_text_model if self._settings.llm_provider == "ollama"
+            else self._settings.openai_model
+        )
         summary_statement = (
             insert(PaperSummary)
             .values(
@@ -1221,7 +1345,7 @@ class PipelineService:
                 method=analysis.method,
                 limitations=analysis.limitations,
                 keywords=analysis.keywords,
-                model=self._settings.openai_model,
+                model=analysis_model,
             )
             .on_conflict_do_update(
                 index_elements=[PaperSummary.paper_id],
@@ -1231,7 +1355,7 @@ class PipelineService:
                     "method": analysis.method,
                     "limitations": analysis.limitations,
                     "keywords": analysis.keywords,
-                    "model": self._settings.openai_model,
+                    "model": analysis_model,
                     "created_at": func.now(),
                 },
             )
@@ -1398,6 +1522,53 @@ class PipelineService:
                 # An explicit query keeps its original meaning (§3.7).
                 match_type = MATCH_TYPE_PRECISE
             combined_evidence["ranking_boost"] = score - raw_score
+            deliverable = True
+            if (
+                evaluate_decisions
+                and match_type != MATCH_TYPE_EXCLUDED
+                and raw_score >= relevance_threshold(self._settings)
+            ):
+                from app.services.radar_scan import build_profile_input_snapshot
+
+                actual_version = (
+                    build_profile_input_snapshot(self._session, profile.open_id)["input_version"]
+                    if profile_version
+                    else None
+                )
+                snapshot = evaluate_paper_decision(
+                    self._llm,
+                    paper=paper,
+                    profile=profile,
+                    raw_relevance=raw_score,
+                    summary_zh=analysis.summary_zh,
+                    core_method=analysis.method,
+                    key_results=analysis.contributions,
+                    reason=reason,
+                    profile_version=profile_version,
+                    actual_profile_version=actual_version,
+                    settings=self._settings,
+                    load_pdf=partial(personal_pdf, self._session, paper, self._settings),
+                    confirmed_directions=[d.model_dump() for d in context.directions],
+                    withdrawn=bool((paper.raw or {}).get("withdrawn")),
+                    duplicate=bool(
+                        self._session.scalar(
+                            select(MemberRecommendation.id)
+                            .where(
+                                MemberRecommendation.paper_id == paper.id,
+                                MemberRecommendation.member_profile_id == profile.id,
+                                MemberRecommendation.chat_id == chat_id,
+                                MemberRecommendation.status == "pushed",
+                            )
+                            .limit(1)
+                        )
+                    ),
+                )
+                if snapshot["deliverable"] and snapshot["decision"]["tier"] == "must_read":
+                    snapshot["local_note_html"], snapshot["note_version"] = render_child_note_html(
+                        paper, None, snapshot
+                    )
+                combined_evidence["decision_snapshot"] = snapshot
+                deliverable = snapshot["deliverable"]
             match_values.append(
                 {
                     "paper_id": paper.id,
@@ -1410,8 +1581,9 @@ class PipelineService:
                     "combined_evidence": combined_evidence,
                 }
             )
-            if raw_score >= relevance_threshold(self._settings) or (
-                query and requester_open_id == profile.open_id
+            if deliverable and (
+                raw_score >= relevance_threshold(self._settings)
+                or (query and requester_open_id == profile.open_id)
             ):
                 qualifying_profile_ids.append(profile_id)
         if match_values:
@@ -2069,7 +2241,7 @@ class PipelineService:
         )
         if self._settings.lab_recommendations_enabled:
             matches.sort(key=lambda m: (-priority(m), -m.score, m.paper_id))
-        if matches and self._settings.research_direction_recommendations_enabled:
+        if matches and self._settings.use_confirmed_directions:
             from app.services.research_directions import seed_paper_ids_by_open_id
 
             seeds = seed_paper_ids_by_open_id(
@@ -2103,7 +2275,7 @@ class PipelineService:
 
         match_evidence = (
             evidence_for_matches(self._session, matches)
-            if self._settings.research_direction_recommendations_enabled
+            if self._settings.use_confirmed_directions
             else {}
         )
         for match in matches:
@@ -2480,7 +2652,7 @@ class PipelineService:
         snapshots = {profile.id: run.profile_snapshot for run, profile in rows}
         contexts = [
             MemberContext.model_validate(snapshots[profile.id]["member_context"])
-            if self._settings.research_direction_recommendations_enabled
+            if self._settings.use_confirmed_directions
             and snapshots[profile.id].get("member_context")
             else to_member_context(profile, self._session, self._settings)
             for profile in eligible_profiles
@@ -2640,6 +2812,9 @@ class PipelineService:
         query: str | None = None,
         max_results: int | None = None,
         requester_open_id: str | None = None,
+        goal_plan: GoalPlan | None = None,
+        evaluate_decisions: bool = False,
+        profile_version: str = "",
     ) -> dict[str, object]:
         self._check_cancelled()
         retry_errors_value = job.result.get("retry_errors", [])
@@ -2676,7 +2851,8 @@ class PipelineService:
                 active_profiles = [
                     profile
                     for profile in profiles
-                    if _profile_has_content(profile, self._session, self._settings)
+                    if goal_plan is not None
+                    or _profile_has_content(profile, self._session, self._settings)
                     or profile.open_id == requester_open_id
                 ]
                 if not active_profiles:
@@ -2710,6 +2886,7 @@ class PipelineService:
                     on_progress=lambda value: self._update_progress(job.id, value),
                     direction_config=chat_direction,
                     chat_id=chat.chat_id,
+                    goal_plan=goal_plan,
                 )
                 candidates = discovery.candidates
                 candidate_sources.add(discovery.source)
@@ -2734,6 +2911,9 @@ class PipelineService:
                         continue
                     try:
                         paper = self._persist_paper(candidate)
+                        # Each discovered identity is durable before independent
+                        # analysis transactions can fail or be retried.
+                        self._session.commit()
                         pending.append((candidate, eligible, paper))
                     except Exception as exc:
                         self._session.rollback()
@@ -2796,6 +2976,8 @@ class PipelineService:
                             requester_open_id,
                             contexts=analysis_contexts.get(paper.id),
                             chat_id=job.chat_id,
+                            evaluate_decisions=evaluate_decisions,
+                            profile_version=profile_version,
                         )
                         # Fold the progress bump into the same transaction as the
                         # analysis persist so each paper costs one commit, not two.
@@ -2811,6 +2993,10 @@ class PipelineService:
                     except Exception as exc:
                         self._session.rollback()
                         analysis_failures += 1
+                        if evaluate_decisions and isinstance(
+                            exc, (LlmUnavailableError, ValueError)
+                        ):
+                            raise
                         logger.exception("Failed to analyze arXiv paper %s", candidate.external_id)
                         errors.append(f"{candidate.external_id}: {exc}")
 
@@ -3141,7 +3327,7 @@ class PipelineService:
                 paper = papers_by_id.get(paper_match.paper_id)
                 evidence = (
                     evidence_for_matches(self._session, [paper_match])
-                    if self._settings.research_direction_recommendations_enabled
+                    if self._settings.use_confirmed_directions
                     else {}
                 )
                 if paper is None or not delivery_allowed(

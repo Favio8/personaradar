@@ -82,7 +82,7 @@ class ArxivService:
         if not clean_terms:
             return []
         days = lookback_days if lookback_days is not None else self._lookback_days
-        days = max(1, min(int(days), 60))
+        days = max(1, min(int(days), 90))
         since = datetime.now(UTC) - timedelta(days=days)
         until = datetime.now(UTC)
         date_range = f"submittedDate:[{since:%Y%m%d%H%M} TO {until:%Y%m%d%H%M}]"

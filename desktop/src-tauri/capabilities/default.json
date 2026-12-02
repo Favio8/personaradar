@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Local PersonaRadar workspace",
+  "windows": ["main"],
+  "permissions": ["core:default", "opener:default"]
+}

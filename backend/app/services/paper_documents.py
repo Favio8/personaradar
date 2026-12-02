@@ -17,9 +17,14 @@ from uuid import uuid4
 import httpx
 import trafilatura
 from pypdf import PdfReader
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.db.models import Paper
+from app.db.models_paper_insights import PaperDocument
+from app.services.pdf_text import extracted_text
 from app.services.safe_http import assert_public_http_url, safe_article_url
 
 
@@ -100,9 +105,11 @@ def parse_document(body: bytes, mime: str, url: str, settings: Settings) -> Full
             raise FulltextUnavailable("page_limit", "PDF 页数超过完整评审上限")
         for number, page in enumerate(reader.pages, 1):
             # Undefined glyphs can become NUL, which PostgreSQL JSONB rejects.
-            text = (page.extract_text() or "").replace("\x00", "\ufffd").strip()
+            text = extracted_text(page.extract_text() or "").strip()
             locator = f"pdf:{number}"
-            has_visual = bool(page.images) or bool(re.search(r"(?:Figure|Fig\.|图)\s*\d", text))
+            has_visual = bool(page.images) or bool(
+                re.search(r"(?:Figure|Fig\.|Table|图|表)\s*\d", text, re.I)
+            )
             if has_visual or len(text) < 80:
                 visual_pages.append(number)
             segments.append({"locator": locator, "text": text, "page": number})
@@ -110,8 +117,8 @@ def parse_document(body: bytes, mime: str, url: str, settings: Settings) -> Full
             for annotation in page.get("/Annots") or []:
                 action = annotation.get_object().get("/A") or {}
                 value = action.get("/URI") if hasattr(action, "get") else None
-                if value and safe_article_url(str(value)):
-                    urls.append(str(value))
+                if value and safe_article_url(clean_url := extracted_text(str(value))):
+                    urls.append(clean_url)
             links.extend({"url": value, "locator": locator} for value in dict.fromkeys(urls))
         if visual_pages and not settings.paper_review_vision_enabled:
             raise FulltextUnavailable("vision_required", "图表或扫描页需要当前模型的视觉评审能力")
@@ -166,7 +173,12 @@ def validate_document_identity(document: FullDocument, paper: Paper) -> None:
 
 
 def fetch_fulltext(
-    paper: Paper, settings: Settings, deadline: float, *, extra_urls: list[str] | None = None
+    paper: Paper,
+    settings: Settings,
+    deadline: float,
+    *,
+    extra_urls: list[str] | None = None,
+    pdf_only: bool = False,
 ) -> FullDocument:
     urls = [paper.pdf_url, paper.url, *(extra_urls or [])]
     if paper.source == "arxiv":
@@ -178,8 +190,12 @@ def fetch_fulltext(
         )
     error = FulltextUnavailable("no_fulltext", "尚未找到可读取的公开全文")
     for url in dict.fromkeys(value for value in urls if value):
+        if time.monotonic() >= deadline:
+            break
         try:
             body, mime, final_url = fetch_bytes(url, settings, deadline)
+            if pdf_only and not body.startswith(b"%PDF"):
+                continue
             document = parse_document(body, mime, final_url, settings)
             validate_document_identity(document, paper)
             return document
@@ -209,6 +225,63 @@ def read_document(storage_key: str, settings: Settings) -> bytes:
     return path.read_bytes()
 
 
+def personal_pdf(session: Session, paper: Paper, settings: Settings) -> tuple[PaperDocument, bytes]:
+    """Acquire a public copy before visual review. Pin subsequent citations to these bytes."""
+    latest = session.scalar(
+        select(PaperDocument)
+        .where(
+            PaperDocument.paper_id == paper.id,
+            PaperDocument.mime == "application/pdf",
+            PaperDocument.coverage["personal_public_pdf"].as_boolean().is_(True),
+        )
+        .order_by(PaperDocument.created_at.desc())
+        .limit(1)
+    )
+    if latest is not None:
+        try:
+            body = read_document(latest.storage_key, settings)
+            if hashlib.sha256(body).hexdigest() == latest.content_hash:
+                return latest, body
+        except FileNotFoundError:
+            pass
+    fetched = fetch_fulltext(
+        paper,
+        settings.model_copy(update={"paper_review_vision_enabled": True}),
+        time.monotonic() + 30,
+        pdf_only=True,
+    )
+    digest = hashlib.sha256(fetched.body).hexdigest()
+    key = save_document(fetched.body, paper.id, settings, "pdf")
+    coverage = {**fetched.coverage, "personal_public_pdf": True}
+    # Prioritize captions of result tables over incidental mentions or blank pages.
+    captions = [
+        s["page"]
+        for s in fetched.segments
+        if re.search(r"^\s*(Table|表)\s*\d+\s*[:.：]", s["text"], re.I | re.M)
+    ]
+    coverage["visual_pages"] = list(dict.fromkeys([*captions, *coverage["visual_pages"]]))
+    stmt = (
+        insert(PaperDocument)
+        .values(
+            paper_id=paper.id,
+            content_hash=digest,
+            source_url=fetched.url,
+            mime=fetched.mime,
+            storage_key=key,
+            segments=fetched.segments,
+            links=fetched.links,
+            coverage=coverage,
+        )
+        .on_conflict_do_update(
+            index_elements=[PaperDocument.paper_id, PaperDocument.content_hash],
+            set_={"coverage": coverage, "storage_key": key},
+        )
+        .returning(PaperDocument)
+    )
+    saved = session.scalars(stmt.execution_options(populate_existing=True)).one()
+    return saved, fetched.body
+
+
 def page_images(body: bytes, pages: list[int]) -> list[str]:
     import pypdfium2 as pdfium  # type: ignore[import-untyped]
 
@@ -217,7 +290,7 @@ def page_images(body: bytes, pages: list[int]) -> list[str]:
         for number in pages:
             page = pdf[number - 1]
             width, height = page.get_size()
-            bitmap = page.render(scale=min(1.2, 1600 / max(1, width, height)))
+            bitmap = page.render(scale=min(2.4, 1800 / max(1, width, height)))
             picture = bitmap.to_pil()
             buffer = io.BytesIO()
             picture.save(buffer, format="PNG")

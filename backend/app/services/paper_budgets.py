@@ -90,7 +90,8 @@ def cached_query(
             .where(PaperQueryCache.key == key, PaperQueryCache.owner == owner)
             .values(
                 status="unknown" if unknown else "failed",
-                expires_at=datetime.max.replace(tzinfo=UTC)
+                # Leave room for PostgreSQL clients in positive UTC offsets.
+                expires_at=datetime(9999, 1, 1, tzinfo=UTC)
                 if unknown
                 else datetime.now(UTC) + timedelta(minutes=1),
             )

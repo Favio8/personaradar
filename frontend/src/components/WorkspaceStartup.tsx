@@ -1,0 +1,29 @@
+import type { ReactNode } from 'react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { Alert, App, Button, Space, Spin, Typography } from 'antd'
+import { isTauriDesktop, readRuntimeStatus, openWorkspaceLogs } from '../desktopBridge'
+import DesktopControls from './DesktopControls'
+
+export default function WorkspaceStartup({ children }: { children: ReactNode }) {
+  const desktop = isTauriDesktop()
+  const { message } = App.useApp()
+  const runtime = useQuery({
+    queryKey: ['desktop-runtime'], queryFn: readRuntimeStatus, enabled: desktop, retry: false,
+    refetchInterval: q => q.state.data?.phase === 'ready' ? 5000 : q.state.data?.phase === 'external' ? false : 900,
+  })
+  const retry = useMutation({
+    mutationFn: () => window.__TAURI_INTERNALS__!.invoke('restart_workspace'),
+    onSettled: () => runtime.refetch(),
+  })
+  if (!desktop || runtime.data?.phase === 'ready' || runtime.data?.phase === 'external') return children
+  const failed = runtime.data?.phase === 'failed' || runtime.isError
+  return <><DesktopControls /><main className="desktop-startup">
+    <Typography.Title level={2}>PersonaRadar</Typography.Title>
+    {failed ? <Alert type="error" showIcon title="本地工作台未能启动"
+      description={<>{runtime.data?.detail ?? runtime.error?.message}{runtime.data?.logs && <p>启动日志 · {runtime.data.logs}</p>}</>}
+      action={<Space wrap><Button onClick={() => retry.mutate()} loading={retry.isPending}>重新启动</Button>
+        <Button onClick={() => void openWorkspaceLogs().catch(() => message.error('无法打开日志目录'))}>打开启动日志</Button>
+      </Space>} /> :
+      <div role="status"><Spin /><p>{runtime.data?.detail || '正在打开个人工作台…'}</p></div>}
+  </main></>
+}

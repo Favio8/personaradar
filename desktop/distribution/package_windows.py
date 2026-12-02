@@ -1,0 +1,152 @@
+"""Create the current-user Windows installer. Build tools are required only on this machine."""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import urllib.request
+import zipfile
+from pathlib import Path
+
+from notices import write_notices
+from prepare_runtime import BUILD, HERE, ROOT, digest, prepare
+
+WEBVIEW_URL = (
+    "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/"
+    "9b528ab8-af1b-4197-aff0-5f4ef619d36e/MicrosoftEdgeWebview2Setup.exe"
+)
+WEBVIEW_HASH = "32b9a5803be0d338b20f3faf9bd0932bead82320158c03d3807eddca081494b4"
+
+
+def archive():
+    prepare()
+    stage = Path((BUILD / "payload-path.txt").read_text(encoding="utf-8"))
+    shutil.copytree(HERE / "notices", stage / "notices")
+    write_notices(stage / "notices")
+    shutil.copy2(HERE / "README.zh.md", stage / "使用说明.md")
+    shutil.copy2(HERE / "THIRD-PARTY.md", stage / "THIRD-PARTY.md")
+    shutil.copy2(HERE / "DISTRIBUTION.zh.md", stage / "分发说明.md")
+    # PostgreSQL and some Python extension modules import the Microsoft CRT.
+    # Install it app-local so a machine without Visual Studio or an admin-
+    # installed redist can load exactly the same binaries as the build machine.
+    with zipfile.ZipFile(BUILD / "downloads/ollama-windows-amd64.zip") as upstream:
+        for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+            content = upstream.read("lib/ollama/cuda_v12/" + name)
+            for directory in ("runtime/python", "runtime/postgres/bin"):
+                target = stage / directory / name
+                temp = target.with_suffix(".new")
+                temp.write_bytes(content)
+                temp.replace(target)
+    requirements = stage / "runtime/requirements.txt"
+    lines = requirements.read_text(encoding="utf-8").splitlines()
+    # The cached dependency file is hard-linked. Replace only the staged copy.
+    requirements.unlink()
+    requirements.write_text(
+        "\n".join(line for line in lines if not line.startswith("#")) + "\n", encoding="utf-8"
+    )
+    path = BUILD / "runtime.zip"
+    tmp = BUILD / "runtime.in-progress.zip"
+    subprocess.run(
+        [
+            "tar.exe",
+            "-a",
+            "-cf",
+            tmp,
+            "--exclude=runtime/python/Scripts",
+            "--exclude=runtime/python/Lib/test",
+            "--exclude=__pycache__",
+            "-C",
+            stage,
+            "runtime",
+            "notices",
+            "使用说明.md",
+            "分发说明.md",
+            "THIRD-PARTY.md",
+        ],
+        check=True,
+    )
+    tmp.replace(path)
+    return path
+
+
+def build_desktop():
+    front = ROOT / "frontend"
+    subprocess.run(["node", "node_modules/typescript/bin/tsc", "-b"], cwd=front, check=True)
+    subprocess.run(
+        ["node", "node_modules/vite/bin/vite.js", "build", "--config", "vite.config.ts"],
+        cwd=front,
+        check=True,
+    )
+    subprocess.run(
+        [
+            "cargo",
+            "tauri",
+            "build",
+            "--no-bundle",
+            "--features",
+            "standalone",
+            "--config",
+            "../distribution/tauri.release.json",
+        ],
+        cwd=ROOT / "desktop/src-tauri",
+        check=True,
+    )
+    return ROOT / "desktop/src-tauri/target/release/personaradar-desktop.exe"
+
+
+def installer(payload, executable):
+    version = json.loads((HERE / "tauri.release.json").read_text())["version"]
+    output = ROOT / "dist/windows" / f"PersonaRadar-{version}-Windows-x64-Setup.exe"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    webview = BUILD / "downloads/MicrosoftEdgeWebview2Setup.exe"
+    if not webview.exists() or digest(webview) != WEBVIEW_HASH:
+        urllib.request.urlretrieve(WEBVIEW_URL, webview)
+    if digest(webview) != WEBVIEW_HASH:
+        raise ValueError("WebView2 bootstrapper checksum mismatch")
+    nsis = shutil.which("makensis.exe")
+    if not nsis:
+        for path in (
+            Path(os.environ["LOCALAPPDATA"]) / "tauri/NSIS/makensis.exe",
+            Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "NSIS/makensis.exe",
+        ):
+            if path.is_file():
+                nsis = str(path)
+                break
+    if not nsis:
+        raise SystemExit("Install NSIS 3 on the build machine or add makensis.exe to PATH.")
+    subprocess.run(
+        [
+            nsis,
+            "/V2",
+            "/INPUTCHARSET",
+            "UTF8",
+            f"/DAPP_VERSION={version}",
+            f"/DOUTPUT={output}",
+            f"/DWEBVIEW={webview}",
+            f"/DPAYLOAD={payload}",
+            f"/DDESKTOP_EXE={executable}",
+            HERE / "installer.nsi",
+        ],
+        check=True,
+    )
+    (output.parent / "SHA256SUMS.txt").write_text(
+        digest(output) + "  " + output.name + "\n", encoding="ascii"
+    )
+    print(output, output.stat().st_size, "bytes", flush=True)
+
+
+if __name__ == "__main__":
+    args = argparse.ArgumentParser()
+    args.add_argument(
+        "--reuse-runtime",
+        action="store_true",
+        help="Reuse a previously verified runtime.zip for a UI-only change.",
+    )
+    options = args.parse_args()
+    if not (ROOT / "frontend/node_modules/typescript/bin/tsc").is_file():
+        pnpm = shutil.which("pnpm.cmd") or shutil.which("pnpm")
+        if not pnpm:
+            raise SystemExit("Install pnpm on the build machine before packaging.")
+        subprocess.run([pnpm, "install", "--frozen-lockfile"], cwd=ROOT/"frontend", check=True)
+    installer(BUILD / "runtime.zip" if options.reuse_runtime else archive(), build_desktop())

@@ -41,14 +41,14 @@ export function PageTitle({
   extra,
 }: {
   title: string
-  description: string
+  description?: string
   extra?: React.ReactNode
 }) {
   return (
     <div className="page-title">
       <div>
         <Typography.Title level={2}>{title}</Typography.Title>
-        <Typography.Text type="secondary">{description}</Typography.Text>
+        {description && <Typography.Text type="secondary">{description}</Typography.Text>}
       </div>
       {extra && <Space>{extra}</Space>}
     </div>

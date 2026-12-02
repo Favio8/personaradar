@@ -1,3 +1,5 @@
+import { resolveApiUrl } from './desktopBridge'
+
 export class ApiError extends Error {
   status: number
 
@@ -76,7 +78,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (csrf && !['GET', 'HEAD'].includes((init.method ?? 'GET').toUpperCase())) {
     headers.set('X-CSRF-Token', csrf)
   }
-  const response = await fetch(path, {
+  const response = await fetch(resolveApiUrl(path), {
     ...init,
     headers,
     credentials: 'include',
@@ -127,7 +129,7 @@ export function uploadFile<T>(
   const csrf = getCookie(isMemberScope ? 'rr_member_csrf' : 'rr_csrf')
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', path)
+    xhr.open('POST', resolveApiUrl(path))
     xhr.withCredentials = true
     xhr.setRequestHeader('Content-Type', contentType)
     xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name))

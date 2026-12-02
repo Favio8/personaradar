@@ -1,5 +1,6 @@
 import json
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr, model_validator
@@ -16,6 +17,8 @@ class Settings(BaseSettings):
     app_name: str = "Research Radar API"
     app_env: Literal["development", "test", "production"] = "development"
     single_user_mode: bool = True
+    desktop_managed: bool = False
+    workspace_settings_dir: Path = Path("data/workspace_settings")
     log_level: str = "INFO"
     admin_api_token: SecretStr = SecretStr("change-me")
     admin_username: str = "admin"
@@ -33,8 +36,26 @@ class Settings(BaseSettings):
     celery_task_always_eager: bool = False
 
     feishu_app_id: str = ""
+    feishu_notification_mode: Literal["off", "webhook", "app"] = "off"
+    feishu_webhook_url: str = ""
+    feishu_webhook_signing_secret: SecretStr = SecretStr("")
+    feishu_recipient_open_id: str = ""
     feishu_app_secret: SecretStr = SecretStr("")
 
+    zotero_mode: Literal["disabled", "local", "web"] = Field(
+        default_factory=lambda data: "local" if data.get("single_user_mode") else "disabled"
+    )
+    zotero_local_base_url: str = "http://127.0.0.1:23119"
+    zotero_api_key: SecretStr = SecretStr("")
+    zotero_library_id: str = ""
+    zotero_default_collection_key: str = ""
+    zotero_auto_export_must_read: bool = False
+
+    llm_provider: Literal["openai", "ollama"] = "openai"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_timeout_seconds: float = Field(default=180, ge=5, le=1800)
+    minicpm_text_model: str = "openbmb/minicpm5-2b:2b"
+    minicpm_vision_model: str = "openbmb/minicpm-v4.7:1b"
     openai_api_key: SecretStr = SecretStr("")
     openai_base_url: str = ""
     openai_model: str = ""
@@ -307,9 +328,22 @@ class Settings(BaseSettings):
                 not self.feishu_app_id or not self.feishu_app_secret.get_secret_value()
             ):
                 raise ValueError("Feishu credentials must be set in production")
-            if not self.openai_api_key.get_secret_value() or not self.openai_model:
+            if self.llm_provider == "ollama":
+                if not self.ollama_base_url.strip() or not self.minicpm_text_model.strip():
+                    raise ValueError(
+                        "OLLAMA_BASE_URL and MINICPM_TEXT_MODEL must be set in production"
+                    )
+            elif not self.openai_api_key.get_secret_value() or not self.openai_model:
                 raise ValueError("OpenAI-compatible credentials must be set in production")
         return self
+
+    @property
+    def directions_available(self) -> bool:
+        return self.single_user_mode or self.research_directions_enabled
+
+    @property
+    def use_confirmed_directions(self) -> bool:
+        return self.single_user_mode or self.research_direction_recommendations_enabled
 
     @property
     def member_search_available(self) -> bool:
@@ -325,5 +359,15 @@ class Settings(BaseSettings):
 
 
 @lru_cache
-def get_settings() -> Settings:
+def environment_settings() -> Settings:
     return Settings()
+
+
+def get_settings() -> Settings:
+    from app.core.workspace_settings import with_workspace_overrides
+
+    return with_workspace_overrides(environment_settings())
+
+
+# Existing callers can force a reload after changing the process environment.
+get_settings.cache_clear = environment_settings.cache_clear  # type: ignore[attr-defined]

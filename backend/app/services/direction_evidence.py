@@ -164,6 +164,17 @@ def delivery_allowed(
 ) -> bool:
     from app.services.paper_reviews import review_allows_delivery
 
+    snapshot = (combined_evidence or {}).get("decision_snapshot")
+    if isinstance(snapshot, dict):
+        decision = snapshot.get("decision")
+        if (
+            snapshot.get("deliverable") is not True
+            or not isinstance(decision, dict)
+            or decision.get("critic_passed") is not True
+            or decision.get("tier") == "discard"
+        ):
+            return False
+
     if require_review and not review_allows_delivery(
         session,
         paper,

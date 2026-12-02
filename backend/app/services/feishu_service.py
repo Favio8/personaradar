@@ -39,7 +39,7 @@ class FeishuService:
     ) -> None:
         self._max_attempts = max(1, min(max_attempts, _MAX_ATTEMPTS))
         config = settings or get_settings()
-        if config.single_user_mode:
+        if config.single_user_mode and config.feishu_notification_mode != "app":
             raise FeishuApiError("Feishu delivery is disabled in single-user mode")
         if not config.feishu_app_id or not config.feishu_app_secret.get_secret_value():
             raise FeishuApiError("FEISHU_APP_ID and FEISHU_APP_SECRET are required")
@@ -56,10 +56,7 @@ class FeishuService:
         success = getattr(response, "success", None)
         if not callable(success) or not success():
             code = getattr(response, "code", "unknown")
-            message = getattr(response, "msg", "Feishu API request failed")
-            raise FeishuApiError(
-                f"Feishu API error {code}: {message}", retryable=str(code) == "99991400"
-            )
+            raise FeishuApiError(f"Feishu API error {code}", retryable=str(code) == "99991400")
 
     def _execute(self, request: object, sender: Callable[[object], object]) -> object:
         """Send a prebuilt request, retrying transient failures with backoff.

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Avatar, Button, Drawer, Dropdown, Form, Grid, Input, Layout, Menu, Modal, Space, Typography, App } from 'antd'
+import { Avatar, Button, ConfigProvider, Drawer, Dropdown, Form, Grid, Input, Layout, Menu, Modal, Space, Typography, App } from 'antd'
 import {
   ApartmentOutlined,
   BookOutlined,
@@ -17,35 +17,72 @@ import {
   RadarChartOutlined,
   ReadOutlined,
   SearchOutlined,
+  SettingOutlined,
   UserOutlined,
 } from '@ant-design/icons'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api'
+import { useAppearance } from './appearance'
 import { guardedProfileNavigation } from './profileNavigation'
 import type { PortalMe } from '../types'
 import type { SupportMeta } from '../supportTypes'
 import { supportCreateLink } from '../supportTypes'
 import './SingleUserShell.css'
 
-export function SingleUserShell({ embeddingAvailable }: { embeddingAvailable: boolean }) {
+/** Vermilion seal with a quarter radar sweep (Ink & Vermilion brand mark). */
+function InkSealMark() {
+  return <svg className="radar-mark" viewBox="0 0 34 34" aria-hidden="true" focusable="false">
+    <rect x="1" y="1" width="32" height="32" rx="3" fill="#C8372D" />
+    <rect x="3.5" y="3.5" width="27" height="27" rx="1.5" fill="none" stroke="#FFFDF8" strokeOpacity="0.5" strokeWidth="1" />
+    <g fill="none" stroke="#FFFDF8" strokeLinecap="square" strokeWidth="1.8">
+      <path d="M8 26V8M8 26H26" />
+      <path d="M8 20A6 6 0 0 1 14 26" />
+      <path d="M8 14A12 12 0 0 1 20 26" />
+      <path d="M8 8A18 18 0 0 1 26 26" strokeOpacity="0.7" />
+      <path d="M8 26L20.5 13.5" strokeWidth="1.4" />
+    </g>
+    <rect x="17.5" y="11" width="3.4" height="3.4" fill="#FFFDF8" />
+  </svg>
+}
+
+export function SingleUserShell({ embeddingAvailable, children }: { embeddingAvailable: boolean; children?: ReactNode }) {
+  const { pathname } = useLocation()
+  const { palette, motion, reducedMotion } = useAppearance()
+  // Drawers and modals render outside the shell, so palette and motion are mirrored on <html>.
+  useEffect(() => {
+    const root = document.documentElement
+    root.dataset.radarShell = palette
+    root.dataset.radarMotion = reducedMotion ? 'reduced' : 'full'
+    return () => { delete root.dataset.radarShell; delete root.dataset.radarMotion }
+  }, [palette, reducedMotion])
+  const scrollTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(scrollTimer.current), [])
+  function showScrolling(element: HTMLDivElement) {
+    element.dataset.scrolling = 'true'
+    window.clearTimeout(scrollTimer.current)
+    scrollTimer.current = window.setTimeout(() => { delete element.dataset.scrolling }, 700)
+  }
   return (
-    <div className="radar-shell">
+    <ConfigProvider theme={{ token: { motion: !reducedMotion } }}>
+    <div className="radar-shell" data-palette={palette} data-motion={motion}>
       <aside className="radar-sidebar">
         <Link to="/" className="radar-brand">
-          <span className="radar-mark"><RadarChartOutlined /></span>
+          <InkSealMark />
           <span>PersonaRadar</span>
         </Link>
         <nav aria-label="个人科研工作台">
-          <NavLink to="/" end><BookOutlined />每日情报流</NavLink>
+          <NavLink to="/" end><BookOutlined />论文推送</NavLink>
           <NavLink to="/profile"><ExperimentOutlined />动态科研画像</NavLink>
           <NavLink to="/search"><SearchOutlined />主题检索与探索</NavLink>
+          <NavLink to="/settings" className="radar-settings-link"><SettingOutlined />设置</NavLink>
         </nav>
       </aside>
-      <div className="radar-body">
-        <main className="radar-workspace"><Outlet context={embeddingAvailable} /></main>
+      <div className="radar-body" key={pathname} onScroll={event => showScrolling(event.currentTarget)}>
+        <main className="radar-workspace">{children ?? <Outlet context={embeddingAvailable} />}</main>
         <footer className="radar-footer">PersonaRadar</footer>
       </div>
     </div>
+    </ConfigProvider>
   )
 }
 

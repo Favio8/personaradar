@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -25,7 +25,7 @@ from app.schemas.research_directions import (
     DirectionPatchRequest,
 )
 from app.services import direction_papers, research_directions
-from app.services.direction_files import save_upload
+from app.services.direction_files import read_file, save_upload
 from app.services.direction_generation import (
     create_task,
     mark_enqueue_failed,
@@ -45,7 +45,7 @@ def _fail(exc: DirectionError) -> HTTPException:
 
 
 def _require_enabled() -> None:
-    if not get_settings().research_directions_enabled:
+    if not get_settings().directions_available:
         raise DirectionError("feature_disabled", "研究方向功能尚未开放", 403)
 
 
@@ -73,11 +73,11 @@ def list_directions(
     include_archived: bool = False,
 ) -> dict[str, object]:
     settings = get_settings()
-    if not settings.research_directions_enabled:
+    if not settings.directions_available:
         return {"enabled": False, "limits": _limits(), "items": []}
     return {
         "enabled": True,
-        "recommendations_enabled": settings.research_direction_recommendations_enabled,
+        "recommendations_enabled": settings.use_confirmed_directions,
         "limits": _limits(),
         "items": research_directions.list_directions(
             session, principal.account_id, include_archived=include_archived
@@ -159,6 +159,7 @@ def add_paper(
             direction_id,
             expected_revision=payload.expected_revision,
             input_kind=payload.input_kind,
+            reference_role=payload.reference_role,
             raw_input=payload.value,
         )
         session.commit()
@@ -191,6 +192,7 @@ async def upload_paper(
     principal: Annotated[MemberPrincipal, Depends(require_member)],
     session: Annotated[Session, Depends(get_db)],
     expected_revision: int | None = Query(default=None, ge=1),
+    reference_role: Literal["representative", "background"] = "representative",
 ) -> dict[str, object]:
     settings = get_settings()
     limit = settings.rd_max_upload_mb * 1024 * 1024
@@ -250,6 +252,7 @@ async def upload_paper(
                 session, principal.account_id, direction_id
             ).draft_revision,
             input_kind="pdf_upload",
+            reference_role=reference_role,
             raw_input=filename,
             dedupe_key=f"file:{digest}",
             private_file_id=file_row.id,
@@ -292,6 +295,13 @@ def resolve_paper(
         ref = session.get(DirectionPaperReference, ref_id)
         if ref is None or ref.direction_id != direction.id or ref.version_id is not None:
             raise DirectionError("not_found", "代表论文条目不存在", 404)
+        if ref.input_kind == "pdf_upload":
+            if ref.private_file_id is None:
+                raise DirectionError("pdf_expired", "原 PDF 不可用，请重新添加文件。", 422)
+            try:
+                read_file(session, principal.account_id, ref.private_file_id)
+            except DirectionError as exc:
+                raise DirectionError("pdf_expired", "原 PDF 已过期，请重新添加文件。", 422) from exc
         ref.parse_status = "pending"
         ref.parse_error = None
         ref.user_verified_at = None
@@ -383,6 +393,20 @@ def generate_direction(
 ) -> dict[str, object]:
     try:
         _require_enabled()
+        settings = get_settings()
+        if settings.desktop_managed and settings.llm_provider == "ollama":
+            from app.services.llm_service import (
+                LlmConfigurationError,
+                LlmUnavailableError,
+                probe_ollama_readiness,
+            )
+
+            try:
+                probe_ollama_readiness(settings)
+            except (LlmConfigurationError, LlmUnavailableError) as exc:
+                raise DirectionError(
+                    "model_unavailable", "请先在「设置 → 连接」准备所选文本模型，再整理画像。", 503
+                ) from exc
         task, created = create_task(
             session,
             principal.account_id,
@@ -497,7 +521,7 @@ def academic_profile(
     session: Annotated[Session, Depends(get_db)],
 ) -> dict[str, object]:
     settings = get_settings()
-    if not settings.research_directions_enabled:
+    if not settings.directions_available:
         return {"enabled": False, "has_confirmed_directions": False, "directions": []}
     return {
         "enabled": True,

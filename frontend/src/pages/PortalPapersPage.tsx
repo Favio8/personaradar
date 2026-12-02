@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Alert,
@@ -10,29 +10,38 @@ import {
   Empty,
   Input,
   List,
+  Modal,
   Pagination,
+  Drawer,
   Select,
   Space,
   Spin,
   Tabs,
   Tag,
   Tooltip,
+  TreeSelect,
   Typography,
   App,
 } from 'antd'
 import {
   BookOutlined,
+  CheckOutlined,
   CommentOutlined,
   DislikeOutlined,
+  FolderAddOutlined,
   LikeOutlined,
   LinkOutlined,
   ReadOutlined,
 } from '@ant-design/icons'
 import type { Dayjs } from 'dayjs'
 import { api } from '../api'
+import { resolveApiUrl } from '../desktopBridge'
 import { PageTitle, RefreshButton, StatusTag, sentimentTags } from '../components/Common'
 import { AddPaperToDirectionModal, PaperReviewDrawer } from '../components/PaperInsight'
-import type { PageResult, PaperComment, PortalMe, PortalRecommendation } from '../types'
+import { decisionTierMeta, formatDecisionModels, formatEvidenceLocator, SOURCE_DISPLAY_NAMES } from '../components/paperDecisionDisplay'
+import { buildZoteroExportInit, latestExportByPaper, loadZoteroCollections, zoteroCollectionTree, zoteroExportStatusMeta, zoteroReasonText } from '../components/zoteroDisplay'
+import { newRequestKey } from '../requestKey'
+import type { PageResult, PaperComment, PortalMe, PortalRecommendation, ZoteroExportReceipt } from '../types'
 
 const channelOptions = [
   { value: 'digest', label: '每日精选' },
@@ -48,22 +57,15 @@ const statusOptions = [
 ]
 
 const feedbackButtons = [
-  { action: 'interested', label: '有用', icon: <LikeOutlined />, color: 'green' },
-  { action: 'not_relevant', label: '无关', icon: <DislikeOutlined />, color: 'red' },
-  { action: 'read_later', label: '收藏', icon: <BookOutlined />, color: 'blue' },
-  { action: 'deep_dive', label: '深度解读', icon: <ReadOutlined />, color: 'purple' },
+  { action: 'interested', label: '有用', icon: <LikeOutlined />, color: '#3F7D5A' },
+  { action: 'not_relevant', label: '无关', icon: <DislikeOutlined />, color: '#C8372D' },
+  { action: 'read_later', label: '收藏', icon: <BookOutlined />, color: '#1F3A5F' },
+  { action: 'deep_dive', label: '深度解读', icon: <ReadOutlined />, color: '#6B4E7A' },
 ] as const
-
-const sourceLabels: Record<string, string> = {
-  arxiv: 'arXiv',
-  semantic_scholar: 'Semantic Scholar',
-  pubmed: 'PubMed',
-  crossref: 'Crossref',
-}
 
 function paperVenue(paper: PortalRecommendation['paper']): string {
   if (paper.venue) return paper.venue
-  const parts = [sourceLabels[paper.source] ?? paper.source]
+  const parts = [SOURCE_DISPLAY_NAMES[paper.source] ?? paper.source]
   if (paper.categories.length > 0) parts.push(paper.categories[0])
   if (paper.published_at) parts.push(paper.published_at.slice(0, 7))
   return parts.join(' · ')
@@ -116,7 +118,7 @@ function PaperCommentSection({
   const comments = commentsQuery.data?.items ?? []
 
   return (
-    <div style={{ marginTop: 8, padding: '8px 12px', background: '#fafafa', borderRadius: 8 }}>
+    <div style={{ marginTop: 8, padding: '8px 12px', background: '#F8F4EA', border: '1px solid #EDE6D8', borderRadius: 4 }}>
       <Space direction="vertical" style={{ width: '100%' }} size={8}>
         {commentsQuery.isPending ? (
           <Spin size="small" />
@@ -167,7 +169,7 @@ function PaperCommentSection({
   )
 }
 
-export default function PortalPapersPage({ embedded = false }: { embedded?: boolean }) {
+export default function PortalPapersPage({ embedded = false, emptyHint }: { embedded?: boolean; emptyHint?: string }) {
   const [searchParams, setSearchParams] = useSearchParams()
   const [libraryPaper, setLibraryPaper] = useState<number | null>(null)
   const [reviewPaper, setReviewPaper] = useState<number | null>(null)
@@ -187,6 +189,41 @@ export default function PortalPapersPage({ embedded = false }: { embedded?: bool
   const [search, setSearch] = useState('')
   const [commentPanels, setCommentPanels] = useState<Record<number, boolean>>({})
 
+  const [reading, setReading] = useState<{ title: string; url: string } | null>(null)
+  const [zoteroPaper, setZoteroPaper] = useState<{ id: number; title: string; retryKey?: string } | null>(null)
+  const [collectionKey, setCollectionKey] = useState<string>()
+  const collections = useQuery({
+    queryKey: ['zotero-collections'], queryFn: loadZoteroCollections, retry: false,
+    enabled: !embedded || zoteroPaper !== null,
+  })
+  const library = collections.data
+  const canShowExport = embedded || library?.can_write === true
+  const exportHistoryEnabled = embedded || Boolean(library && library.mode !== 'disabled')
+  const folders = library?.items ?? []
+  const destinationKey = collectionKey ?? zoteroPaper?.retryKey ?? library?.default_collection_key
+  const selectedFolder = folders.find(folder => folder.key === destinationKey && folder.can_write)
+  const canSaveToZotero = Boolean(library?.can_write && selectedFolder && !collections.isFetching && !collections.isError)
+  const connectionIssue = collections.error?.message
+    ?? zoteroReasonText(library?.reason_code, library?.error_message)
+    ?? '当前资料库没有可写权限。'
+  const exportsQuery = useQuery({
+    queryKey: ['zotero-exports'], enabled: exportHistoryEnabled,
+    queryFn: () => api<{ items: ZoteroExportReceipt[] }>('/api/member/zotero/exports'),
+    refetchInterval: query => query.state.data?.items?.some(item => zoteroExportStatusMeta(item.status).active) ? 2000 : false,
+  })
+  const storePaper = useMutation({
+    mutationFn: ({ paperId, target }: { paperId: number; target: string }) =>
+      api<ZoteroExportReceipt>(`/api/member/papers/${paperId}/zotero`, buildZoteroExportInit(target, newRequestKey())),
+    onSuccess: receipt => {
+      queryClient.setQueryData<{ items: ZoteroExportReceipt[] }>(['zotero-exports'], old => ({
+        items: [receipt, ...(old?.items ?? []).filter(item => item.export_id !== receipt.export_id)],
+      }))
+      setZoteroPaper(current => current?.id === receipt.paper_id ? null : current)
+    },
+    onError: error => message.error(error.message),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['zotero-exports'] }),
+  })
+
   const meQuery = useQuery({ queryKey: ['portal-me'], enabled: !embedded, queryFn: () => api<PortalMe>('/api/member/auth/me') })
 
   const params = new URLSearchParams()
@@ -204,6 +241,28 @@ export default function PortalPapersPage({ embedded = false }: { embedded?: bool
     queryKey: ['portal-recommendations', params.toString()],
     queryFn: () => api<PageResult<PortalRecommendation>>(`/api/member/recommendations?${params.toString()}`),
   })
+  const recent = exportsQuery.data?.items
+  const latest = latestExportByPaper(recent ?? [])
+  // The history endpoint returns the latest 50 receipts across all papers.
+  const olderPaperIds = recent && recent.length >= 50
+    ? [...new Set(listQuery.data?.items.map(item => item.paper.id))].filter(id => !latest[id])
+    : []
+  const olderExports = useQuery({
+    queryKey: ['zotero-exports', 'older', olderPaperIds], enabled: exportHistoryEnabled && olderPaperIds.length > 0,
+    queryFn: async () => (await Promise.all(olderPaperIds.map(id =>
+      api<{ items: ZoteroExportReceipt[] }>(`/api/member/zotero/exports?paper_id=${id}&limit=1`)))).flatMap(page => page.items),
+    refetchInterval: query => query.state.data?.some(item => zoteroExportStatusMeta(item.status).active) ? 2000 : false,
+  })
+  const older = olderExports.data
+  const byPaper = { ...latestExportByPaper(older ?? []), ...latest }
+  const previous = useRef(new Set<string>())
+  useEffect(() => {
+    const receipts = [...(recent ?? []), ...(older ?? [])]
+    if (receipts.some(item => previous.current.has(item.export_id) && item.status === 'succeeded' && item.item_key && item.note_key)) {
+      void queryClient.invalidateQueries({ queryKey: ['radar-profile-events'] })
+    }
+    previous.current = new Set(receipts.filter(item => item.status !== 'succeeded').map(item => item.export_id))
+  }, [recent, older, queryClient])
   const actions = embedded ? feedbackButtons.slice(0, 2).map((button, index) => ({
     ...button, label: index === 0 ? '喜欢' : '不感兴趣',
   })) : feedbackButtons
@@ -242,6 +301,42 @@ export default function PortalPapersPage({ embedded = false }: { embedded?: bool
 
   return (
     <div>
+      {zoteroPaper && <Modal title="存入 Zotero" open
+        okText="保存到所选分类" cancelText="取消"
+        confirmLoading={storePaper.isPending}
+        okButtonProps={{ disabled: !canSaveToZotero }}
+        cancelButtonProps={{ disabled: storePaper.isPending }}
+        closable={!storePaper.isPending}
+        maskClosable={!storePaper.isPending}
+        onCancel={() => { if (!storePaper.isPending) setZoteroPaper(null) }}
+        onOk={() => {
+          if (canSaveToZotero && selectedFolder) {
+            storePaper.mutate({ paperId: zoteroPaper.id, target: selectedFolder.key })
+          }
+        }}>
+        <p className="zotero-destination-title">{zoteroPaper.title}</p>
+        {collections.isPending ? <Spin /> : library?.can_write && !collections.isError ? (
+          <>
+            <TreeSelect
+              aria-label="Zotero 目标分类"
+              placeholder="选择分类或子分类"
+              style={{ width: '100%' }}
+              treeData={zoteroCollectionTree(folders)}
+              showSearch={{ treeNodeFilterProp: 'path' }}
+              treeLine
+              value={selectedFolder?.key}
+              onChange={setCollectionKey}
+              loading={collections.isFetching}
+              notFoundContent="没有找到 Zotero 分类"
+            />
+            {selectedFolder && <p className="zotero-destination-path">{selectedFolder.path}</p>}
+          </>
+        ) : <Alert type="warning" showIcon title={connectionIssue} />}
+        <Space wrap className="zotero-destination-actions">
+          <Button size="small" onClick={() => void collections.refetch()} loading={collections.isFetching}>刷新分类</Button>
+          {embedded && <Link to="/settings?tab=connections" onClick={() => setZoteroPaper(null)}>Zotero 连接设置</Link>}
+        </Space>
+      </Modal>}
       {!embedded && targetLibraryPaper != null && <AddPaperToDirectionModal key={targetLibraryPaper} paperId={targetLibraryPaper} entryPoint={linkedPaper === targetLibraryPaper ? 'feishu' : 'portal'} onClose={() => { setLibraryPaper(null); closeLinkedAction() }} />}
       {!embedded && targetReviewPaper != null && <PaperReviewDrawer key={targetReviewPaper} paperId={targetReviewPaper} onClose={() => { setReviewPaper(null); closeLinkedAction() }} />}
       {!embedded && <PageTitle
@@ -254,7 +349,21 @@ export default function PortalPapersPage({ embedded = false }: { embedded?: bool
         items={tabItems}
         onChange={(key) => setFilters((prev) => ({ ...prev, chatId: key, page: 1 }))}
       />}
-      <Card style={{ marginBottom: 16 }}>
+      {embedded ? <div className="ink-paper-filters" role="search">
+        <Input.Search
+          allowClear
+          aria-label="搜索推荐论文"
+          placeholder="搜索标题 / 摘要关键词"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          onSearch={(value) => setFilters((prev) => ({ ...prev, q: value.trim(), page: 1 }))}
+        />
+        <DatePicker.RangePicker
+          aria-label="推荐日期"
+          value={filters.range}
+          onChange={(range) => setFilters((prev) => ({ ...prev, range, page: 1 }))}
+        />
+      </div> : <Card style={{ marginBottom: 16 }}>
         <Space wrap>
           <Input.Search
             allowClear
@@ -264,84 +373,181 @@ export default function PortalPapersPage({ embedded = false }: { embedded?: bool
             onChange={(event) => setSearch(event.target.value)}
             onSearch={(value) => setFilters((prev) => ({ ...prev, q: value.trim(), page: 1 }))}
           />
-          {!embedded && <Select
+          <Select
             allowClear
             placeholder="推送渠道"
             style={{ width: 140 }}
             options={channelOptions}
             value={filters.channel}
             onChange={(value) => setFilters((prev) => ({ ...prev, channel: value, page: 1 }))}
-          />}
-          {!embedded && <Select
+          />
+          <Select
             allowClear
             placeholder="推送状态"
             style={{ width: 140 }}
             options={statusOptions}
             value={filters.status}
             onChange={(value) => setFilters((prev) => ({ ...prev, status: value, page: 1 }))}
-          />}
+          />
           <DatePicker.RangePicker
             value={filters.range}
             onChange={(range) => setFilters((prev) => ({ ...prev, range, page: 1 }))}
           />
         </Space>
-      </Card>
+      </Card>}
       {listQuery.isPending ? (
         <div className="boot-screen"><Spin size="large" /></div>
       ) : listQuery.isError ? (
         <Alert type="error" showIcon message="加载论文列表失败" description={(listQuery.error as Error).message} />
       ) : listQuery.data.items.length === 0 ? (
-        <Card><Empty description={embedded ? '暂无论文推荐。首次使用可点击立即扫描。' : '没有符合条件的推荐记录'} /></Card>
+        <Card><Empty description={search || filters.range ? '当前筛选条件下没有推荐记录'
+          : embedded ? emptyHint ?? '还没有论文推荐。填写研究目标即可开始扫描。' : '没有符合条件的推荐记录'}>
+          {embedded && emptyHint && <Link to="/search">前往主题检索</Link>}
+        </Empty></Card>
       ) : (
         <>
+          <Drawer title={reading?.title} open={!!reading} onClose={() => setReading(null)} size="min(960px, 100vw)" destroyOnHidden>
+            {reading && <iframe className="radar-reading-frame" title={reading.title} src={reading.url} />}
+          </Drawer>
           <List
             dataSource={listQuery.data.items}
-            renderItem={(item) => (
-              <Card style={{ marginBottom: 12 }} key={item.id}>
-                <Space direction="vertical" style={{ width: '100%' }} size={8}>
-                  <Space wrap align="center">
-                    <Typography.Link href={item.paper.url} target="_blank" strong style={{ fontSize: 16 }}>
-                      {item.paper.title}
-                    </Typography.Link>
-                    {!embedded && <StatusTag status={item.status} />}
-                    {item.content_lane === 'classic' && <Tag color="purple">经典回顾</Tag>}
-                    {!embedded && <Tag color="blue">{channelOptions.find((option) => option.value === item.channel)?.label ?? item.channel}</Tag>}
-                    {!embedded && item.chat_name && <Tag>{item.chat_name}</Tag>}
-                    <Tag color="gold">匹配分 {item.score.toFixed(2)}</Tag>
+            renderItem={(item) => {
+              const snapshot = item.decision
+              const decision = snapshot?.decision
+              const tier = decision && decisionTierMeta(decision.tier)
+              const paperId = item.paper.id
+              const openReading = (asset: 'note' | 'pdf', page?: number | null) => setReading({
+                title: item.paper.title,
+                url: resolveApiUrl('/api/member/radar/readings/' + item.id + '/' + asset) + (page ? '#page=' + page : ''),
+              })
+              const receipt = byPaper[paperId]
+              const incomplete = receipt?.status === 'succeeded' && (!receipt.item_key || !receipt.note_key)
+              const meta = receipt && (incomplete ? { label: '回执不完整', color: 'warning', active: false } : zoteroExportStatusMeta(receipt.status))
+              const reason = incomplete ? zoteroReasonText('readback_mismatch') : zoteroReasonText(receipt?.error_code, receipt?.error_message)
+              const mustRead = decision?.tier === 'must_read'
+              const readReason = decision?.must_read_reason?.trim()
+              const distinctReadReason = readReason === item.reason?.trim() ? '' : readReason
+              const directionEvidence = Boolean(item.direction_evidence?.length) && <Collapse size="small" ghost items={[{
+                key: 'directions', label: '查看方向与版本依据', children: item.direction_evidence?.map(hit => <div key={hit.direction_id}>
+                  <Space wrap><Typography.Text strong>{hit.direction_name}</Typography.Text>
+                    {hit.version_no != null && <Tag>v{hit.version_no}</Tag>}
+                    {hit.confirmed_at && <Typography.Text type="secondary">{new Date(hit.confirmed_at).toLocaleString('zh-CN')}确认</Typography.Text>}
                   </Space>
-                  <Typography.Text type="secondary">
+                  <Typography.Paragraph style={{ marginBottom: 6 }}>{hit.reason}</Typography.Paragraph>
+                  <Space wrap>{hit.hit_concepts.map(concept => <Tag key={concept}>{concept}</Tag>)}</Space>
+                </div>),
+              }]} />
+              const readingReasons = decision && snapshot && <>
+                {distinctReadReason && <div className="ink-why-line">
+                  <span className="ink-label">精读理由</span>
+                  <Typography.Text>{distinctReadReason}</Typography.Text>
+                </div>}
+                {decision.topic_fit.length > 0 && <div className="ink-fit">
+                  <span className="ink-label">课题结合点</span>
+                  {decision.topic_fit.map((topic, index) => <Tag key={index}>{topic}</Tag>)}
+                </div>}
+                {snapshot.downgrade_reason && <span className="ink-downgrade">降级原因：{snapshot.downgrade_reason}</span>}
+              </>
+              const receiptTone = receipt && meta && (meta.active ? 'writing'
+                : receipt.status === 'succeeded' && !incomplete ? 'ok'
+                  : receipt.status === 'failed' ? 'failed' : 'partial')
+              return <Card className="ink-paper" key={item.id} data-tier={decision?.tier} data-receipt={receiptTone || undefined}>
+                <section className="ink-paper-head">
+                  <div className="ink-paper-title-row">
+                    {mustRead && <span className="ink-seal" role="img" aria-label={tier?.label ?? '值得精读'} title={tier?.label}>精读</span>}
+                    <div className="ink-paper-title-main">
+                      <Typography.Link className="ink-paper-title" href={item.paper.url} target="_blank">
+                        {item.paper.title}
+                      </Typography.Link>
+                      <Space wrap size={[6, 6]} className="ink-paper-tags">
+                        {embedded && [...new Set([...(item.paper.keywords ?? []), ...item.paper.categories])].slice(0, 3).map(tag => <Tag key={tag}>{tag}</Tag>)}
+                        {tier && !mustRead && <Tag color={tier.color}>{tier.label}</Tag>}
+                        {!embedded && <StatusTag status={item.status} />}
+                        {item.content_lane === 'classic' && <Tag color="purple">经典回顾</Tag>}
+                        {!embedded && <Tag color="blue">{channelOptions.find((option) => option.value === item.channel)?.label ?? item.channel}</Tag>}
+                        {!embedded && item.chat_name && <Tag>{item.chat_name}</Tag>}
+                      </Space>
+                    </div>
+                    <div className="ink-score" aria-label={`匹配分 ${Math.round(item.score)}，满分 100`}>
+                      <small>匹配分</small><b>{Math.round(item.score)}</b>
+                    </div>
+                  </div>
+                  <Typography.Text className="ink-paper-meta">
                     {item.paper.authors.slice(0, 6).join(', ')}
                     {item.paper.authors.length > 6 ? ' 等' : ''}
                     {' · '}出处：{paperVenue(item.paper)}
                     {' · '}推荐于 {new Date(item.recommended_at).toLocaleString('zh-CN')}
                     {!embedded && item.pushed_at && <> · 推送于 {new Date(item.pushed_at).toLocaleString('zh-CN')}</>}
                   </Typography.Text>
-                  {item.reason && (
-                    <Typography.Text><Tag color="cyan">推荐理由</Tag>{item.reason}</Typography.Text>
+                  {!embedded && item.reason && (
+                    <p className="ink-paper-reason"><span className="ink-label">推荐理由</span>{item.reason}</p>
                   )}
-                  {Boolean(item.direction_evidence?.length) && <Collapse size="small" ghost items={[{
-                    key: 'evidence', label: '查看方向与版本依据', children: <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                      {item.direction_evidence?.map(hit => <div key={hit.direction_id}>
-                        <Space wrap><Typography.Text strong>{hit.direction_name}</Typography.Text>
-                          {hit.version_no != null && <Tag>v{hit.version_no}</Tag>}
-                          {hit.confirmed_at && <Typography.Text type="secondary">{new Date(hit.confirmed_at).toLocaleString('zh-CN')}确认</Typography.Text>}
-                        </Space>
-                        <Typography.Paragraph style={{ marginBottom: 6 }}>{hit.reason}</Typography.Paragraph>
-                        <Space wrap>{hit.hit_concepts.map(concept => <Tag key={concept}>{concept}</Tag>)}</Space>
-                      </div>)}
-                    </Space>,
-                  }]} />}
-                  <Typography.Paragraph type="secondary" ellipsis={{ rows: 3, expandable: true, symbol: '展开' }} style={{ marginBottom: 0 }}>
-                    {item.paper.summary_zh || item.paper.abstract}
+                  {!embedded && directionEvidence}
+                  <Typography.Paragraph className="ink-paper-summary" ellipsis={embedded
+                    ? { rows: 2 }
+                    : { rows: 2, expandable: true, symbol: '展开' }}>
+                    {decision?.summary_zh || item.paper.summary_zh || item.paper.abstract}
                   </Typography.Paragraph>
-                  {embedded && Boolean(item.paper.contributions?.length) && <div>
-                    <Typography.Text strong>核心贡献</Typography.Text>
+                </section>
+                {!embedded && decision && snapshot && (distinctReadReason || decision.topic_fit.length > 0 || snapshot.downgrade_reason) &&
+                  <section className="ink-paper-why">{readingReasons}</section>}
+                {(embedded || (decision && snapshot)) && <section className="ink-paper-evidence"><Collapse ghost size="small" className="ink-evidence-collapse" items={[{
+                  key: 'evidence',
+                  label: <span className="ink-evidence-label">
+                    <span>{embedded ? '展开详情' : '方法、结果与原文证据'}</span>
+                    {!!decision?.evidence.length && <span className="ink-step-muted">{decision.evidence.length} 处定位</span>}
+                    {decision && <span className="ink-chip" data-tone={decision.critic_passed ? 'ok' : 'warn'}>
+                      {decision.critic_passed ? '质检通过' : '质检未通过'}
+                    </span>}
+                  </span>,
+                  children: <>
+                  {embedded && <>
+                    {item.reason && <p className="ink-paper-reason"><span className="ink-label">推荐理由</span>{item.reason}</p>}
+                    {(decision?.summary_zh || item.paper.summary_zh || item.paper.abstract) && (
+                      <Typography.Paragraph className="ink-paper-summary">
+                        {decision?.summary_zh || item.paper.summary_zh || item.paper.abstract}
+                      </Typography.Paragraph>
+                    )}
+                    {readingReasons}
+                    {directionEvidence}
+                  </>}
+                  {decision && snapshot ? <>
+                  {(decision.core_method || decision.key_results.length > 0) && <div className="ink-method-grid">
+                    {decision.core_method && <div>
+                      <span className="ink-label">关键方法</span>
+                      <p>{decision.core_method}</p>
+                    </div>}
+                    {decision.key_results.length > 0 && <div>
+                      <span className="ink-label">关键实验结果</span>
+                      <ul className="radar-detail-list">{decision.key_results.map((result, index) => <li key={index}>{result}</li>)}</ul>
+                    </div>}
+                  </div>}
+                  {decision.evidence.length > 0 && <div>
+                    <span className="ink-label" style={{ marginTop: 12 }}>原文定位证据</span>
+                    <ul className="ink-evidence">{decision.evidence.map((ev, index) => <li key={index}>
+                      {embedded && ev.page && snapshot.document_id
+                        ? <button className="ink-evidence-pill" onClick={() => openReading('pdf', ev.page)}>{formatEvidenceLocator(ev)}</button>
+                        : <span className="ink-evidence-pill">{formatEvidenceLocator(ev)}</span>}
+                      <span>{ev.observed}</span>
+                    </li>)}</ul>
+                  </div>}
+                  <div className="ink-critic">
+                    {decision.critic_reason && <span><span className="ink-label">质检理由</span>{decision.critic_reason}</span>}
+                    {formatDecisionModels(snapshot).map(model => <code key={model} className="ink-model-tag">{model}</code>)}
+                  </div>
+                  </> : Boolean(item.paper.contributions?.length) && <>
+                    <span className="ink-label">核心贡献</span>
                     <ul className="radar-detail-list">{item.paper.contributions?.map((contribution, index) =>
                       <li key={index}>{contribution}</li>)}</ul>
-                  </div>}
-                  <Space wrap>
+                  </>}
+                  </>,
+                }]} /></section>}
+                <section className="ink-paper-actions">
+                  <div className="ink-actions-left">
                     {!embedded && <Button size="small" onClick={() => setReviewPaper(item.paper.id)}>质量与可复现性</Button>}
                     {!embedded && <Button size="small" onClick={() => setLibraryPaper(item.paper.id)}>加入方向资料库</Button>}
+                    {embedded && mustRead && <Button size="small" icon={<ReadOutlined />} onClick={() => openReading('note')}>阅读笔记</Button>}
+                    {embedded && snapshot?.document_id && <Button size="small" onClick={() => openReading('pdf')}>本地 PDF</Button>}
                     {actions.map(({ action, label, icon, color }) => {
                       const active = item.feedback_actions.includes(action)
                       return (
@@ -375,18 +581,47 @@ export default function PortalPapersPage({ embedded = false }: { embedded?: bool
                     >
                       点评{item.comment_count > 0 ? ` ${item.comment_count}` : ''}
                     </Button>}
-                  </Space>
-                  {!embedded && commentPanels[item.paper.id] && (
-                    <PaperCommentSection
-                      paperId={item.paper.id}
-                      onCommentAdded={() =>
-                        queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] })
-                      }
-                    />
-                  )}
-                </Space>
+                  </div>
+                  {canShowExport && <div className="ink-actions-right">
+                    <Button size="small" type="primary" icon={<FolderAddOutlined />}
+                      loading={storePaper.isPending && storePaper.variables?.paperId === paperId}
+                      disabled={storePaper.isPending || meta?.active}
+                      onClick={() => {
+                        setCollectionKey(undefined)
+                        setZoteroPaper({
+                          id: paperId, title: item.paper.title,
+                          retryKey: receipt?.retryable && receipt.mode === library?.mode
+                            && receipt.library_id === library?.library_id ? receipt.collection_key : undefined,
+                        })
+                      }}>
+                      {receipt?.retryable && ['partial', 'failed'].includes(receipt.status) ? '重试续补' : '存入 Zotero'}
+                    </Button>
+                  </div>}
+                </section>
+                {!embedded && commentPanels[item.paper.id] && (
+                  <PaperCommentSection
+                    paperId={item.paper.id}
+                    onCommentAdded={() =>
+                      queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] })
+                    }
+                  />
+                )}
+                {receipt && meta && <>
+                  <div className="ink-receipt-line" data-tone={receiptTone} role="status">
+                    {receiptTone === 'ok'
+                      ? <span className="ink-mono ink-receipt-keys"><CheckOutlined aria-hidden /> {meta.label} · 条目 {receipt.item_key} · 笔记 {receipt.note_key}</span>
+                      : <>
+                        <span className="ink-chip" data-tone={receiptTone === 'writing' ? 'active' : receiptTone === 'failed' ? 'error' : 'warn'}>{meta.label}</span>
+                        {receipt.item_key && <span className="ink-mono">条目 {receipt.item_key}</span>}
+                        {receipt.note_key && <span className="ink-mono">笔记 {receipt.note_key}</span>}
+                      </>}
+                    <Typography.Text type="secondary">{receipt.collection_path}</Typography.Text>
+                    {reason && <Typography.Text type="warning">{reason}</Typography.Text>}
+                  </div>
+                  <div className="ink-receipt-bar" data-tone={receiptTone} aria-hidden="true" />
+                </>}
               </Card>
-            )}
+            }}
           />
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
             <Pagination

@@ -175,6 +175,7 @@ class DirectionPaperReference(Base):
         ForeignKey("papers.id", ondelete="SET NULL"), nullable=True, index=True
     )
     input_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    reference_role: Mapped[str] = mapped_column(String(16), server_default="representative")
     raw_input: Mapped[str] = mapped_column(Text, default="", server_default="")
     canonical_doi: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     canonical_arxiv: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)

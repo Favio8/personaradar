@@ -20,8 +20,30 @@ class CrossrefSource(PaperSource):
         self.timeout = timeout
         self.headers = {"User-Agent": f"ResearchRadar/1.0 (mailto:{mailto or 'radar@example.com'})"}
 
-    def search(self, query: str, max_results: int = 10) -> list[PaperCandidate]:
-        return []
+    def search(
+        self, query: str, max_results: int = 10, *, since: datetime | None = None
+    ) -> list[PaperCandidate]:
+        params: dict[str, str | int] = {"query.bibliographic": query, "rows": min(max_results, 50)}
+        if since is not None:
+            params["filter"] = (
+                f"from-pub-date:{since:%Y-%m-%d},until-pub-date:{datetime.now(UTC):%Y-%m-%d},has-abstract:true"
+            )
+        response = httpx.get(
+            f"{self.base_url}/works",
+            params=params,
+            headers=self.headers,
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        return self._parse_works(response)
+
+    def search_window(self, query: str, since: datetime, max_results: int) -> list[PaperCandidate]:
+        return [
+            paper
+            for paper in self.search(query, max_results, since=since)
+            if paper.abstract.strip()
+            and paper.raw.get("type") not in {"component", "dataset", "peer-review"}
+        ]
 
     def lookup(self, doi: str) -> PaperCandidate | None:
         from urllib.parse import quote
@@ -87,6 +109,9 @@ class CrossrefSource(PaperSource):
             return []
         if response.status_code != 200:
             return []
+        return self._parse_works(response)
+
+    def _parse_works(self, response: httpx.Response) -> list[PaperCandidate]:
         payload = response.json()
         message = payload.get("message") if isinstance(payload, dict) else None
         items = message.get("items") if isinstance(message, dict) else None

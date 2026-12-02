@@ -7,10 +7,13 @@ from typing import Any
 import lark_oapi as lark
 from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
 from lark_oapi.ws import Client as WsClient
+from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.core.redis import get_redis
+from app.db.models import PushLog
+from app.db.session import SessionLocal
 from app.services.commands import ALL_MENTION_KEY, mentions_bot
 from app.services.feedback import handle_feedback
 from app.services.message_handler import (
@@ -18,6 +21,8 @@ from app.services.message_handler import (
     MessageHandler,
     extract_text_content,
 )
+from app.services.single_user import LOCAL_SCHOLAR
+from app.services.single_user_feishu import stable_delivery_id
 
 logger = logging.getLogger(__name__)
 
@@ -81,12 +86,12 @@ def build_incoming_message(event: P2ImMessageReceiveV1) -> IncomingMessage | Non
 def main() -> None:
     settings = get_settings()
     configure_logging(settings.log_level)
-    if settings.single_user_mode:
+    if settings.single_user_mode and settings.feishu_notification_mode != "app":
         logger.info("Feishu listener disabled in single-user mode")
         return
     if not settings.feishu_app_id or not settings.feishu_app_secret.get_secret_value():
         raise RuntimeError("FEISHU_APP_ID and FEISHU_APP_SECRET are required")
-    message_handler = MessageHandler()
+    message_handler = None if settings.single_user_mode else MessageHandler()
 
     def heartbeat() -> None:
         redis = get_redis()
@@ -106,7 +111,7 @@ def main() -> None:
     def on_message(event: P2ImMessageReceiveV1) -> None:
         try:
             incoming = build_incoming_message(event)
-            if incoming is not None:
+            if incoming is not None and message_handler is not None:
                 message_handler.handle(incoming)
         except Exception:
             logger.exception("Unhandled Feishu message event")
@@ -138,6 +143,28 @@ def main() -> None:
                 message_id = getattr(context, "open_message_id", None) or getattr(
                     context, "message_id", None
                 )
+            if settings.single_user_mode:
+                job = str(value.get("job_id") or "")
+                if (
+                    open_id != settings.feishu_recipient_open_id.strip()
+                    or not message_id
+                    or action_type not in {"interested", "not_relevant", "read_later"}
+                    or value.get("delivery_id") != stable_delivery_id(job, "app", paper_id, open_id)
+                ):
+                    return
+                with SessionLocal() as session:
+                    receipt = session.scalar(
+                        select(PushLog).where(
+                            PushLog.job_id == job,
+                            PushLog.paper_id == paper_id,
+                            PushLog.message_id == message_id,
+                            PushLog.channel == "app",
+                            PushLog.status == "success",
+                        )
+                    )
+                    if not receipt or open_id not in receipt.pushed_to_open_ids:
+                        return
+                open_id = LOCAL_SCHOLAR
             result = handle_feedback(
                 open_id=open_id,
                 action_type=action_type,

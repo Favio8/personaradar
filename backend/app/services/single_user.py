@@ -73,6 +73,9 @@ def initialize_local_scholar(session: Session, settings: Settings) -> None:
             ],
             negative_keywords=[],
         )
+        if settings.desktop_managed:
+            seed.research_direction = ""
+            seed.keywords = []
         sync_explicit_layer(seed)
         session.execute(
             insert(MemberProfile)

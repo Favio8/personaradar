@@ -24,7 +24,12 @@ class SemanticScholarSource(PaperSource):
         self._last_request = 0.0
 
     def search(
-        self, query: str, max_results: int = 10, *, year: int | None = None
+        self,
+        query: str,
+        max_results: int = 10,
+        *,
+        year: int | None = None,
+        since: datetime | None = None,
     ) -> list[PaperCandidate]:
         clean = query.strip()
         if not clean:
@@ -40,6 +45,8 @@ class SemanticScholarSource(PaperSource):
         }
         if year is not None:
             params["year"] = year
+        if since is not None:
+            params["publicationDateOrYear"] = f"{since:%Y-%m-%d}:{datetime.now(UTC):%Y-%m-%d}"
         response = httpx.get(
             f"{self.base_url}/paper/search",
             params=params,
@@ -56,6 +63,9 @@ class SemanticScholarSource(PaperSource):
             if isinstance(item, dict) and item.get("paperId"):
                 parsed.append(self._parse(item))
         return parsed
+
+    def search_window(self, query: str, since: datetime, max_results: int) -> list[PaperCandidate]:
+        return self.search(query, max_results, since=since)
 
     def fetch_recent(
         self, categories: list[str], since: datetime, max_results: int = 50

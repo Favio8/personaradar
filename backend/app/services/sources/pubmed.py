@@ -46,6 +46,9 @@ class PubMedSource(PaperSource):
         if not terms:
             terms = ["medical imaging"]
         query = " OR ".join(f"({term})" for term in dict.fromkeys(terms))
+        return self.search_window(query, since, max_results)
+
+    def search_window(self, query: str, since: datetime, max_results: int) -> list[PaperCandidate]:
         since_aware = since if since.tzinfo else since.replace(tzinfo=UTC)
         now = datetime.now(UTC)
         date_filter = (

@@ -139,7 +139,7 @@ def _digest_run(
     )
     if run is None:
         snapshot = _snapshot(profile)
-        if settings is not None and settings.research_direction_recommendations_enabled:
+        if settings is not None and settings.use_confirmed_directions:
             from app.services.pipeline import to_member_context
 
             snapshot["member_context"] = to_member_context(profile, session, settings).model_dump()
@@ -252,7 +252,7 @@ def allocate_member_recommendations(
         else {}
     )
     evidence = {}
-    if settings.research_direction_recommendations_enabled:
+    if settings.use_confirmed_directions:
         from app.services.direction_evidence import evidence_for_matches
 
         evidence = evidence_for_matches(session, all_matches)
@@ -287,7 +287,7 @@ def allocate_member_recommendations(
 
     # Seed papers the member explicitly provided are not "new discoveries"
     # (PRD 3.7). Search results / library views are unaffected.
-    if settings.research_direction_recommendations_enabled:
+    if settings.use_confirmed_directions:
         from app.services.research_directions import seed_paper_ids_by_open_id
 
         seeds = seed_paper_ids_by_open_id(

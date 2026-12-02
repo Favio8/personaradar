@@ -1150,3 +1150,4 @@ from app.db.models_research_directions import (  # noqa: E402,F401
     ResearchDirection,
     ResearchDirectionVersion,
 )
+from app.db.models_zotero import ZoteroExport, ZoteroSetting  # noqa: E402,F401

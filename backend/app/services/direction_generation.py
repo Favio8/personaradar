@@ -39,6 +39,7 @@ PROMPT_VERSION = "rd-v1"
 SYSTEM_PROMPT = (
     "You normalize a student's research interest into a structured direction description. "
     "Use ONLY the supplied student text and the supplied paper titles/abstracts. "
+    "Background papers describe interests, never claim the user authored them. "
     "Never invent papers, DOIs, authors, methods, results, or claims not supported by the "
     "material. If the material does not support a field, return an empty string/list and add a "
     "specific item to pending_items. representative_papers may only cite the supplied ref_id "
@@ -51,8 +52,8 @@ SYSTEM_PROMPT = (
     "conflicts (array), field_basis (object mapping field -> {source, ref_ids, note}). "
     "field_basis keys must be exact JSON property names such as keywords_zh, methods, "
     "or matching_summary, NEVER individual keywords such as 低功耗. For example: "
-    '\"field_basis\": {\"keywords_zh\": {\"source\": \"user_description\", '
-    '\"ref_ids\": [], \"note\": \"学生描述\"}}. '
+    '"field_basis": {"keywords_zh": {"source": "user_description", '
+    '"ref_ids": [], "note": "学生描述"}}. '
     "Allowed source values: user_description, paper_metadata, paper_abstract, "
     "fulltext_excerpt, user_edit, insufficient."
 )
@@ -88,6 +89,7 @@ def generation_context(session: Session, direction: ResearchDirection) -> dict[s
         papers.append(
             {
                 "ref_id": ref.id,
+                "reference_role": ref.reference_role,
                 "title": ref.title or "",
                 "abstract": (ref.abstract or "")[:4000],
                 "doi": ref.canonical_doi or "",
@@ -168,7 +170,12 @@ def create_task(
         input_hash=input_hash,
         status=TASK_QUEUED,
         phase="queued",
-        model=settings.openai_model or None,
+        model=(
+            settings.minicpm_text_model
+            if settings.llm_provider == "ollama"
+            else settings.openai_model
+        )
+        or None,
         prompt_version=settings.rd_prompt_version,
     )
     session.add(task)
@@ -251,7 +258,9 @@ def _finish_ok(
     task.error_message = None
     task.result = {"structured": structured.model_dump()}
     task.result_revision = direction.draft_revision
-    task.model = settings.openai_model or task.model
+    task.model = (
+        settings.minicpm_text_model if settings.llm_provider == "ollama" else settings.openai_model
+    ) or task.model
     task.finished_at = datetime.now(UTC)
     add_event(
         session,

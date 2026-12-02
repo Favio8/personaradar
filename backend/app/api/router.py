@@ -31,6 +31,8 @@ from app.api.routes.support import build_router as build_support_router
 from app.api.routes.topics import admin_router as admin_topics_router
 from app.api.routes.topics import member_router as member_topics_router
 from app.api.routes.topics import personal_router as personal_topics_router
+from app.api.routes.workspace_settings import router as workspace_settings_router
+from app.api.routes.zotero import router as zotero_router
 
 
 def build_api_router(*, single_user_mode: bool) -> APIRouter:
@@ -40,10 +42,13 @@ def build_api_router(*, single_user_mode: bool) -> APIRouter:
         member_identity_router,
         member_portal_router,
         member_library_router,
+        zotero_router,
         member_research_updates_router,
     ):
         router.include_router(common)
     if single_user_mode:
+        router.include_router(research_directions_router)
+        router.include_router(workspace_settings_router)
         router.include_router(radar_router)
         router.include_router(personal_topics_router)
         return router

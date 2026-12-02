@@ -89,7 +89,7 @@ if settings.hot_ranking_enabled:
         "schedule": crontab(minute="*/5"),
     }
 
-if settings.research_directions_enabled:
+if settings.directions_available:
     _beat_schedule["expire-direction-tasks"] = {
         "task": "research_radar.expire_direction_tasks",
         "schedule": crontab(),
@@ -162,7 +162,25 @@ if settings.support_tickets_enabled:
 
 if settings.member_search_available or settings.material_candidates_enabled:
     _beat_schedule["reconcile-research-updates"] = {
-        "task": "research_radar.reconcile_research_updates", "schedule": crontab(minute="*/2")
+        "task": "research_radar.reconcile_research_updates",
+        "schedule": crontab(minute="*/2"),
+    }
+
+if settings.desktop_managed:
+    # Keep personal task recovery and profile ageing alive while the tray is running.
+    # Group digests and unrelated ingest schedules belong to the server deployment.
+    _beat_schedule = {
+        name: entry
+        for name, entry in _beat_schedule.items()
+        if name
+        in {
+            "reconcile-stuck-jobs",
+            "daily-profile-decay",
+            "expire-direction-tasks",
+            "cleanup-direction-files",
+            "reconcile-research-updates",
+            "reconcile-topic-research",
+        }
     }
 
 celery_app = Celery(

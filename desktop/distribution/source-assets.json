@@ -1,0 +1,14 @@
+{
+  "redis": [
+    "https://codeload.github.com/redis/redis/tar.gz/335554f18caf7bbf6b0ac2b3548133d750f00a1b",
+    "8dec5329d51c4d61c324bdbdd241124d6ae68fea186865b130059ef236b68731"
+  ],
+  "windows-port": [
+    "https://codeload.github.com/redis-windows/redis-windows/tar.gz/17fd667560f7903820dcabeebb9d20ade1159fe9",
+    "25525b4180dfd304f4d50defd7c20d0672397ded8108e4893969a767a6bfa137"
+  ],
+  "msys2-runtime": [
+    "https://codeload.github.com/msys2/msys2-runtime/tar.gz/8fbd9808447ee78ed485deead9b79cd1e40c07b7",
+    "531a561b6e4be870ce9afddf58313e2a65cd1fdc81595db612f249e5e80fbb88"
+  ]
+}

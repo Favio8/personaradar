@@ -115,7 +115,7 @@ def _profile_bundle(session: Session, principal: MemberPrincipal) -> dict[str, o
             grouped[key].append(item)
     has_confirmed = False
     settings = get_settings()
-    if settings.research_direction_recommendations_enabled:
+    if settings.use_confirmed_directions:
         from app.services.research_directions import direction_contexts_for_open_id
 
         has_confirmed = bool(direction_contexts_for_open_id(session, principal.open_id, limit=1))
@@ -261,7 +261,7 @@ def overview(
         )
 
     active_names: list[str] = []
-    if get_settings().research_direction_recommendations_enabled:
+    if get_settings().use_confirmed_directions:
         from app.services.research_directions import direction_contexts_for_open_id
 
         active_names = [
@@ -749,6 +749,13 @@ def list_member_news(
     return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
+def _reading_summary(rec: MemberRecommendation) -> dict[str, object] | None:
+    snapshot = (rec.combined_evidence or {}).get("decision_snapshot")
+    if not isinstance(snapshot, dict):
+        return None
+    return {key: value for key, value in snapshot.items() if key != "local_note_html"}
+
+
 @router.get("/recommendations")
 def list_recommendations(
     principal: Annotated[MemberPrincipal, Depends(require_member)],
@@ -849,6 +856,7 @@ def list_recommendations(
             "status": rec.status,
             "score": rec.score,
             "reason": rec.reason,
+            "decision": _reading_summary(rec),
             "direction_evidence": list(rec.direction_evidence or []),
             "rank": rec.rank,
             "recommended_at": jsonable_encoder(rec.recommended_at),
@@ -862,6 +870,7 @@ def list_recommendations(
                 "abstract": paper.abstract,
                 "summary_zh": summary.summary_zh if summary is not None else None,
                 "contributions": list(summary.contributions or []) if summary is not None else [],
+                "keywords": list(summary.keywords or []) if summary is not None else [],
                 "authors": list(paper.authors or []),
                 "url": paper.url,
                 "pdf_url": paper.pdf_url,

@@ -1,0 +1,460 @@
+import hashlib
+import json
+from datetime import UTC, datetime
+
+import httpx
+import pytest
+from pydantic import SecretStr
+from sqlalchemy import JSON, BigInteger, Column, Integer, MetaData, Table, create_engine, select
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.db.models import (
+    FeishuChat,
+    MemberProfile,
+    MemberRecommendation,
+    Paper,
+    PaperSummary,
+    ProfileEvent,
+)
+from app.db.models_zotero import ZoteroExport, ZoteroSetting
+from app.services.zotero_client import (
+    ZoteroClient,
+    ZoteroClientError,
+    build_collection_tree,
+    build_parent_item_payload,
+    normalize_paper_identifiers,
+    render_child_note_html,
+)
+from app.services.zotero_export import (
+    enqueue_paper_export,
+    execute_zotero_export,
+    export_payload,
+    get_collections_payload,
+    get_settings_payload,
+    update_settings_payload,
+)
+
+
+def config(mode):
+    return Settings(
+        _env_file=None,
+        zotero_mode=mode,
+        zotero_library_id="123",
+        zotero_api_key=SecretStr("web-secret"),
+        zotero_default_collection_key="AI",
+    )
+
+
+def http_client(handler):
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def collection(key, name, parent=False):
+    return {"key": key, "data": {"name": name, "parentCollection": parent}}
+
+
+@pytest.fixture
+def paper():
+    return Paper(
+        source="arxiv",
+        external_id="2501.12345v2",
+        title="<script>Study</script>",
+        abstract="Abstract",
+        authors=["Ada Lovelace", "Wang, Li"],
+        categories=["ML"],
+        published_at=datetime(2026, 10, 1, tzinfo=UTC),
+        doi="https://doi.org/10.1234/ABC",
+        url="https://arxiv.org/pdf/2501.12345v2.pdf",
+    )
+
+
+def test_collections():
+    rows = [
+        collection("C", "Must-Read", "B"),
+        collection("B", "Multimodal", "A"),
+        collection("A", "AI"),
+        collection("X", "Cycle", "Y"),
+        collection("Y", "Loop", "X"),
+    ]
+    tree = build_collection_tree(rows, can_write=True)
+    assert tree[2] == {
+        "key": "C",
+        "name": "Must-Read",
+        "parent_key": "B",
+        "path": "AI / Multimodal / Must-Read",
+        "can_write": True,
+    }
+    assert [r["path"] for r in tree[3:]] == ["Cycle / Loop", "Loop / Cycle"]
+
+
+def test_metadata_and_escaped_note(paper):
+    ids = normalize_paper_identifiers(paper)
+    assert ids == {
+        "arxiv_id": "2501.12345",
+        "doi": "10.1234/abc",
+        "source_key": "arxiv:2501.12345v2",
+        "canonical_url": "https://arxiv.org/abs/2501.12345",
+    }
+    parent = build_parent_item_payload(paper, "AI")
+    assert parent["itemType"] == "preprint" and parent["DOI"] == ids["doi"]
+    assert parent["date"] == "2026-10-01" and parent["tags"] == [{"tag": "ML"}]
+    assert parent["creators"] == [
+        {"creatorType": "author", "firstName": "Ada", "lastName": "Lovelace"},
+        {"creatorType": "author", "firstName": "Li", "lastName": "Wang"},
+    ]
+    paper.source, paper.url = "crossref", "https://doi.org/10.1234/ABC"
+    assert build_parent_item_payload(paper, "AI")["itemType"] == "journalArticle"
+    for kind in ("webpage", "document", "report"):
+        item = build_parent_item_payload(paper, "AI", item_type=kind)
+        assert "DOI" not in item and "DOI: 10.1234/abc" in item["extra"]
+        assert item["url"] == "https://doi.org/10.1234/abc"
+    injected = "<script>alert('X')</script>"
+    decision = dict(
+        summary_zh=injected,
+        core_method=injected,
+        key_results=[injected],
+        must_read_reason=injected,
+        topic_fit=[injected],
+        critic_reason=injected,
+        evidence=[dict(source_id="doc", page=2, locator=injected, observed=injected)],
+    )
+    note, version = render_child_note_html(
+        paper, None, {"decision": decision, "text_model": injected}
+    )
+    assert "<script>" not in note and note.count("&lt;script&gt;") == 10
+    assert "来源 doc" in note and "页码 2" in note
+    assert version == hashlib.sha256(note.encode()).hexdigest()[:16]
+
+
+class Library:
+    def __init__(self, mode):
+        self.mode = mode
+        self.items = {}
+        self.writes = []
+        self.fail_note = False
+        self.write_access = True
+        self.patch_status = 204
+
+    def __call__(self, req):
+        path = req.url.path
+        assert req.headers["Zotero-API-Version"] == "3"
+        if self.mode == "local":
+            assert req.url.host == "127.0.0.1"
+            if path == "/api/":
+                return httpx.Response(200, headers={"Zotero-Server-ID": "server"})
+            if path == "/connector/ping":
+                return httpx.Response(200)
+            if req.method != "GET":
+                assert req.headers["Zotero-Server-ID"] == "server"
+            if path == "/api/local/authorize":
+                assert json.loads(req.content) == {"appName": "PersonaRadar"}
+                return httpx.Response(200, json={"key": "local-secret", "remember": True})
+            if req.method != "GET":
+                assert req.headers["Zotero-API-Key"] == "local-secret"
+            prefix = "/api/users/0"
+        else:
+            assert (
+                req.url.host == "api.zotero.org" and req.headers["Zotero-API-Key"] == "web-secret"
+            )
+            if path == "/keys/current":
+                return httpx.Response(
+                    200,
+                    json={
+                        "userID": 123,
+                        "key": "web-secret",
+                        "access": {"user": {"library": True, "write": self.write_access}},
+                    },
+                )
+            prefix = "/users/123"
+        if path == prefix + "/collections":
+            return httpx.Response(200, json=[collection("AI", "AI"), collection("B", "Read", "AI")])
+        if path == prefix + "/items/top":
+            return httpx.Response(200, json=list(self.items.values()))
+        if req.method == "POST" and path == prefix + "/items":
+            (data,) = json.loads(req.content)
+            key = "NOTE" if data["itemType"] == "note" else "PARENT"
+            self.writes.append((key, req.headers["Zotero-Write-Token"]))
+            if key == "NOTE" and self.fail_note:
+                return httpx.Response(
+                    200,
+                    json={
+                        "successful": {},
+                        "failed": {"0": {"code": 503, "message": "local-secret web-secret"}},
+                    },
+                )
+            self.items[key] = {"key": key, "version": 3, "data": data}
+            return httpx.Response(200, json={"successful": {"0": self.items[key]}, "failed": {}})
+        assert path.startswith(prefix + "/items/")
+        key = path.rsplit("/", 1)[1]
+        if req.method == "PATCH":
+            assert req.headers["If-Unmodified-Since-Version"] == "3"
+            if self.patch_status == 204:
+                self.items[key]["data"].update(json.loads(req.content))
+            return httpx.Response(self.patch_status)
+        return (
+            httpx.Response(200, json=self.items[key]) if key in self.items else httpx.Response(404)
+        )
+
+
+@pytest.mark.parametrize("mode", ["local", "web"])
+def test_client_write_and_verify(mode, paper):
+    library = Library(mode)
+    client = ZoteroClient(config(mode), http_client=http_client(library))
+    if mode == "local":
+        payload = client.list_collections()
+        assert not payload["authorized"] and payload["reason_code"] == "unauthorized"
+        assert not payload["items"][0]["can_write"]
+        assert client.probe_connector_capability() == {
+            "explicit_collection_supported": False,
+            "reason_code": "unsupported_local_write",
+        }
+        assert client.authorize_local() == ("local-secret", "server")
+    assert client.list_collections()["can_write"]
+    key = client.ensure_parent_in_collection(paper=paper, collection_key="AI", write_token="p")
+    note = client.create_child_note(parent_item_key=key, note_html="note", write_token="n")
+    client.verify_readback(item_key=key, collection_key="AI", note_key=note)
+    assert library.writes == [("PARENT", "p"), ("NOTE", "n")]
+    library.patch_status = 412
+    with pytest.raises(ZoteroClientError) as conflict:
+        client.ensure_parent_in_collection(paper=paper, collection_key="B", write_token="x")
+    assert conflict.value.code == "version_conflict"
+    library.patch_status = 204
+    assert (
+        client.ensure_parent_in_collection(paper=paper, collection_key="B", write_token="x") == key
+    )
+    assert library.items[key]["data"]["collections"] == ["AI", "B"]
+    for target, child in [("missing", note), ("AI", "missing"), ("AI", key)]:
+        with pytest.raises(ZoteroClientError) as err:
+            client.verify_readback(item_key=key, collection_key=target, note_key=child)
+        assert err.value.code == "readback_mismatch" and err.value.retryable
+
+
+@pytest.mark.parametrize("exc", [httpx.ConnectError, httpx.ReadTimeout])
+def test_local_offline(exc):
+    def offline(req):
+        assert req.url.host == "127.0.0.1"
+        raise exc("local-secret")
+
+    client = ZoteroClient(config("local"), http_client=http_client(offline))
+    with pytest.raises(ZoteroClientError) as err:
+        client.list_collections()
+    assert err.value.retryable and err.value.code == "desktop_offline"
+    assert "secret" not in str(err.value)
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (401, "unauthorized"),
+        (403, "no_write_permission"),
+        (404, "unsupported_local_write"),
+        (405, "unsupported_local_write"),
+    ],
+)
+def test_authorization_errors(status, code):
+    client = ZoteroClient(
+        config("local"),
+        local_server_id="server",
+        http_client=http_client(lambda req: httpx.Response(status, text="local-secret")),
+    )
+    with pytest.raises(ZoteroClientError) as err:
+        client.authorize_local()
+    assert err.value.code == code and "secret" not in err.value.message
+
+
+def test_one_use_authorization_is_not_retained_for_background_exports():
+    client = ZoteroClient(
+        config("local"),
+        local_server_id="server",
+        http_client=http_client(
+            lambda req: httpx.Response(200, json={"key": "one-use-key", "remember": False})
+        ),
+    )
+    with pytest.raises(ZoteroClientError, match="只覆盖一次写入") as err:
+        client.authorize_local()
+    assert err.value.code == "unauthorized"
+    assert not client.key
+
+
+@pytest.fixture
+def session():
+    engine = create_engine("sqlite://")
+    engine.dialect.colspecs = {**engine.dialect.colspecs, ARRAY: JSON, JSONB: JSON}
+    metadata = MetaData()
+    for model in (
+        MemberProfile,
+        FeishuChat,
+        Paper,
+        PaperSummary,
+        MemberRecommendation,
+        ProfileEvent,
+        ZoteroSetting,
+        ZoteroExport,
+    ):
+        table = model.__table__.to_metadata(metadata)
+        for col in table.columns:
+            if isinstance(col.type, (ARRAY, JSONB)):
+                col.type = JSON()
+            elif isinstance(col.type, BigInteger):
+                col.type = Integer()
+    for name in ("member_digest_runs", "job_runs", "paper_reviews"):
+        Table(name, metadata, Column("id", Integer, primary_key=True))
+    metadata.create_all(engine)
+    with Session(engine, autoflush=False) as db:
+        yield db
+
+
+@pytest.mark.parametrize("trigger", ["auto", "manual"])
+def test_partial_resume_and_feedback(session, paper, trigger, record_property):
+    settings = config("web")
+    library = Library("web")
+    client = ZoteroClient(settings, http_client=http_client(library))
+    member = MemberProfile(open_id="reader")
+    session.add_all([paper, member])
+    session.flush()
+    options = dict(
+        member_profile_id=member.id,
+        paper=paper,
+        summary=None,
+        decision_snapshot=None,
+        client=client,
+        trigger=trigger,
+    )
+    row, queued = enqueue_paper_export(session, settings, **options, idempotency_key="first")
+    assert queued and row.status == "queued"
+    assert enqueue_paper_export(session, settings, **options, idempotency_key="first") == (
+        row,
+        False,
+    )
+    assert enqueue_paper_export(session, settings, **options) == (row, False)
+    session.commit()
+    library.fail_note = True
+    execute_zotero_export(session, settings, row.id, client=client)
+    assert row.status == "partial" and row.item_key == "PARENT" and row.note_key is None
+    assert row.retryable and row.error_code == "upstream_error"
+    assert "secret" not in str(export_payload(row))
+    assert not session.scalars(select(ProfileEvent)).all()
+    library.fail_note = False
+    assert enqueue_paper_export(session, settings, **options) == (row, True)
+    assert row.status == "queued" and row.error_code is None
+    execute_zotero_export(session, settings, row.id, client=client)
+    execute_zotero_export(session, settings, row.id, client=client)
+    assert row.status == "succeeded" and row.note_key == "NOTE"
+    assert [key for key, _ in library.writes] == ["PARENT", "NOTE", "NOTE"]
+    assert library.writes[1] == library.writes[2]
+    assert library.writes[0][1] != library.writes[1][1]
+    events = session.scalars(select(ProfileEvent)).all()
+    if trigger == "auto":
+        assert events == [] and not row.feedback_recorded
+    else:
+        assert len(events) == 1 and events[0].event_type == "zotero_saved"
+        assert member.profile_data["inferred"]["directions"] == [{"name": "ML", "weight": 0.4}]
+        assert row.feedback_recorded
+        record_property(
+            "export",
+            dict(
+                destination=settings.zotero_default_collection_key,
+                writes=[key for key, _ in library.writes],
+                status=row.status,
+                parent=row.item_key,
+                note=row.note_key,
+                event=events[0].event_type,
+                event_count=len(events),
+                weight=member.profile_data["inferred"]["directions"][0]["weight"],
+            ),
+        )
+
+
+def test_settings_and_destination(session):
+    settings = config("web")
+    library = Library("web")
+    client = ZoteroClient(settings, http_client=http_client(library))
+    member = MemberProfile(open_id="reader")
+    session.add(member)
+    session.flush()
+
+    def save(**kwargs):
+        return update_settings_payload(session, settings, member.id, client=client, **kwargs)
+
+    library.write_access = False
+    with pytest.raises(ZoteroClientError) as denied:
+        save(auto_export_must_read=True)
+    assert denied.value.code == "no_write_permission"
+    library.write_access = True
+    with pytest.raises(ZoteroClientError) as invalid:
+        save(default_collection_key="missing")
+    assert invalid.value.code == "collection_not_found"
+    saved = save(default_collection_key="B", auto_export_must_read=True)
+    assert saved["default_collection_key"] == "B" and saved["auto_export_must_read"]
+    payload = get_collections_payload(
+        session, settings, member.id, page=2, page_size=1, client=client
+    )
+    assert payload["total"] == 2 and payload["items"][0]["path"] == "AI / Read"
+    assert "secret" not in str([saved, payload, get_settings_payload(session, settings, member.id)])
+    disabled = ZoteroClient(config("disabled")).list_collections()
+    assert disabled == {
+        "mode": "disabled",
+        "library_id": "",
+        "authorized": False,
+        "can_write": False,
+        "reason_code": "zotero_disabled",
+        "items": [],
+    }
+
+
+def test_lost_child_receipt_reconciles_without_second_note():
+    stored = {}
+
+    def transport(req):
+        if req.method == "POST":
+            (data,) = json.loads(req.content)
+            assert data["version"] == 0 and len(data["key"]) == 8
+            if stored:
+                assert stored == data
+                return httpx.Response(412)
+            stored.update(data)
+            raise httpx.ReadTimeout("response lost")
+        assert req.url.path.endswith("/items/" + stored["key"])
+        return httpx.Response(200, json={"data": stored})
+
+    client = ZoteroClient(config("web"), http_client=http_client(transport))
+    args = dict(parent_item_key="PARENT", note_html="<p>Note</p>", write_token="repeat")
+    with pytest.raises(ZoteroClientError) as error:
+        client.create_child_note(**args)
+    assert error.value.code == "upstream_error" and error.value.retryable
+    assert client.create_child_note(**args) == stored["key"]
+
+
+def test_readback_retry_preserves_both_receipts(session, paper):
+    settings = config("web")
+    member = MemberProfile(open_id="reader")
+    session.add_all([paper, member])
+    session.flush()
+    library = Library("web")
+    missing = True
+
+    def transport(req):
+        if missing and req.method == "GET" and req.url.path.endswith("/items/NOTE"):
+            return httpx.Response(404)
+        return library(req)
+
+    client = ZoteroClient(settings, http_client=http_client(transport))
+    row, _ = enqueue_paper_export(
+        session,
+        settings,
+        member_profile_id=member.id,
+        paper=paper,
+        summary=None,
+        decision_snapshot=None,
+        client=client,
+    )
+    execute_zotero_export(session, settings, row.id, client=client)
+    assert (row.status, row.item_key, row.note_key) == ("partial", "PARENT", "NOTE")
+    assert row.error_code == "readback_mismatch" and not row.feedback_recorded
+    assert not session.scalars(select(ProfileEvent)).all()
+    missing = False
+    execute_zotero_export(session, settings, row.id, client=client)
+    assert row.status == "succeeded" and row.feedback_recorded
+    assert len(library.writes) == 2

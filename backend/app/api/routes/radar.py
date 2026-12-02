@@ -1,18 +1,43 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi.responses import Response
 from kombu.exceptions import OperationalError  # type: ignore[import-untyped]
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.security import MemberPrincipal, require_member
 from app.core.config import get_settings
-from app.db.models import JobRun, JobStatus, ProfileEvent
+from app.db.models import (
+    JobRun,
+    JobStatus,
+    MemberProfile,
+    MemberRecommendation,
+    Paper,
+    ProfileEvent,
+)
+from app.db.models_paper_insights import PaperDocument
 from app.db.session import get_db
 from app.services.jobs import mark_job_failed
+from app.services.llm_service import (
+    LlmConfigurationError,
+    LlmUnavailableError,
+    check_llm_config,
+    probe_ollama_readiness,
+)
 from app.services.member_chats import profile_for_open_id
+from app.services.paper_documents import read_document
 from app.services.profile_learning import empty_profile_data
-from app.services.radar_scan import QUEUE_TIMEOUT, find_scan, request_scan, scan_payload
+from app.services.radar_scan import (
+    QUEUE_TIMEOUT,
+    ScanGoalConflictError,
+    build_profile_input_snapshot,
+    find_scan,
+    request_scan,
+    scan_payload,
+)
+from app.services.zotero_client import render_child_note_html
 from app.workers.radar_tasks import run_workspace_scan
 
 router = APIRouter(prefix="/api/member/radar", tags=["personal-workspace"])
@@ -20,16 +45,106 @@ Member = Annotated[MemberPrincipal, Depends(require_member)]
 Db = Annotated[Session, Depends(get_db)]
 
 
+class RunScanRequest(BaseModel):
+    goal: str | None = Field(default=None, max_length=500)
+    include_news: bool | None = None
+
+
+@router.get("/readings/{rec_id}/{asset}")
+def reading_asset(
+    rec_id: int,
+    asset: Literal["note", "pdf"],
+    principal: Member,
+    session: Db,
+) -> Response:
+    row = session.execute(
+        select(MemberRecommendation, Paper)
+        .join(Paper, Paper.id == MemberRecommendation.paper_id)
+        .join(MemberProfile, MemberProfile.id == MemberRecommendation.member_profile_id)
+        .where(
+            MemberRecommendation.id == rec_id,
+            MemberRecommendation.status == "pushed",
+            MemberProfile.open_id == principal.open_id,
+        )
+    ).one_or_none()
+    if not row:
+        raise HTTPException(404, "未找到这篇推送")
+    rec, paper = row
+    snapshot = (rec.combined_evidence or {}).get("decision_snapshot") or {}
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if asset == "note" and (snapshot.get("decision") or {}).get("tier") == "must_read":
+        note, _ = render_child_note_html(paper, None, snapshot)
+        headers["Content-Security-Policy"] = (
+            "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+        )
+        return Response(
+            '<meta charset="UTF-8"><style>body{font:16px/1.7 system-ui;'
+            "max-width:54rem;margin:2rem auto;padding:0 1rem}h1,h2{line-height:1.3}"
+            "</style>" + note,
+            media_type="text/html",
+            headers=headers,
+        )
+    if asset == "pdf" and snapshot.get("document_id"):
+        document = session.get(PaperDocument, snapshot["document_id"])
+        if document and document.paper_id == paper.id and document.mime == "application/pdf":
+            try:
+                return Response(
+                    read_document(document.storage_key, get_settings()),
+                    media_type="application/pdf",
+                    headers=headers,
+                )
+            except FileNotFoundError:
+                pass
+    raise HTTPException(404, "该本地阅读材料暂不可用")
+
+
 @router.post("/run-now", status_code=202)
-def run_now(principal: Member, session: Db) -> dict[str, object]:
+def run_now(
+    principal: Member, session: Db, payload: Annotated[RunScanRequest | None, Body()] = None
+) -> dict[str, object]:
     settings = get_settings()
-    if not (
-        settings.openai_base_url.strip()
-        and settings.openai_model.strip()
-        and settings.openai_api_key.get_secret_value()
+    try:
+        if settings.llm_provider == "ollama":
+            probe_ollama_readiness(settings)
+        else:
+            check_llm_config(settings)
+    except (LlmConfigurationError, LlmUnavailableError) as exc:
+        if settings.desktop_managed:
+            raise HTTPException(
+                503, "请在「设置 → 连接」完成所选模型下载并测试连接，然后重新开始扫描。"
+            ) from exc
+        raise HTTPException(503, str(exc)) from exc
+    snapshot = build_profile_input_snapshot(session, principal.open_id)
+    if (
+        settings.desktop_managed
+        and not snapshot.get("confirmed_directions")
+        and not any(
+            snapshot.get(layer, {}).get("directions")
+            for layer in ("explicit", "inferred", "temporary")
+        )
     ):
-        raise HTTPException(503, "请先配置兼容模型的地址、名称与 API Key，再启动扫描。")
-    job, created = request_scan(session, principal.account_id)
+        raise HTTPException(422, "请先在「动态科研画像」保存研究兴趣或确认一个研究方向。")
+    try:
+        job, created = request_scan(
+            session,
+            principal.account_id,
+            goal=payload.goal if payload else None,
+            include_news=(
+                payload.include_news
+                if payload and payload.include_news is not None
+                else not settings.desktop_managed
+            ),
+            profile_snapshot=snapshot,
+        )
+    except ScanGoalConflictError as exc:
+        raise HTTPException(
+            409,
+            detail={
+                "message": "已有不同目标或范围的扫描正在运行，请等待完成后重试。",
+                "active_scan_id": exc.active_scan_id,
+                "active_goal": exc.active_goal,
+            },
+        ) from exc
     session.commit()
     if created:
         try:
@@ -44,13 +159,13 @@ def run_now(principal: Member, session: Db) -> dict[str, object]:
                 session.commit()
                 raise HTTPException(503, message) from exc
     session.refresh(job)
-    return scan_payload(job)
+    return scan_payload(job, session)
 
 
 @router.get("/scans/latest")
 def latest_scan(principal: Member, session: Db) -> dict[str, object] | None:
     job = find_scan(session, principal.account_id)
-    return scan_payload(job) if job else None
+    return scan_payload(job, session) if job else None
 
 
 @router.get("/scans/{scan_id}")
@@ -58,7 +173,7 @@ def get_scan(scan_id: str, principal: Member, session: Db) -> dict[str, object]:
     job = find_scan(session, principal.account_id, scan_id)
     if job is None:
         raise HTTPException(404, "扫描任务不存在。")
-    return scan_payload(job)
+    return scan_payload(job, session)
 
 
 @router.get("/profile-events")

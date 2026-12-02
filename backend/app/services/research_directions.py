@@ -156,6 +156,7 @@ def _material_input(
         papers.append(
             {
                 "ref_id": ref.id,
+                **({"reference_role": "background"} if ref.reference_role == "background" else {}),
                 "title": ref.title or "",
                 "doi": ref.canonical_doi or "",
                 "arxiv": ref.canonical_arxiv or "",
@@ -301,6 +302,7 @@ def serialize_ref(ref: DirectionPaperReference) -> dict[str, object]:
     return {
         "id": ref.id,
         "input_kind": ref.input_kind,
+        "reference_role": ref.reference_role,
         "raw_input": ref.raw_input,
         "paper_id": ref.paper_id,
         "title": ref.title,
@@ -890,6 +892,7 @@ def _copy_refs_to_version(
                 version_id=version.id,
                 paper_id=ref.paper_id,
                 input_kind=ref.input_kind,
+                reference_role=ref.reference_role,
                 raw_input=ref.raw_input,
                 canonical_doi=ref.canonical_doi,
                 canonical_arxiv=ref.canonical_arxiv,
@@ -1110,7 +1113,7 @@ def has_active_direction(session: Session, account_id: int) -> bool:
 
 
 def legacy_write_blocked(session: Session, open_id: str) -> bool:
-    if not _settings().research_directions_enabled:
+    if not _settings().directions_available:
         return False
     account = session.scalar(select(MemberAccount).where(MemberAccount.open_id == open_id))
     if account is None:

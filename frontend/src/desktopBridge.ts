@@ -1,0 +1,85 @@
+type ServiceProbe = { ok: boolean; detail: string }
+export type LocalServicesStatus = {
+  backend: ServiceProbe
+  ollama: ServiceProbe & { models: string[] }
+  zotero: ServiceProbe & { server_id: string | null }
+}
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> }
+  }
+}
+
+export function isTauriDesktop(): boolean {
+  if (typeof window === 'undefined') return false
+  return '__TAURI_INTERNALS__' in window ||
+    ['http://tauri.localhost', 'https://tauri.localhost', 'tauri://localhost'].includes(window.location?.origin) ||
+    (window.location?.protocol === 'tauri:' && window.location.hostname === 'localhost')
+}
+
+export function resolveApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path) || !isTauriDesktop()) return path
+  const base = managedApiBase || window.localStorage.getItem('personaradar_api_base') ||
+    import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
+  return base.replace(/\/+$/, '') + '/' + path.replace(/^\/+/, '')
+}
+
+let managedApiBase = ''
+export interface RuntimeStatus { phase: 'starting' | 'ready' | 'failed' | 'external'; detail?: string; base?: string; logs?: string }
+
+export async function readRuntimeStatus(): Promise<RuntimeStatus> {
+  if (!window.__TAURI_INTERNALS__) return { phase: 'external' }
+  const status = await window.__TAURI_INTERNALS__.invoke<RuntimeStatus>('desktop_runtime')
+  if (status.phase === 'ready') managedApiBase = status.base ?? ''
+  return status
+}
+
+export function isManagedWorkspace() { return !!managedApiBase }
+
+export function canOpenWorkspaceLogs(): boolean {
+  return isTauriDesktop() && typeof window !== 'undefined' && !!window.__TAURI_INTERNALS__
+}
+
+/** Opens the desktop workspace log folder; the shell owns the path, so none is passed from the UI. */
+export async function openWorkspaceLogs(): Promise<void> {
+  if (!window.__TAURI_INTERNALS__) throw new Error('桌面 IPC 未就绪')
+  await window.__TAURI_INTERNALS__.invoke('open_workspace_logs')
+}
+
+export async function probeLocalServices(): Promise<LocalServicesStatus | null> {
+  if (!isTauriDesktop()) return null
+  if (!window.__TAURI_INTERNALS__) throw new Error('桌面 IPC 未就绪')
+  return window.__TAURI_INTERNALS__.invoke('probe_local_services', { backendUrl: resolveApiUrl('') })
+}
+
+export interface DesktopUpdate {
+  status: 'available' | 'current' | 'unpublished' | 'installer_missing'
+  current_version: string
+  latest_version: string | null
+  tag: string | null
+  notes: string | null
+  sha256: string | null
+}
+
+async function invokeDesktop<T>(operation: string, args?: Record<string, unknown>): Promise<T> {
+  const bridge = window.__TAURI_INTERNALS__
+  if (!bridge) throw new Error('桌面 IPC 未就绪')
+  try {
+    return await bridge.invoke<T>(operation, args)
+  } catch (error) {
+    throw error instanceof Error ? error : new Error(String(error))
+  }
+}
+
+export function checkDesktopUpdate() {
+  return invokeDesktop<DesktopUpdate>('desktop_check_update')
+}
+
+export function openDesktopUpdate(tag: string) {
+  return invokeDesktop<void>('desktop_open_update', { tag })
+}
+
+export function trayAction(action: 'open' | 'scan' | 'hide' | 'quit') {
+  return invokeDesktop<void>('desktop_tray_action', { action })
+}

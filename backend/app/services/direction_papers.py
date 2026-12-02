@@ -9,13 +9,18 @@ from __future__ import annotations
 
 import io
 import re
+from collections.abc import Iterator
+from contextlib import closing
 from datetime import UTC, datetime
 from difflib import SequenceMatcher
+from statistics import median
 from typing import Any
 from urllib.parse import quote, urlparse
 
 import feedparser
+import pypdfium2 as pdfium  # type: ignore[import-untyped]
 from pypdf import PdfReader
+from pypdfium2 import raw as pdfium_raw
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -29,6 +34,7 @@ from app.db.models_research_directions import (
     PARSE_USER_ONLY,
     DirectionPaperReference,
 )
+from app.services.pdf_text import extracted_text
 from app.services.research_directions import (
     DirectionError,
     add_event,
@@ -372,6 +378,112 @@ def resolve_url(
     }, []
 
 
+_ABSTRACT_HEADING = re.compile(r"^\s*(?:abstract\b|摘\s*要)\s*[:：.—–-]?\s*", re.I)
+_BODY_HEADING = re.compile(
+    r"^\s*(?:\d+(?:\.\d+)*[.)]?\s*)?(?:introduction|keywords|index terms|"
+    r"background|引言|关键词)\b",
+    re.I,
+)
+_HEADER_NOTICE = re.compile(
+    r"^(?:arxiv:|copyright\b|proceedings of\b|published (?:as|in|at)\b|"
+    r"preprint\b|under review\b|submitted (?:to|on)\b|doi:|https?://|"
+    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d)",
+    re.I,
+)
+_AFFILIATION = re.compile(
+    r"@|https?://|\b(?:university|universit[aäé]|laborator(?:y|ies)|"
+    r"institute|institution|department|college|school of|correspondence)\b",
+    re.I,
+)
+
+
+def _pdf_first_page_lines(textpage: Any) -> Iterator[tuple[str, float]]:
+    chars: list[str] = []
+    sizes: list[float] = []
+    for index in range(min(textpage.count_chars(), 12_000)):
+        char = chr(pdfium_raw.FPDFText_GetUnicode(textpage, index))
+        if char in "\r\n":
+            line = " ".join(extracted_text("".join(chars)).split())
+            if line:
+                yield line, median(sizes) if sizes else 0.0
+            chars, sizes = [], []
+        elif char.isprintable() or char == "\t":
+            chars.append(char)
+            if char.isalpha():
+                size = pdfium_raw.FPDFText_GetFontSize(textpage, index)
+                if size > 0:
+                    sizes.append(size)
+    line = " ".join(extracted_text("".join(chars)).split())
+    if line:
+        yield line, median(sizes) if sizes else 0.0
+
+
+def _pdf_title_block(lines: list[tuple[str, float]]) -> tuple[str, list[str]]:
+    front = []
+    for line, size in lines:
+        if _ABSTRACT_HEADING.match(line) or _BODY_HEADING.match(line):
+            break
+        front.append((line, size))
+    front = front[:20]
+    choices = [
+        (index, size)
+        for index, (line, size) in enumerate(front)
+        if len(line) >= 4 and any(c.isalpha() for c in line) and not _HEADER_NOTICE.match(line)
+    ]
+    if not choices:
+        return "", []
+    peak = max(size for _, size in choices)
+    start = next(index for index, size in choices if size >= peak * 0.94)
+    end = start + 1
+    while end < min(start + 4, len(front)):
+        line, size = front[end]
+        if not peak or size < peak * 0.94 or _HEADER_NOTICE.match(line):
+            break
+        end += 1
+    return " ".join(line for line, _ in front[start:end]), [line for line, _ in front[end:]]
+
+
+def _pdf_author_names(lines: list[str]) -> list[str]:
+    block = []
+    for line in lines:
+        if _AFFILIATION.search(line) or _HEADER_NOTICE.match(line) or len(line) > 240:
+            break
+        block.append(line)
+        if len(block) >= 5:
+            break
+    raw = " ".join(block)
+    raw = re.sub(r"\d+(?:,\d+)*(?=\s+[^\W\d_])", ",", raw)
+    raw = re.sub(r"\d+(?:,\d+)*|[♠♢♦♣♥∗*†‡¹²³⁴⁵]", "", raw)
+    names = []
+    for value in re.split(r"\s*,\s*|\s*;\s*|\s+\band\b\s+|^and\s+", raw, flags=re.I):
+        name = " ".join(re.sub(r"^and\s+", "", value.strip(), flags=re.I).split())
+        words = name.split()
+        if (
+            2 <= len(words) <= 6
+            and len(name) <= 100
+            and name[0].isupper()
+            and all(c.isalpha() or c in " .-'’" for c in name)
+        ):
+            names.append(name)
+    return list(dict.fromkeys(names))[:20]
+
+
+def _pdf_abstract(lines: list[str]) -> str | None:
+    paragraphs: list[str] = []
+    started = False
+    for line in lines:
+        if not started:
+            if heading := _ABSTRACT_HEADING.match(line):
+                started = True
+                paragraphs.append(line[heading.end():])
+        elif _BODY_HEADING.match(line) or _HEADER_NOTICE.match(line):
+            break
+        else:
+            paragraphs.append(line)
+    abstract = " ".join(" ".join(paragraphs).split())
+    return abstract[:1500] or None
+
+
 def parse_pdf_bytes(
     data: bytes,
     *,
@@ -384,38 +496,56 @@ def parse_pdf_bytes(
     reader = PdfReader(io.BytesIO(data))
     if reader.is_encrypted:
         raise ValueError("PDF 已加密，无法读取")
-    pages = []
-    for index, page in enumerate(reader.pages):
-        if index >= settings.rd_max_pdf_pages:
-            break
-        try:
-            pages.append(page.extract_text() or "")
-        except Exception:
-            continue
-    text = "\n".join(pages).strip()
-    if not text:
-        raise ValueError("PDF 没有可提取文本（可能是扫描件）")
     info: Any = reader.metadata or {}
-    title = str(info.get("/Title") or "").strip()
+    try:
+        with pdfium.PdfDocument(data) as document:
+            pages = []
+            first_page = []
+            for index in range(min(len(document), settings.rd_max_pdf_pages)):
+                with closing(document[index]) as page, closing(page.get_textpage()) as textpage:
+                    if index == 0:
+                        first_page = list(_pdf_first_page_lines(textpage))
+                    text = textpage.get_text_bounded()
+                    # A discretionary hyphen is often encoded as U+0002 by TeX fonts.
+                    text = re.sub(r"\x02(?:[ \t]*[\r\n]+)?", "", text)
+                    pages.append(extracted_text(text))
+                    if sum(map(len, pages)) >= MAX_EXCERPT_CHARS:
+                        break
+    except pdfium.PdfiumError as exc:
+        raise ValueError("无法读取 PDF 文本") from exc
+    text = "\n".join(pages).strip()
+    if not any(c.isalpha() for c in text):
+        raise ValueError("PDF 没有可提取文本（可能是扫描件），请手动填写论文信息")
+    layout_title, author_block = _pdf_title_block(first_page)
+    title = " ".join(extracted_text(str(info.get("/Title") or "")).split())
+    if not title or title.casefold().endswith((".tex", ".pdf", ".docx")):
+        title = layout_title
     if not title:
-        first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
-        title = first_line[:300]
-    doi = normalize_doi(text[:20000])
-    abstract = None
-    match = re.search(
-        r"abstract[\s:：]*(.{80,2000}?)(?:\n\s*(?:1\s+)?introduction|\n\s*keywords|\Z)",
-        text,
-        re.IGNORECASE | re.DOTALL,
+        raise ValueError("未找到可识别的论文标题，请手动填写论文信息")
+    authors = _pdf_author_names([extracted_text(str(info.get("/Author") or ""))])
+    if not authors:
+        authors = _pdf_author_names(author_block)
+    first_page_text = pages[0]
+    arxiv_stamp = re.search(r"(?im)^\s*arxiv:\s*(\d{4}\.\d{4,5}(?:v\d+)?)", first_page_text)
+    arxiv = arxiv_stamp.group(1) if arxiv_stamp else None
+    publication = re.search(
+        r"(?im)^(?:published (?:as|in|at)|proceedings of)\b[^\n]*?\b((?:19|20)\d{2})\b",
+        first_page_text,
     )
-    if match:
-        abstract = re.sub(r"\s+", " ", match.group(1)).strip()[:1500]
+    year = int(publication.group(1)) if publication else 2000 + int(arxiv[:2]) if arxiv else None
+    doi_header = re.search(
+        r"(?im)^\s*(?:doi\s*:\s*|https?://(?:dx\.)?doi\.org/)(10\.[^\s]+)", first_page_text
+    )
+    doi = normalize_doi(doi_header.group(1)) if doi_header else None
+    abstract = _pdf_abstract(text.splitlines())
     return {
-        "title": title,
-        "authors": [],
-        "year": None,
+        "title": title[:1000],
+        "authors": authors,
+        "year": year,
         "doi": doi,
-        "url": url,
-        "abstract": abstract or f"{text[:1200]}",
+        "arxiv": arxiv,
+        "url": url or (f"https://arxiv.org/abs/{arxiv}" if arxiv else None),
+        "abstract": abstract,
         "excerpt": text[:MAX_EXCERPT_CHARS],
         "source": source,
         "material_level": "fulltext_excerpt",
@@ -593,6 +723,7 @@ def create_reference(
     expected_revision: int,
     input_kind: str,
     raw_input: str,
+    reference_role: str = "representative",
     dedupe_key: str | None = None,
     private_file_id: int | None = None,
 ) -> tuple[DirectionPaperReference, bool]:
@@ -618,6 +749,7 @@ def create_reference(
         draft_revision=direction.draft_revision,
         version_id=None,
         input_kind=input_kind,
+        reference_role=reference_role,
         raw_input=raw_input.strip(),
         dedupe_key=key,
         scope_key=scope,
@@ -659,8 +791,6 @@ def apply_pdf_candidate(
     _apply_candidate(ref, candidate)
     ref.material_level = str(candidate.get("material_level") or "fulltext_excerpt")
     ref.source = ref.input_kind
-    if not ref.abstract:
-        ref.abstract = str(candidate.get("excerpt") or "")[:1500] or None
 
 
 def verify_reference(

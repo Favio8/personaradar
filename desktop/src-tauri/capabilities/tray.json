@@ -1,0 +1,6 @@
+{
+  "identifier": "tray",
+  "description": "PersonaRadar tray panel",
+  "windows": ["tray-panel"],
+  "permissions": ["core:default"]
+}

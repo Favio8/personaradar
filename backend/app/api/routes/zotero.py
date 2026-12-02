@@ -1,0 +1,231 @@
+from datetime import UTC, datetime
+from typing import Annotated, Any, NoReturn
+
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query
+from kombu.exceptions import OperationalError  # type: ignore[import-untyped]
+from pydantic import BaseModel, Field
+from sqlalchemy import CompoundSelect, Select, select
+from sqlalchemy.orm import Session
+
+from app.api.security import MemberPrincipal, require_member
+from app.core.config import Settings, get_settings
+from app.db.models import MemberBookmark, MemberProfile, MemberRecommendation, Paper, PaperSummary
+from app.db.models_zotero import ZoteroExport
+from app.db.session import get_db
+from app.services.member_chats import profile_for_open_id
+from app.services.zotero_client import ZoteroClientError
+from app.services.zotero_export import (
+    authorize_local_member,
+    enqueue_paper_export,
+    export_payload,
+    get_collections_payload,
+    get_settings_payload,
+    update_settings_payload,
+)
+from app.workers.radar_tasks import run_zotero_export
+
+router = APIRouter(prefix="/api/member", tags=["zotero"])
+Db = Annotated[Session, Depends(get_db)]
+Config = Annotated[Settings, Depends(get_settings)]
+
+
+def _member(
+    session: Db, principal: Annotated[MemberPrincipal, Depends(require_member)]
+) -> MemberProfile:
+    profile = profile_for_open_id(session, principal.open_id)
+    if profile is None:
+        raise HTTPException(404, "成员画像不存在")
+    return profile
+
+
+Member = Annotated[MemberProfile, Depends(_member)]
+
+
+class ZoteroSettingsUpdate(BaseModel):
+    default_collection_key: str | None = Field(default=None, max_length=64)
+    auto_export_must_read: bool | None = None
+
+
+class ZoteroExportRequest(BaseModel):
+    collection_key: str | None = Field(default=None, max_length=64)
+
+
+def _raise_zotero_http(exc: ZoteroClientError) -> NoReturn:
+    status = {
+        "collection_not_found": 422,
+        "zotero_disabled": 422,
+        "unsupported_local_write": 422,
+        "unauthorized": 401,
+        "no_write_permission": 403,
+        "version_conflict": 409,
+        "desktop_offline": 503,
+        "local_api_disabled": 403,
+        "readback_mismatch": 503,
+        "upstream_error": 503,
+    }[exc.code]
+    raise HTTPException(
+        status, {"code": exc.code, "message": exc.message, "retryable": exc.retryable}
+    ) from exc
+
+
+@router.get("/zotero/collections")
+def collections(
+    session: Db,
+    settings: Config,
+    member: Member,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(100, ge=1, le=200),
+) -> dict[str, Any]:
+    try:
+        return get_collections_payload(session, settings, member.id, page=page, page_size=page_size)
+    except ZoteroClientError as exc:
+        pref = get_settings_payload(session, settings, member.id)
+        return {
+            "mode": pref["mode"],
+            "library_id": pref["library_id"],
+            "default_collection_key": pref["default_collection_key"],
+            "authorized": False,
+            "can_read": False,
+            "can_write": False,
+            "reason_code": exc.code,
+            "error_message": exc.message,
+            "items": [],
+            "total": 0,
+            "page": page,
+            "page_size": page_size,
+        }
+
+
+@router.get("/zotero/settings")
+def read_settings(session: Db, settings: Config, member: Member) -> dict[str, Any]:
+    return get_settings_payload(session, settings, member.id)
+
+
+@router.put("/zotero/settings")
+def save_settings(
+    payload: ZoteroSettingsUpdate, session: Db, settings: Config, member: Member
+) -> dict[str, Any]:
+    try:
+        result = update_settings_payload(
+            session,
+            settings,
+            member.id,
+            default_collection_key=payload.default_collection_key,
+            auto_export_must_read=payload.auto_export_must_read,
+        )
+    except ZoteroClientError as exc:
+        _raise_zotero_http(exc)
+    session.commit()
+    return result
+
+
+@router.post("/zotero/authorize-local")
+def authorize_local(session: Db, settings: Config, member: Member) -> dict[str, Any]:
+    try:
+        result = authorize_local_member(session, settings, member.id)
+    except ZoteroClientError as exc:
+        _raise_zotero_http(exc)
+    session.commit()
+    return result
+
+
+def _visible_papers(member_id: int) -> CompoundSelect[tuple[int]]:
+    return (
+        select(MemberRecommendation.paper_id)
+        .where(MemberRecommendation.member_profile_id == member_id)
+        .union_all(
+            select(MemberBookmark.paper_id).where(MemberBookmark.member_profile_id == member_id)
+        )
+    )
+
+
+@router.post("/papers/{paper_id}/zotero", status_code=202)
+def export_paper(
+    paper_id: int,
+    session: Db,
+    settings: Config,
+    member: Member,
+    payload: Annotated[ZoteroExportRequest | None, Body()] = None,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=128)] = None,
+) -> dict[str, Any]:
+    paper = session.scalar(
+        select(Paper).where(Paper.id == paper_id, Paper.id.in_(_visible_papers(member.id)))
+    )
+    if paper is None:
+        raise HTTPException(404, "论文不存在")
+    summary = session.scalar(select(PaperSummary).where(PaperSummary.paper_id == paper_id))
+    evidence = session.scalar(
+        select(MemberRecommendation.combined_evidence)
+        .where(
+            MemberRecommendation.member_profile_id == member.id,
+            MemberRecommendation.paper_id == paper_id,
+        )
+        .order_by(MemberRecommendation.recommended_at.desc(), MemberRecommendation.id.desc())
+        .limit(1)
+    )
+    snapshot = (evidence or {}).get("decision_snapshot")
+    try:
+        row, created = enqueue_paper_export(
+            session,
+            settings,
+            member_profile_id=member.id,
+            paper=paper,
+            summary=summary,
+            decision_snapshot=snapshot if isinstance(snapshot, dict) else None,
+            collection_key=payload.collection_key if payload else None,
+            trigger="manual",
+            idempotency_key=idempotency_key,
+        )
+    except ZoteroClientError as exc:
+        _raise_zotero_http(exc)
+    if row.paper_id != paper_id:
+        raise HTTPException(409, "该幂等键已用于其他论文")
+    session.commit()
+    if created:
+        try:
+            run_zotero_export.apply_async(args=[row.id], task_id=row.id, retry=False)
+        except (OperationalError, OSError) as exc:
+            row.status = "failed"
+            row.retryable = True
+            row.error_code = "queue_unavailable"
+            row.error_message = "导出任务未能排队，请检查 Redis 和任务 Worker 后重试。"
+            row.finished_at = datetime.now(UTC)
+            session.commit()
+            raise HTTPException(
+                503,
+                {
+                    "code": row.error_code,
+                    "message": row.error_message,
+                    "retryable": True,
+                    "export_id": row.id,
+                },
+            ) from exc
+    return export_payload(row)
+
+
+def _exports(member_id: int) -> Select[tuple[ZoteroExport]]:
+    return select(ZoteroExport).where(
+        ZoteroExport.member_profile_id == member_id,
+        ZoteroExport.paper_id.in_(_visible_papers(member_id)),
+    )
+
+
+@router.get("/zotero/exports/{export_id}")
+def receipt(export_id: str, session: Db, member: Member) -> dict[str, Any]:
+    row = session.scalar(_exports(member.id).where(ZoteroExport.id == export_id))
+    if row is None:
+        raise HTTPException(404, "导出记录不存在")
+    return export_payload(row)
+
+
+@router.get("/zotero/exports")
+def receipts(
+    session: Db, member: Member, paper_id: int | None = None, limit: int = Query(50, ge=1, le=100)
+) -> dict[str, Any]:
+    query = _exports(member.id)
+    if paper_id is not None:
+        query = query.where(ZoteroExport.paper_id == paper_id)
+    rows = session.scalars(
+        query.order_by(ZoteroExport.created_at.desc(), ZoteroExport.id.desc()).limit(limit)
+    )
+    return {"items": [export_payload(r) for r in rows]}

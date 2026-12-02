@@ -11,6 +11,7 @@ x-backend: &backend
   extra_hosts:
     - "host.docker.internal:host-gateway"
   volumes:
+    - workspace_settings:/app/data/workspace_settings
     - research_direction_uploads:/app/data/research_directions
     - lab_direction_uploads:/app/data/lab_directions
     - topic_knowledge_uploads:/app/data/topic_knowledge
@@ -148,6 +149,7 @@ networks:
     name: research-radar-fetch
 
 volumes:
+  workspace_settings:
   support_uploads:
   postgres_data:
   redis_data:

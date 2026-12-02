@@ -3,6 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Spin } from 'antd'
 import { createBrowserRouter, createRoutesFromElements, Navigate, Outlet, Route, RouterProvider, useLocation, useNavigate } from 'react-router-dom'
 import { api } from './api'
+import { isTauriDesktop } from './desktopBridge'
+import DesktopControls from './components/DesktopControls'
 import type { PortalMe } from './types'
 
 const Shell = lazy(() => import('./components/Shell'))
@@ -48,6 +50,7 @@ const TopicsPage = lazy(() => import('./pages/TopicsPage'))
 const HotTopicsPage = lazy(() => import('./pages/HotTopicsPage'))
 const HotEventPage = lazy(() => import('./pages/HotEventPage'))
 const RadarFeedPage = lazy(() => import('./pages/RadarFeedPage'))
+const RadarSettingsPage = lazy(() => import('./pages/RadarSettingsPage'))
 const RadarProfilePage = lazy(() => import('./pages/RadarProfilePage'))
 const RadarExplorePage = lazy(() => import('./pages/RadarExplorePage'))
 
@@ -61,7 +64,12 @@ function WorkspaceGate({ personal }: { personal: boolean }) {
     retry: false,
   })
   if (mode.isPending) return <div className="boot-screen"><Spin size="large" /></div>
-  if (mode.isError) return <div className="boot-screen"><Alert type="error" title="暂时无法连接 PersonaRadar" action={<Button onClick={() => void mode.refetch()}>重试</Button>} /></div>
+  if (mode.isError) {
+    const retry = <Alert type="error" title="暂时无法连接 PersonaRadar" action={<Button onClick={() => void mode.refetch()}>重试</Button>} />
+    return personal && isTauriDesktop()
+      ? <SingleUserShell embeddingAvailable={false}>{pathname === '/settings' ? <RadarSettingsPage /> : retry}</SingleUserShell>
+      : <div className="boot-screen">{retry}</div>
+  }
   if (personal) return mode.data.single_user_mode
     ? <SingleUserShell embeddingAvailable={Boolean(mode.data.embedding_available)} />
     : <Navigate to="/dashboard" replace />
@@ -119,9 +127,10 @@ function SessionListener() {
 
 function RootLayout() {
   return (
+    <><DesktopControls />
     <Suspense fallback={<div className="boot-screen"><Spin size="large" /></div>}>
       <Outlet />
-    </Suspense>
+    </Suspense></>
   )
 }
 
@@ -129,6 +138,7 @@ const router = createBrowserRouter(createRoutesFromElements(
         <Route element={<RootLayout />}>
           <Route element={<WorkspaceGate personal />}>
             <Route index element={<RadarFeedPage />} />
+            <Route path="/settings" element={<RadarSettingsPage />} />
             <Route path="/profile" element={<RadarProfilePage />} />
             <Route path="/search" element={<RadarExplorePage />} />
           </Route>

@@ -66,3 +66,14 @@ button, input, textarea, select { font: inherit; }
 @media (max-width: 1050px) { .dashboard-grid { grid-template-columns: 1fr; }.login-screen { grid-template-columns: 1fr; }.login-atmosphere { min-height: 340px; padding: 54px; }.login-copy h1 { font-size: 54px; }.login-panel { padding: 50px 24px; }.note-grid { grid-template-columns: 1fr; }.note-grid p { border-right: 0; border-bottom: 1px solid var(--line); } }
 @media (max-width: 700px) { .workspace { padding: 18px 14px 30px; }.page-title { flex-direction: column; }.form-grid { grid-template-columns: 1fr; gap: 0; }.topbar { padding: 0 10px; }.route-heading span, .account-button > span { display: none; }.login-atmosphere { min-height: 280px; padding: 34px 24px; }.login-copy p { font-size: 13px; }.push-gauge { flex-direction: column; }.coverage-band { grid-template-columns: 1fr; gap: 10px; }.detail-stack > div { grid-template-columns: 1fr; gap: 4px; }.recent-panel .ant-table-cell { white-space: nowrap; }.recent-panel .primary-cell { min-width: 190px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; } }
+
+
+/* Frameless desktop chrome floats above the workspace without a separate title row. */
+.desktop-drag { position: fixed; z-index: 100; inset: 0 126px auto 0; height: 19px; user-select: none; }
+.desktop-controls { position: fixed; top: 0; right: 0; z-index: 1001; display: flex; }
+.desktop-controls button { display: grid; place-items: center; width: 40px; height: 30px; border: 0; background: transparent; color: #545b65; cursor: pointer; }
+.desktop-controls button:hover { background: #e4e8ed; }
+.desktop-controls button:last-child:hover { background: #b93d37; color: white; }
+.desktop-controls button:focus-visible { outline: 2px solid #315e80; outline-offset: -2px; }
+.desktop-startup { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px; background: #f6f7f8; }
+.desktop-startup [role="status"] { text-align: center; color: #52606c; }

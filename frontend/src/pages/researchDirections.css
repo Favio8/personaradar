@@ -1,6 +1,6 @@
 
 /* Research profile: a quiet, task-focused workspace using the portal palette. */
-.research-directions { max-width: 1440px; margin-inline: auto; }
+.research-directions { width: 100%; max-width: 1440px; margin-inline: auto; container-type: inline-size; }
 .rd-full { width: 100%; }
 .rd-break { min-width: 0; overflow-wrap: anywhere; }
 .rd-caption { color: var(--muted); font-size: 12px; line-height: 1.7; }
@@ -79,3 +79,28 @@
   .member-mobile-drawer .brand-lockup { margin-bottom: 14px; }
 }
 
+
+/* First-run and legacy states: one full-width card with a single primary action. */
+.rd-empty { display: grid; justify-items: start; gap: 4px; padding: clamp(22px, 4vw, 36px); border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.rd-empty h4.ant-typography { margin: 0 0 4px; }
+.rd-empty .ant-typography-secondary { max-width: 62ch; }
+.rd-legacy-list { margin: 4px 0 18px; }
+.rd-legacy-note { margin-bottom: 16px; }
+
+/* Container queries follow the space the page actually gets (shell sidebar, 1024px windows, drawers). */
+@container (max-width: 860px) {
+  .rd-layout { grid-template-columns: minmax(170px, 30%) minmax(0, 1fr); gap: 14px; }
+  .rd-editor { padding: 20px; }
+  .rd-editor-heading { flex-direction: column; }
+  .rd-editor-heading > .ant-space { max-width: 100%; justify-content: flex-start; }
+}
+@container (max-width: 640px) {
+  .rd-layout { display: block; }
+  .rd-sidebar { display: none; }
+  .rd-mobile-picker { display: block; margin-bottom: 14px; }
+  .rd-toolbar { flex-wrap: wrap; align-items: flex-start; gap: 10px; margin-bottom: 14px; }
+  .rd-editor { padding: 16px; }
+  .rd-two-fields { grid-template-columns: 1fr; gap: 0; }
+  .rd-section-heading { flex-wrap: wrap; gap: 4px; }
+  .rd-action-buttons > .ant-btn-primary { flex: 1 1 auto; min-width: 140px; }
+}

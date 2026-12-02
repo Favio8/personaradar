@@ -552,7 +552,55 @@ export interface PortalNewsItem {
   }
 }
 
+export interface RadarScanPlan {
+  goal: string
+  queries: string[]
+  sources: string[]
+  lookback_days: number
+  rationale: string
+  model: string
+  input_version?: string | null
+  executed_sources?: string[]
+}
+
+export interface PaperDecisionEvidence {
+  source_id: string
+  page: number | null
+  locator: string
+  observed: string
+}
+
+export interface PaperDecisionBody {
+  schema_version: number
+  tier: 'must_read' | 'daily_digest' | 'discard'
+  raw_relevance: number
+  summary_zh: string
+  core_method: string
+  key_results: string[]
+  must_read_reason: string
+  topic_fit: string[]
+  evidence: PaperDecisionEvidence[]
+  critic_passed: boolean
+  critic_reason: string
+}
+
+export interface PaperDecisionSnapshot {
+  document_id?: string | null
+  schema_version: number
+  policy_version: string
+  input_version: string
+  text_model: string
+  vision_model: string | null
+  critic_model: string | null
+  proposed_tier: string | null
+  downgrade_reason: string | null
+  deliverable: boolean
+  gate_reasons: string[]
+  decision: PaperDecisionBody
+}
+
 export interface PortalRecommendation {
+  decision?: PaperDecisionSnapshot | null
   content_lane?: string
   review_id?: string | null
   direction_evidence?: RecommendationDirectionEvidence[]
@@ -575,6 +623,7 @@ export interface PortalRecommendation {
     abstract: string
     summary_zh: string | null
     contributions?: string[]
+    keywords?: string[]
     authors: string[]
     url: string
     pdf_url: string | null
@@ -788,6 +837,7 @@ export interface DirectionPaperCandidate {
 export interface DirectionPaper {
   duplicate_of?: number | null
   id: number
+  reference_role?: 'representative' | 'background'
   input_kind: string
   raw_input: string
   paper_id: number | null
@@ -1107,4 +1157,58 @@ export interface LabPaperSearchItem {
 export interface LabUploadResult {
   duplicate: boolean
   material: LabMaterialItem
+}
+
+export type ZoteroMode = 'disabled' | 'local' | 'web'
+export type ZoteroExportStatus = 'queued' | 'running' | 'succeeded' | 'partial' | 'failed'
+
+export interface ZoteroCollection {
+  key: string
+  name: string
+  parent_key: string | null
+  path: string
+  can_write: boolean
+}
+
+export interface ZoteroCollectionsResponse {
+  mode: ZoteroMode
+  library_id: string
+  default_collection_key: string
+  authorized: boolean
+  can_read?: boolean
+  can_write: boolean
+  reason_code: string | null
+  error_message?: string | null
+  items: ZoteroCollection[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export interface ZoteroSettings {
+  mode: ZoteroMode
+  library_id: string
+  default_collection_key: string
+  auto_export_must_read: boolean
+  local_authorized: boolean
+  web_configured: boolean
+  external_transfer_notice: string
+}
+
+export interface ZoteroExportReceipt {
+  export_id: string
+  paper_id: number
+  status: ZoteroExportStatus
+  mode: 'local' | 'web'
+  library_id: string
+  collection_key: string
+  collection_path: string
+  trigger: 'manual' | 'auto'
+  item_key: string | null
+  note_key: string | null
+  retryable: boolean
+  error_code: string | null
+  error_message: string | null
+  created_at: string
+  finished_at: string | null
 }

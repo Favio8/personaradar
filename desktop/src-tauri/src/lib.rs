@@ -1,0 +1,166 @@
+mod runtime;
+mod services;
+mod tray_panel;
+mod updates;
+
+use tauri::{
+    image::Image,
+    menu::MenuBuilder,
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Manager, WindowEvent,
+};
+
+const BACKEND: &str = "http://127.0.0.1:8000";
+
+#[tauri::command]
+fn desktop_window_action(window: tauri::WebviewWindow, action: &str) -> Result<bool, String> {
+    let result = match action {
+        "drag" => window.start_dragging(),
+        "minimize" => window.minimize(),
+        "maximize" if window.is_maximized().unwrap_or(false) => window.unmaximize(),
+        "maximize" => window.maximize(),
+        "close" => window.close(),
+        "state" => Ok(()),
+        _ => return Err("未知窗口操作".into()),
+    };
+    result.map_err(|e| e.to_string())?;
+    window.is_maximized().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn probe_local_services(
+    backend_url: String,
+    app: AppHandle,
+) -> services::LocalServicesStatus {
+    let status = app.state::<runtime::Runtime>().status();
+    let model_url = status["model_host"]
+        .as_str()
+        .unwrap_or(if cfg!(feature = "standalone") {
+            ""
+        } else {
+            "http://127.0.0.1:11434"
+        });
+    let base = if cfg!(feature = "standalone") {
+        status["base"].as_str().unwrap_or("")
+    } else {
+        &backend_url
+    };
+    services::check_local_services(base, model_url, "http://127.0.0.1:23119").await
+}
+
+#[tauri::command]
+async fn trigger_quick_scan(app: AppHandle) -> Result<String, String> {
+    let base = app.state::<runtime::Runtime>().api_base()?;
+    services::trigger_scan(&base).await
+}
+
+fn open_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        if let Err(error) = window
+            .unminimize()
+            .and_then(|_| window.show())
+            .and_then(|_| window.set_focus())
+        {
+            eprintln!("无法显示主窗口：{error}");
+        }
+    }
+}
+
+pub fn run() -> tauri::Result<()> {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            open_main(app)
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![
+            runtime::desktop_runtime,
+            runtime::restart_workspace,
+            runtime::open_workspace_logs,
+            desktop_window_action,
+            probe_local_services,
+            trigger_quick_scan,
+            tray_panel::desktop_tray_action,
+            updates::desktop_check_update,
+            updates::desktop_open_update,
+        ])
+        .setup(|app| {
+            let runtime = runtime::Runtime::new(app)?;
+            let _ = runtime.start();
+            app.manage(runtime);
+            if let Some(window) = app.get_webview_window("main") {
+                if let Some(monitor) = window.current_monitor()? {
+                    let area = monitor.work_area();
+                    let width = (area.size.width as f64 * 0.77).round() as u32;
+                    let height = (area.size.height as f64 * 0.84).round() as u32;
+                    window.set_min_size(Some(tauri::PhysicalSize::new(
+                        width.min((720.0 * monitor.scale_factor()) as u32),
+                        height.min((480.0 * monitor.scale_factor()) as u32),
+                    )))?;
+                    window.set_size(tauri::PhysicalSize::new(width, height))?;
+                    let frame = window.outer_size()?;
+                    window.set_position(tauri::PhysicalPosition::new(
+                        area.position.x + (area.size.width as i32 - frame.width as i32) / 2,
+                        area.position.y + (area.size.height as i32 - frame.height as i32) / 2,
+                    ))?;
+                }
+                window.show()?;
+            }
+            let panel_ready = match tray_panel::prepare(app.handle()) {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!("托盘面板未能初始化，已使用系统菜单：{error}");
+                    false
+                }
+            };
+            let mut tray = TrayIconBuilder::with_id("radar")
+                .icon(Image::from_bytes(include_bytes!("../icons/icon.png"))?)
+                .tooltip("PersonaRadar");
+            if !panel_ready {
+                let menu = MenuBuilder::new(app)
+                    .text("open", "打开主窗口")
+                    .text("quit", "退出")
+                    .build()?;
+                tray = tray
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "open" => open_main(app),
+                        "quit" => app.exit(0),
+                        _ => {}
+                    });
+            }
+            tray.on_tray_icon_event(move |tray, event| match event {
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } => open_main(tray.app_handle()),
+                TrayIconEvent::Click {
+                    button: MouseButton::Right,
+                    button_state: MouseButtonState::Up,
+                    position,
+                    ..
+                } if panel_ready => {
+                    if let Err(error) = tray_panel::show(tray.app_handle(), position) {
+                        eprintln!("无法显示托盘面板：{error}");
+                        open_main(tray.app_handle());
+                    }
+                }
+                _ => {}
+            })
+            .build(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == tray_panel::LABEL && matches!(event, WindowEvent::Focused(false)) {
+                let _ = window.hide();
+            }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                match window.hide() {
+                    Ok(()) => api.prevent_close(),
+                    Err(error) => eprintln!("无法隐藏主窗口：{error}"),
+                }
+            }
+        })
+        .run(tauri::generate_context!())
+}

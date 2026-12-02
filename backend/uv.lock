@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = "==3.11.*"
 
 [[package]]
@@ -2844,6 +2844,7 @@ dependencies = [
     { name = "pypdf" },
     { name = "pypdfium2" },
     { name = "python-docx" },
+    { name = "python-multipart" },
     { name = "redis" },
     { name = "sqlalchemy" },
     { name = "tldextract" },
@@ -2881,6 +2882,7 @@ requires-dist = [
     { name = "pypdf", specifier = ">=6,<7" },
     { name = "pypdfium2", specifier = ">=5.13,<6" },
     { name = "python-docx", specifier = ">=1.2,<2" },
+    { name = "python-multipart", specifier = ">=0.0.32,<1" },
     { name = "redis", specifier = ">=8,<9" },
     { name = "sqlalchemy", specifier = ">=2.0.36,<3" },
     { name = "tldextract", specifier = ">=5.1,<6" },
