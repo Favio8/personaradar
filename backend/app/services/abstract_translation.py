@@ -1,0 +1,155 @@
+"""Persist source-specific translations without replacing a paper's short summary."""
+
+import hashlib
+import logging
+import textwrap
+from datetime import datetime, timedelta
+from uuid import uuid4
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.db.models import JobRun, JobStatus, Paper
+from app.services.jobs import create_job, mark_job_completed, mark_job_failed, mark_job_running
+from app.services.llm_service import LlmService
+from app.services.single_user import LOCAL_CHAT
+
+logger = logging.getLogger(__name__)
+KIND = "abstract_translation"
+ABSTRACT_QUEUE_TIMEOUT = 900
+ABSTRACT_RUN_TIMEOUT = 900
+TEXT_LIMIT = 1400
+MODEL_ERROR = "中文翻译未完成。请检查模型连接后重试。"
+
+
+def abstract_source(paper: Paper) -> str:
+    return (paper.abstract or "").strip()
+
+
+def source_hash(source: str) -> str:
+    return hashlib.sha256(source.encode()).hexdigest()
+
+
+def cache_key(paper: Paper) -> str:
+    return f"{KIND}:zh:v1:{paper.id}:{source_hash(abstract_source(paper))}"
+
+
+def find_translation(session: Session, paper: Paper) -> JobRun | None:
+    return session.scalar(select(JobRun).where(JobRun.dedupe_key == cache_key(paper)))
+
+
+def translation_status(job: JobRun, now: datetime) -> str:
+    if job.status == JobStatus.PENDING:
+        return (
+            "failed"
+            if now - job.created_at >= timedelta(seconds=ABSTRACT_QUEUE_TIMEOUT)
+            else "queued"
+        )
+    if job.status == JobStatus.RUNNING:
+        return (
+            "failed"
+            if job.started_at and now - job.started_at >= timedelta(seconds=ABSTRACT_RUN_TIMEOUT)
+            else "running"
+        )
+    if job.status == JobStatus.COMPLETED and job.result.get("translation"):
+        return "completed"
+    return "failed"
+
+
+def translation_payload(paper: Paper, job: JobRun | None, now: datetime) -> dict[str, object]:
+    source = abstract_source(paper)
+    status = (
+        "unavailable" if not source else translation_status(job, now) if job else "not_requested"
+    )
+    return {
+        "original": source,
+        "source_hash": source_hash(source) if source else None,
+        "status": status,
+        "translation": job.result.get("translation") if job and status == "completed" else None,
+        "error": (
+            (job.error or "翻译任务响应超时，请重试。") if job and status == "failed" else None
+        ),
+    }
+
+
+def request_translation(
+    session: Session, paper: Paper, now: datetime
+) -> tuple[JobRun | None, str | None]:
+    source = abstract_source(paper)
+    if not source:
+        return None, None
+    key = cache_key(paper)
+    session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
+    job = find_translation(session, paper)
+    if job and translation_status(job, now) != "failed":
+        return job, None
+    attempt = str(uuid4())
+    parameters = {"paper_id": paper.id, "source_hash": source_hash(source), "attempt": attempt}
+    if job is None:
+        job = create_job(session, KIND, LOCAL_CHAT, dedupe_key=key, parameters=parameters)
+    else:
+        job.created_at = now
+        job.status = JobStatus.PENDING
+        job.started_at = job.finished_at = None
+        job.progress = 0
+        job.error = None
+        job.result = {}
+        job.parameters = parameters
+    job.celery_task_id = attempt
+    return job, attempt
+
+
+def _locked_attempt(session: Session, job_id: str, attempt: str) -> JobRun | None:
+    job = session.scalar(
+        select(JobRun)
+        .where(JobRun.id == job_id, JobRun.kind == KIND)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return job if job and job.parameters.get("attempt") == attempt else None
+
+
+def translation_dispatch_failed(session: Session, job_id: str, attempt: str) -> None:
+    job = _locked_attempt(session, job_id, attempt)
+    if job and job.status == JobStatus.PENDING:
+        mark_job_failed(job, "翻译任务未能排队，请检查工作台任务服务后重试。")
+    session.commit()
+
+
+def run_translation(session: Session, settings: Settings, job_id: str, attempt: str) -> None:
+    job = _locked_attempt(session, job_id, attempt)
+    if not job or job.status != JobStatus.PENDING:
+        return
+    paper_id = job.parameters.get("paper_id")
+    paper = session.get(Paper, paper_id) if isinstance(paper_id, int) else None
+    source = abstract_source(paper) if paper else ""
+    if not source or source_hash(source) != job.parameters.get("source_hash"):
+        mark_job_failed(job, "来源摘要已更新，请重新打开摘要。")
+        session.commit()
+        return
+    mark_job_running(job)
+    session.commit()
+
+    translation = None
+    try:
+        model = LlmService(settings)
+        parts = textwrap.wrap(
+            source,
+            TEXT_LIMIT,
+            break_long_words=True,
+            break_on_hyphens=False,
+            replace_whitespace=False,
+        )
+        translation = "\n\n".join(model.translate_abstract_part(part) for part in parts)
+    except Exception as exc:
+        logger.warning("Abstract translation failed job=%s error=%s", job_id, type(exc).__name__)
+
+    current = _locked_attempt(session, job_id, attempt)
+    if not current or current.status != JobStatus.RUNNING:
+        return
+    if translation:
+        mark_job_completed(current, {"translation": translation})
+    else:
+        mark_job_failed(current, MODEL_ERROR)
+    session.commit()

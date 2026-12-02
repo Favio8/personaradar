@@ -6,7 +6,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -18,11 +18,18 @@ from app.db.models import (
 )
 from app.db.models_zotero import ZoteroExport, ZoteroSetting
 from app.services.profile_learning import record_zotero_saved_event
+from app.services.zotero_attachment import write_pdf_attachment
 from app.services.zotero_client import (
     ZoteroClient,
     ZoteroClientError,
     normalize_paper_identifiers,
     render_child_note_html,
+)
+from app.services.zotero_notes import (
+    build_note_context,
+    prepare_reading_note,
+    reading_version,
+    recommendation_note,
 )
 
 logger = logging.getLogger(__name__)
@@ -55,9 +62,8 @@ def enqueue_auto_must_read_exports(
     if settings.zotero_mode == "disabled":
         return []
     query = (
-        select(MemberRecommendation, Paper, PaperSummary)
+        select(MemberRecommendation, Paper)
         .join(Paper, Paper.id == MemberRecommendation.paper_id)
-        .outerjoin(PaperSummary, PaperSummary.paper_id == Paper.id)
         .outerjoin(
             ZoteroSetting, ZoteroSetting.member_profile_id == MemberRecommendation.member_profile_id
         )
@@ -71,7 +77,7 @@ def enqueue_auto_must_read_exports(
         .order_by(MemberRecommendation.member_profile_id, MemberRecommendation.id)
     )
     ids = []
-    for rec, paper, summary in session.execute(query):
+    for rec, paper in session.execute(query):
         snapshot = (rec.combined_evidence or {}).get("decision_snapshot")
         if not isinstance(snapshot, dict) or snapshot.get("deliverable") is not True:
             continue
@@ -84,8 +90,8 @@ def enqueue_auto_must_read_exports(
                 settings,
                 member_profile_id=rec.member_profile_id,
                 paper=paper,
-                summary=summary,
                 decision_snapshot=snapshot,
+                recommendation=rec,
                 trigger="auto",
                 client=client,
             )
@@ -109,6 +115,11 @@ def export_payload(row: ZoteroExport) -> dict[str, Any]:
         "trigger": row.trigger,
         "item_key": row.item_key,
         "note_key": row.note_key,
+        "recommendation_note_key": row.recommendation_note_key,
+        "notes_expected": 2 if row.note_context else 1,
+        "pdf_status": row.pdf_status,
+        "pdf_attachment_key": row.pdf_attachment_key if row.pdf_status == "saved" else None,
+        "pdf_detail": row.pdf_detail,
         "retryable": row.retryable,
         "error_code": row.error_code,
         "error_message": row.error_message,
@@ -158,7 +169,7 @@ def get_settings_payload(
             settings.zotero_library_id and settings.zotero_api_key.get_secret_value()
         ),
         "external_transfer_notice": (
-            "论文元数据和精读笔记将发送至 Zotero Web 个人库。"
+            "论文元数据、笔记和可下载的 PDF 将发送至 Zotero Web 个人库。"
             if settings.zotero_mode == "web"
             else ""
         ),
@@ -257,8 +268,8 @@ def enqueue_paper_export(
     *,
     member_profile_id: int,
     paper: Paper,
-    summary: PaperSummary | None,
     decision_snapshot: dict[str, Any] | None,
+    recommendation: MemberRecommendation | None = None,
     collection_key: str | None = None,
     trigger: Literal["manual", "auto"] = "manual",
     idempotency_key: str | None = None,
@@ -272,6 +283,10 @@ def enqueue_paper_export(
     if idempotency_key is not None:
         existing = session.scalar(query.where(ZoteroExport.idempotency_key == idempotency_key))
         if existing is not None:
+            if recommendation and existing.note_context and (
+                existing.note_context.get("recommendation_id") != recommendation.id
+            ):
+                raise ZoteroClientError("version_conflict", "请为另一条推荐发起新的入库请求")
             return existing, False
     pref = _setting(session, member_profile_id)
     key = (
@@ -283,16 +298,50 @@ def enqueue_paper_export(
     if not collection_key and not _same_library(pref, client):
         raise ZoteroClientError("collection_not_found", "请重新选择当前资料库的归档文件夹")
     library_id, path = _destination(client, key)
-    note, version = render_child_note_html(paper, summary, decision_snapshot)
-    dedupe = _dedupe_key(client.mode, library_id, paper, key, version)
+    snapshot = decision_snapshot or {}
+    context = build_note_context(session, paper, recommendation, snapshot)
+    version = reading_version(context)
+    context["recommendation_id"] = recommendation.id if recommendation else None
+    reason_html = recommendation_note(recommendation, snapshot)
+    reason_version = hashlib.sha256(reason_html.encode()).hexdigest()
+    dedupe = _dedupe_key(client.mode, library_id, paper, key, f"{version}/{reason_version}")
     existing = session.scalar(
         query.where(ZoteroExport.dedupe_key == dedupe, ZoteroExport.status != "failed")
         .order_by(ZoteroExport.created_at.desc())
         .limit(1)
     )
+    if existing is None and trigger == "manual":
+        # A save from before paired notes can add its PDF to the same Zotero item.
+        existing = session.scalar(
+            query.where(
+                ZoteroExport.paper_id == paper.id,
+                ZoteroExport.mode == client.mode,
+                ZoteroExport.library_id == library_id,
+                ZoteroExport.collection_key == key,
+                ZoteroExport.note_context.is_(None),
+                ZoteroExport.item_key.is_not(None),
+                ZoteroExport.note_key.is_not(None),
+                ZoteroExport.status.in_(("succeeded", "partial")),
+            ).order_by(ZoteroExport.created_at.desc()).limit(1)
+        )
     if existing is not None:
-        if existing.status != "partial":
+        if existing.status not in {"partial", "succeeded"}:
             return existing, False
+        if existing.status == "succeeded":
+            if trigger == "auto" and existing.pdf_status in {"saved", "unavailable"}:
+                return existing, False
+            if (
+                existing.pdf_status == "saved" and existing.pdf_attachment_key
+                and existing.item_key and existing.pdf_md5
+                and client.stored_pdf_matches(
+                    existing.pdf_attachment_key, existing.item_key, existing.pdf_md5
+                )
+            ):
+                return existing, False
+            if existing.pdf_status == "saved":
+                existing.pdf_attachment_key = existing.pdf_md5 = None
+        if existing.pdf_status != "saved" or existing.status == "succeeded":
+            existing.pdf_status, existing.pdf_detail = "pending", None
         existing.status = "queued"
         existing.retryable = False
         existing.error_code = existing.error_message = existing.finished_at = None
@@ -309,12 +358,128 @@ def enqueue_paper_export(
         idempotency_key=idempotency_key,
         dedupe_key=dedupe,
         note_version=version,
-        note_html=note,
+        note_context=context,
+        recommendation_note_html=reason_html,
+        pdf_status="pending",
         status="queued",
     )
     session.add(row)
     session.flush()
     return row, True
+
+
+def _note_token(row: ZoteroExport, stage: str, version: str) -> str:
+    identity = json.dumps([row.mode, row.library_id, row.item_key, stage, version])
+    return hashlib.sha256(identity.encode()).hexdigest()[:32]
+
+
+def _matching_pair(session: Session, row: ZoteroExport) -> Select[tuple[ZoteroExport]]:
+    # Serialize different collection destinations for the same paper while preserving
+    # each destination's individual receipt. Readers of the paper remain unblocked.
+    session.execute(
+        select(Paper.id).where(Paper.id == row.paper_id).with_for_update(key_share=True)
+    )
+    return select(ZoteroExport).where(
+        ZoteroExport.id != row.id,
+        ZoteroExport.member_profile_id == row.member_profile_id,
+        ZoteroExport.paper_id == row.paper_id,
+        ZoteroExport.mode == row.mode,
+        ZoteroExport.library_id == row.library_id,
+        ZoteroExport.item_key == row.item_key,
+        ZoteroExport.note_context.is_not(None),
+    )
+
+
+def _write_paired_notes(
+    session: Session, settings: Settings, client: ZoteroClient, row: ZoteroExport,
+    locked_query: Select[tuple[ZoteroExport]],
+) -> ZoteroExport:
+    if not row.recommendation_note_key:
+        reason = row.recommendation_note_html
+        if not reason:
+            raise ZoteroClientError("upstream_error", "推荐理由快照暂不可用", True)
+        version = hashlib.sha256(reason.encode()).hexdigest()
+        prior = session.scalar(
+            _matching_pair(session, row).where(
+                ZoteroExport.recommendation_note_html == reason,
+                ZoteroExport.recommendation_note_key.is_not(None),
+            ).limit(1)
+        )
+        row.recommendation_note_key = prior.recommendation_note_key if prior else (
+            client.create_child_note(
+                parent_item_key=str(row.item_key),
+                note_html=reason,
+                write_token=_note_token(row, "recommendation", version),
+            )
+        )
+        session.commit()
+        row = session.execute(locked_query).scalar_one()
+
+    if not row.note_html:
+        assert row.note_context is not None
+        prior = session.scalar(
+            _matching_pair(session, row).where(
+                ZoteroExport.note_version == row.note_version, ZoteroExport.note_html.is_not(None),
+            ).order_by(ZoteroExport.note_key.is_not(None).desc()).limit(1)
+        )
+        if prior:
+            row.note_html = prior.note_html
+            row.note_key = prior.note_key
+        else:
+            row.note_html = prepare_reading_note(row.note_context, settings)
+        # Keep the actual draft before sending it, including when a response gets lost.
+        session.commit()
+        row = session.execute(locked_query).scalar_one()
+
+    if not row.note_key:
+        assert row.note_html is not None
+        prior = session.scalar(
+            _matching_pair(session, row).where(
+                ZoteroExport.note_version == row.note_version, ZoteroExport.note_key.is_not(None),
+            ).limit(1)
+        )
+        row.note_key = prior.note_key if prior else client.create_child_note(
+            parent_item_key=str(row.item_key),
+            note_html=row.note_html,
+            write_token=_note_token(row, "reading", row.note_version),
+        )
+        session.commit()
+        row = session.execute(locked_query).scalar_one()
+    return row
+
+
+def _write_legacy_note(
+    session: Session, client: ZoteroClient, row: ZoteroExport, paper: Paper,
+    summary: PaperSummary | None,
+) -> None:
+    if row.note_key:
+        return
+    note, version = row.note_html, row.note_version
+    if not note:
+        evidence = session.scalar(
+            select(MemberRecommendation.combined_evidence)
+            .where(
+                MemberRecommendation.member_profile_id == row.member_profile_id,
+                MemberRecommendation.paper_id == row.paper_id,
+            )
+            .order_by(MemberRecommendation.recommended_at.desc(), MemberRecommendation.id.desc())
+            .limit(1)
+        )
+        snapshot = (evidence or {}).get("decision_snapshot")
+        note, version = render_child_note_html(
+            paper, summary, snapshot if isinstance(snapshot, dict) else None
+        )
+    identity = (
+        json.dumps([row.mode, row.library_id, row.item_key, version]) if row.note_html
+        else f"{row.id}/note"
+    )
+    row.note_key = client.create_child_note(
+        parent_item_key=str(row.item_key), note_html=note,
+        write_token=hashlib.sha256(identity.encode()).hexdigest()[:32],
+    )
+    row.note_version = version
+    row.dedupe_key = _dedupe_key(row.mode, row.library_id, paper, row.collection_key, version)
+    session.commit()
 
 
 def execute_zotero_export(
@@ -354,47 +519,17 @@ def execute_zotero_export(
             paper_query = paper_query.with_for_update(key_share=True)
         paper = session.execute(paper_query).scalar_one()
         summary = session.scalar(select(PaperSummary).where(PaperSummary.paper_id == row.paper_id))
-        evidence = session.scalar(
-            select(MemberRecommendation.combined_evidence)
-            .where(
-                MemberRecommendation.member_profile_id == row.member_profile_id,
-                MemberRecommendation.paper_id == row.paper_id,
-            )
-            .order_by(MemberRecommendation.recommended_at.desc(), MemberRecommendation.id.desc())
-            .limit(1)
-        )
-        snapshot = (evidence or {}).get("decision_snapshot")
-        note, version = (
-            (row.note_html, row.note_version)
-            if row.note_html
-            else render_child_note_html(
-                paper, summary, snapshot if isinstance(snapshot, dict) else None
-            )
-        )
-
-        def token(stage: str) -> str:
-            if stage == "note" and row.note_html:
-                # One version of a child note belongs to its parent in the library,
-                # even if the parent is added to another collection afterwards.
-                identity = json.dumps([row.mode, row.library_id, row.item_key, version])
-                return hashlib.sha256(identity.encode()).hexdigest()[:32]
-            return hashlib.sha256(f"{export_id}/{stage}".encode()).hexdigest()[:32]
-
         if not row.item_key:
             row.item_key = client.ensure_parent_in_collection(
-                paper=paper, collection_key=row.collection_key, write_token=token("parent")
+                paper=paper, collection_key=row.collection_key,
+                write_token=hashlib.sha256(f"{export_id}/parent".encode()).hexdigest()[:32],
             )
             session.commit()
             row = session.execute(query).scalar_one()
-        if not row.note_key:
-            row.note_key = client.create_child_note(
-                parent_item_key=str(row.item_key), note_html=note, write_token=token("note")
-            )
-            row.note_version = version
-            row.dedupe_key = _dedupe_key(
-                row.mode, row.library_id, paper, row.collection_key, version
-            )
-            session.commit()
+        if row.note_context is not None:
+            row = _write_paired_notes(session, settings, client, row, query)
+        else:
+            _write_legacy_note(session, client, row, paper, summary)
             row = session.execute(query).scalar_one()
         if row.status == "succeeded":
             return row
@@ -402,7 +537,9 @@ def execute_zotero_export(
             item_key=str(row.item_key),
             collection_key=row.collection_key,
             note_key=str(row.note_key),
+            recommendation_note_key=row.recommendation_note_key,
         )
+        row = write_pdf_attachment(session, settings, client, paper, row, query)
         if row.trigger == "manual" and not row.feedback_recorded:
             record_zotero_saved_event(
                 session,

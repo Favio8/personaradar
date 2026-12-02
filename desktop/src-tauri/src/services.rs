@@ -181,14 +181,19 @@ pub async fn trigger_scan(backend_url: &str) -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio::{
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
         net::TcpListener,
     };
 
-    async fn serve(expected: &'static str, status: &str, headers: &str, body: &str) -> String {
+    pub(crate) async fn serve(
+        expected: &'static str,
+        status: &str,
+        headers: &str,
+        body: &str,
+    ) -> String {
         let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = socket.local_addr().unwrap();
         let reply = format!(

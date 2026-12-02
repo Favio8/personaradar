@@ -81,6 +81,7 @@ pub fn run() -> tauri::Result<()> {
             trigger_quick_scan,
             tray_panel::desktop_tray_action,
             updates::desktop_check_update,
+            updates::desktop_open_release_page,
             updates::desktop_open_update,
         ])
         .setup(|app| {

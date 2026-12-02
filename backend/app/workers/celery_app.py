@@ -182,6 +182,12 @@ if settings.desktop_managed:
             "reconcile-topic-research",
         }
     }
+    if settings.single_user_mode:
+        _beat_schedule["run-scheduled-workspace-scan"] = {
+            "task": "research_radar.run_scheduled_workspace_scan",
+            "schedule": crontab(),
+            "options": {"expires": 55},
+        }
 
 celery_app = Celery(
     "research_radar",
@@ -225,6 +231,7 @@ celery_app.conf.update(
         "research_radar.prepare_hot_observations": {"queue": "llm"},
         "research_radar.send_hot_delivery": {"queue": "llm"},
         "research_radar.generate_direction": {"queue": "llm"},
+        "research_radar.run_paper_abstract_translation": {"queue": "llm"},
         "research_radar.enrich_lab_material": {"queue": "llm"},
         "research_radar.generate_lab_knowledge": {"queue": "llm"},
         "research_radar.rebuild_lab_profile": {"queue": "llm"},

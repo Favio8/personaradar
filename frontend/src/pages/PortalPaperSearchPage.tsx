@@ -45,7 +45,8 @@ interface SearchResult {
     fetched?: number
     matched?: number
   }[]
-  items: PaperInsight[]
+  search_strategy?: 'keyword' | 'profile'
+  items: (PaperInsight & { profile_match_reason?: string })[]
   total: number
   page: number
   page_size: number
@@ -68,6 +69,7 @@ export default function PortalPaperSearchPage({ embedded = false }: { embedded?:
   const { message } = App.useApp()
   const queryClient = useQueryClient()
   const [keywords, setKeywords] = useState<string[]>([])
+  const [strategy, setStrategy] = useState<'keyword' | 'profile'>(embedded ? 'profile' : 'keyword')
   const [matchMode, setMatchMode] = useState('all')
   const [mode, setMode] = useState('library')
   const [sources, setSources] = useState<string[]>([])
@@ -103,11 +105,11 @@ export default function PortalPaperSearchPage({ embedded = false }: { embedded?:
       setKeywords(
         focus.data.active
           ? focus.data.keywords
-          : (profile.data.profile?.keywords ?? []).slice(0, 20),
+          : embedded ? [] : (profile.data.profile?.keywords ?? []).slice(0, 20),
       )
       initialized.current = true
     }
-  }, [profile.data, focus.data])
+  }, [profile.data, focus.data, embedded])
   const result = useQuery({
     queryKey: ['portal-paper-search', jobId, page],
     enabled: Boolean(jobId),
@@ -118,7 +120,7 @@ export default function PortalPaperSearchPage({ embedded = false }: { embedded?:
   })
   const start = useMutation({
     mutationFn: () => {
-      const values = { keywords, match_mode: matchMode, mode, sources, year }
+      const values = { keywords, match_mode: matchMode, mode, sources, year, search_strategy: strategy }
       const signature = JSON.stringify(values)
       if (searchRequest.current?.signature !== signature)
         searchRequest.current = { signature, key: newRequestKey() }
@@ -200,6 +202,18 @@ export default function PortalPaperSearchPage({ embedded = false }: { embedded?:
               description={(profile.error ?? focus.error)?.message}
             />
           )}
+          {embedded && <Radio.Group
+            aria-label="检索策略"
+            value={strategy}
+            onChange={event => setStrategy(event.target.value)}
+            options={[
+              { value: 'profile', label: '结合科研画像' },
+              { value: 'keyword', label: '严格关键词' },
+            ]}
+          />}
+          {embedded && strategy === 'profile' && <Typography.Text type="secondary">
+            填写本次主题。检索会结合已确认的方向、方法和排除项，并在结果中给出匹配理由。
+          </Typography.Text>}
           <Select
             aria-label="检索关键词"
             mode="tags"
@@ -305,6 +319,7 @@ export default function PortalPaperSearchPage({ embedded = false }: { embedded?:
                 {taskLabels[result.data.status] ?? result.data.status} · 已取得 {result.data.total}{' '}
                 篇
               </Typography.Text>
+              {result.data.search_strategy === 'profile' && <Tag color="blue">结合科研画像</Tag>}
               {busy && <Progress percent={result.data.progress} />}
               {result.data.error && <Alert type="warning" title={result.data.error} />}
               {!!result.data.groups.length && (
@@ -370,6 +385,10 @@ export default function PortalPaperSearchPage({ embedded = false }: { embedded?:
                     <Tag>{reviewLabels[paper.review_status] ?? paper.review_status}</Tag>
                     {paper.venue && <Tag>{paper.venue}</Tag>}
                   </Space>
+                  {result.data?.search_strategy === 'profile' && <Typography.Text
+                    className="ink-search-fit" type="secondary">
+                    {paper.profile_match_reason || '匹配本次检索主题'}
+                  </Typography.Text>}
                   <Typography.Paragraph
                     ellipsis={{ rows: 3, expandable: true, symbol: '展开' }}
                     style={{ marginBottom: 0 }}

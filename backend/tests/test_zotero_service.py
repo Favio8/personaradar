@@ -1,6 +1,7 @@
 import hashlib
 import json
 from datetime import UTC, datetime
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -19,7 +20,10 @@ from app.db.models import (
     ProfileEvent,
 )
 from app.db.models_zotero import ZoteroExport, ZoteroSetting
+from app.services import zotero_attachment
+from app.services.paper_documents import FulltextUnavailable
 from app.services.zotero_client import (
+    PDF_TITLE,
     ZoteroClient,
     ZoteroClientError,
     build_collection_tree,
@@ -35,6 +39,14 @@ from app.services.zotero_export import (
     get_settings_payload,
     update_settings_payload,
 )
+
+
+@pytest.fixture(autouse=True)
+def no_public_pdf(monkeypatch):
+    def missing(*_args):
+        raise FulltextUnavailable("no_fulltext", "Fixture has no public PDF")
+
+    monkeypatch.setattr(zotero_attachment, "resolve_export_pdf", missing)
 
 
 def config(mode):
@@ -172,9 +184,16 @@ class Library:
             return httpx.Response(200, json=[collection("AI", "AI"), collection("B", "Read", "AI")])
         if path == prefix + "/items/top":
             return httpx.Response(200, json=list(self.items.values()))
+        if path.startswith(prefix + "/items/") and path.endswith("/children"):
+            parent = path.split("/")[-2]
+            return httpx.Response(200, json=[
+                item for item in self.items.values() if item["data"].get("parentItem") == parent
+            ])
         if req.method == "POST" and path == prefix + "/items":
             (data,) = json.loads(req.content)
-            key = "NOTE" if data["itemType"] == "note" else "PARENT"
+            key = "PARENT"
+            if data["itemType"] == "note":
+                key = "REASON" if data["note"].startswith("<h1>推荐理由</h1>") else "NOTE"
             self.writes.append((key, req.headers["Zotero-Write-Token"]))
             if key == "NOTE" and self.fail_note:
                 return httpx.Response(
@@ -317,7 +336,6 @@ def test_partial_resume_and_feedback(session, paper, trigger, record_property):
     options = dict(
         member_profile_id=member.id,
         paper=paper,
-        summary=None,
         decision_snapshot=None,
         client=client,
         trigger=trigger,
@@ -333,6 +351,7 @@ def test_partial_resume_and_feedback(session, paper, trigger, record_property):
     library.fail_note = True
     execute_zotero_export(session, settings, row.id, client=client)
     assert row.status == "partial" and row.item_key == "PARENT" and row.note_key is None
+    assert row.recommendation_note_key == "REASON"
     assert row.retryable and row.error_code == "upstream_error"
     assert "secret" not in str(export_payload(row))
     assert not session.scalars(select(ProfileEvent)).all()
@@ -342,8 +361,8 @@ def test_partial_resume_and_feedback(session, paper, trigger, record_property):
     execute_zotero_export(session, settings, row.id, client=client)
     execute_zotero_export(session, settings, row.id, client=client)
     assert row.status == "succeeded" and row.note_key == "NOTE"
-    assert [key for key, _ in library.writes] == ["PARENT", "NOTE", "NOTE"]
-    assert library.writes[1] == library.writes[2]
+    assert [key for key, _ in library.writes] == ["PARENT", "REASON", "NOTE", "NOTE"]
+    assert library.writes[2] == library.writes[3]
     assert library.writes[0][1] != library.writes[1][1]
     events = session.scalars(select(ProfileEvent)).all()
     if trigger == "auto":
@@ -446,7 +465,6 @@ def test_readback_retry_preserves_both_receipts(session, paper):
         settings,
         member_profile_id=member.id,
         paper=paper,
-        summary=None,
         decision_snapshot=None,
         client=client,
     )
@@ -457,4 +475,176 @@ def test_readback_retry_preserves_both_receipts(session, paper):
     missing = False
     execute_zotero_export(session, settings, row.id, client=client)
     assert row.status == "succeeded" and row.feedback_recorded
-    assert len(library.writes) == 2
+    assert len(library.writes) == 3
+
+
+def test_paired_notes_reuse_parent_and_edited_note_in_another_collection(session, paper):
+    settings = config("web")
+    member = MemberProfile(open_id="reader")
+    session.add_all([paper, member])
+    session.flush()
+    library = Library("web")
+    client = ZoteroClient(settings, http_client=http_client(library))
+    options = dict(member_profile_id=member.id, paper=paper, decision_snapshot=None, client=client)
+    first, _ = enqueue_paper_export(session, settings, **options, collection_key="AI")
+    execute_zotero_export(session, settings, first.id, client=client)
+    assert first.status == "succeeded"
+    library.items["NOTE"]["data"]["note"] = "<p>手工补充的阅读心得</p>"
+    second, _ = enqueue_paper_export(session, settings, **options, collection_key="B")
+    execute_zotero_export(session, settings, second.id, client=client)
+    assert second.status == "succeeded"
+    assert (second.item_key, second.note_key, second.recommendation_note_key) == (
+        "PARENT", "NOTE", "REASON",
+    )
+    assert len(library.writes) == 3
+    assert library.items["PARENT"]["data"]["collections"] == ["AI", "B"]
+    assert library.items["NOTE"]["data"]["note"] == "<p>手工补充的阅读心得</p>"
+
+
+class PdfLibrary(Library):
+    def __init__(self, mode):
+        super().__init__(mode)
+        self.uploads = 0
+        self.md5 = ""
+        self.fail_transfer = False
+        self.replace_url = ""
+
+    def __call__(self, req):
+        path = req.url.path
+        if path.endswith("/upload-test"):
+            self.uploads += 1
+            assert not req.headers.get("Zotero-API-Key")
+            assert not req.headers.get("Zotero-Server-ID")
+            if self.fail_transfer:
+                return httpx.Response(503)
+            body = req.content
+            if self.mode == "web":
+                body = body.removeprefix(b"prefix").removesuffix(b"suffix")
+            assert hashlib.md5(body, usedforsecurity=False).hexdigest() == self.md5
+            return httpx.Response(201)
+        if req.method == "POST" and path.endswith("/file"):
+            assert req.headers["If-None-Match"] == "*"
+            assert req.headers["Zotero-API-Key"] == (
+                "local-secret" if self.mode == "local" else "web-secret"
+            )
+            data = parse_qs(req.content.decode())
+            if data.get("upload"):
+                assert data["upload"] == ["upload-test"]
+                self.items["PDF"]["data"]["md5"] = self.md5
+                return httpx.Response(204)
+            self.md5 = data["md5"][0]
+            target = (
+                "http://127.0.0.1:23119/api/local/uploads/upload-test"
+                if self.mode == "local" else "https://s3.amazonaws.com/zotero/upload-test"
+            )
+            return httpx.Response(200, json={
+                "url": self.replace_url or target, "uploadKey": "upload-test",
+                "contentType": "application/octet-stream",
+                "prefix": "" if self.mode == "local" else "prefix",
+                "suffix": "" if self.mode == "local" else "suffix",
+            })
+        if req.method == "POST" and path.endswith("/items"):
+            (data,) = json.loads(req.content)
+            if data["itemType"] == "attachment":
+                self.writes.append(("PDF", req.headers["Zotero-Write-Token"]))
+                self.items["PDF"] = {"key": "PDF", "version": 4, "data": data}
+                return httpx.Response(200, json={"successful": {"0": self.items["PDF"]}})
+        return super().__call__(req)
+
+
+@pytest.mark.parametrize("mode", ["local", "web"])
+def test_pdf_upload_is_a_stored_child_and_checks_remote_hash(mode):
+    target = PdfLibrary(mode)
+    client = ZoteroClient(
+        config(mode), local_api_key="local-secret", local_server_id="server",
+        http_client=http_client(target),
+    )
+    body = b"%PDF-1.7\nsynthetic"
+    checksum = hashlib.md5(body, usedforsecurity=False).hexdigest()
+    source_url = "https://arxiv.org/pdf/2401.00001"
+    item = client.ensure_pdf_attachment(
+        parent_item_key="PARENT", source_url=source_url, write_token="pdf",
+    )
+    assert target.items[item]["data"]["linkMode"] == "imported_url"
+    assert target.items[item]["data"]["title"] == PDF_TITLE
+    client.upload_pdf(key=item, parent_item_key="PARENT", body=body, checksum=checksum)
+    client.upload_pdf(key=item, parent_item_key="PARENT", body=body, checksum=checksum)
+    assert target.uploads == 1
+    assert client.find_stored_pdf("PARENT", source_urls={source_url}) == (item, checksum)
+
+
+def test_pdf_upload_rejects_an_unrelated_target():
+    target = PdfLibrary("local")
+    target.replace_url = "http://example.invalid/api/local/uploads/upload-test"
+    client = ZoteroClient(
+        config("local"), local_api_key="local-secret", local_server_id="server",
+        http_client=http_client(target),
+    )
+    body = b"%PDF-1.7\nsynthetic"
+    checksum = hashlib.md5(body, usedforsecurity=False).hexdigest()
+    key = client.ensure_pdf_attachment(
+        parent_item_key="PARENT", source_url="", write_token="pdf",
+    )
+    with pytest.raises(ZoteroClientError, match="有效的 PDF 上传地址"):
+        client.upload_pdf(key=key, parent_item_key="PARENT", body=body, checksum=checksum)
+    assert target.uploads == 0
+
+
+def test_pdf_only_retry_preserves_already_written_notes(session, paper, monkeypatch):
+    settings = config("web")
+    remote = PdfLibrary("web")
+    client = ZoteroClient(settings, http_client=http_client(remote))
+    member = MemberProfile(open_id="reader")
+    session.add_all([paper, member])
+    session.flush()
+    monkeypatch.setattr(
+        zotero_attachment, "resolve_export_pdf",
+        lambda *_: (b"%PDF-1.7\nsynthetic", "https://arxiv.org/pdf/2401.00001"),
+    )
+    options = dict(member_profile_id=member.id, paper=paper, decision_snapshot=None, client=client)
+    export, _ = enqueue_paper_export(session, settings, **options)
+    remote.fail_transfer = True
+    execute_zotero_export(session, settings, export.id, client=client)
+    assert (export.status, export.note_key, export.recommendation_note_key, export.pdf_status) == (
+        "partial", "NOTE", "REASON", "failed"
+    )
+    remote.fail_transfer = False
+    assert enqueue_paper_export(session, settings, **options) == (export, True)
+    execute_zotero_export(session, settings, export.id, client=client)
+    assert export.status == "succeeded" and export.pdf_status == "saved"
+    assert [key for key, _ in remote.writes] == ["PARENT", "REASON", "NOTE", "PDF"]
+    assert enqueue_paper_export(session, settings, **options) == (export, False)
+
+
+def test_existing_legacy_export_can_add_pdf_without_replacing_notes(session, paper, monkeypatch):
+    settings = config("web")
+    remote = PdfLibrary("web")
+    client = ZoteroClient(settings, http_client=http_client(remote))
+    member = MemberProfile(open_id="reader")
+    session.add_all([paper, member])
+    session.flush()
+    remote.items.update({
+        "PARENT": {"key": "PARENT", "version": 3, "data": {"collections": ["AI"]}},
+        "LEGACY": {"key": "LEGACY", "version": 3, "data": {
+            "itemType": "note", "parentItem": "PARENT", "note": "<p>My original note.</p>",
+        }},
+    })
+    old = ZoteroExport(
+        member_profile_id=member.id, paper_id=paper.id, mode="web", library_id="123",
+        collection_key="AI", dedupe_key="legacy", item_key="PARENT", note_key="LEGACY",
+        status="succeeded",
+    )
+    session.add(old)
+    session.commit()
+    monkeypatch.setattr(
+        zotero_attachment, "resolve_export_pdf",
+        lambda *_: (b"%PDF-1.7\nsynthetic", "https://arxiv.org/pdf/2401.00001"),
+    )
+    queued, created = enqueue_paper_export(
+        session, settings, member_profile_id=member.id, paper=paper,
+        decision_snapshot=None, client=client,
+    )
+    assert queued.id == old.id and created
+    execute_zotero_export(session, settings, queued.id, client=client)
+    assert queued.pdf_status == "saved" and export_payload(queued)["notes_expected"] == 1
+    assert [key for key, _ in remote.writes] == ["PDF"]

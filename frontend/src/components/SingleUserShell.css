@@ -156,6 +156,7 @@
 
 /* ---------- Scan task bar (RadarFeedPage) ---------- */
 .ink-scan {
+  container-type: inline-size;
   position: relative;
   overflow: hidden;
   padding: 18px 22px 16px;
@@ -235,8 +236,28 @@
 }
 
 .ink-step-title { display: block; margin-bottom: 6px; color: var(--ink-muted); font-size: 12px; font-weight: 600; letter-spacing: 1px; }
-.ink-step-body { display: grid; gap: 6px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
-.ink-step-body .ant-tag { margin-inline-end: 4px; }
+.ink-step-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.ink-step-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.ink-step-tags { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; min-inline-size: 0; }
+.ink-step-body :is(.ant-tag, .ink-chip, .ink-model-tag) {
+  margin-inline: 0;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ink-scan-rationale { color: var(--ink-muted); }
+.ink-scan-rationale summary { cursor: pointer; color: var(--ink-indigo); }
+.ink-scan-rationale p { margin: 6px 0 0; }
+.ink-step-field + .ink-step-field { padding-top: 5px; border-top: 1px solid var(--ink-line-soft); }
+@container (max-width: 870px) {
+  .ink-scan-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ink-scan-steps::before { display: none; }
+}
+@container (max-width: 465px) {
+  .ink-scan-steps { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .ink-scan-steps > li { padding: 0 0 0 22px; }
+}
 .ink-step-goal { font-family: var(--ink-serif); font-size: 14px; color: var(--ink-text); }
 .ink-step-muted { color: var(--ink-muted); }
 .ink-step-num { font-family: var(--ink-mono); font-variant-numeric: tabular-nums; color: var(--ink-text); }
@@ -459,9 +480,6 @@ a.ink-paper-title.ant-typography:hover { color: var(--ink-indigo); }
   .radar-sidebar nav a[aria-current='page'] { box-shadow: inset 0 -2px 0 var(--ink-vermilion); }
   .radar-layers { grid-template-columns: 1fr; }
   .radar-workspace { padding-block: 20px; }
-  .ink-scan-steps { grid-template-columns: 1fr; gap: 12px; }
-  .ink-scan-steps::before { top: 6px; bottom: 6px; left: 6px; right: auto; width: 1px; height: auto; }
-  .ink-scan-steps > li { padding: 0 0 0 24px; }
   .ink-method-grid { grid-template-columns: 1fr; }
   .ink-paper-title-row { flex-wrap: wrap; }
   .ink-score { padding-left: 0; border-left: 0; justify-items: start; }
@@ -577,6 +595,23 @@ html[data-radar-shell] ::-webkit-scrollbar-thumb:hover, html[data-radar-shell] :
 .zotero-destination-title { font-weight: 600; }
 .zotero-destination-path { margin-bottom: 0; color: var(--ink-muted, #6b665c); }
 .zotero-destination-actions { margin-top: 14px; }
+.abstract-paper-title { margin: 0 0 20px; overflow-wrap: anywhere; }
+.abstract-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 20px;
+}
+.abstract-columns section {
+  min-inline-size: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--ink-line, #e4dccb);
+  border-radius: 8px;
+}
+.abstract-columns h4 { margin: 0 0 10px; }
+.abstract-text { margin: 0; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+.radar-explore { grid-template-columns: minmax(0, 1fr); }
+.radar-explore > * { min-inline-size: 0; }
+.ink-search-fit { overflow-wrap: anywhere; }
 .ink-paper-filters { display: flex; flex-wrap: wrap; gap: 8px 10px; margin-bottom: 14px; }
 .ink-paper-filters > .ant-input-search { flex: 1 1 260px; max-width: 420px; }
 .ink-paper-filters > .ant-picker { flex: 0 1 280px; }
@@ -608,8 +643,6 @@ html[data-radar-shell] ::-webkit-scrollbar-thumb:hover, html[data-radar-shell] :
   .radar-sidebar { padding-inline: 12px; }
   .radar-brand { font-size: 18px; margin-inline: 4px; }
   .radar-workspace { padding-inline: clamp(16px, 3vw, 28px); }
-  .ink-scan-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ink-scan-steps::before { display: none; }
 }
 @media (max-width: 760px) {
   .radar-workspace { padding-inline: 14px; }

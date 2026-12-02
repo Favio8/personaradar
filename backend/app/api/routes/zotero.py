@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.security import MemberPrincipal, require_member
 from app.core.config import Settings, get_settings
-from app.db.models import MemberBookmark, MemberProfile, MemberRecommendation, Paper, PaperSummary
+from app.db.models import MemberBookmark, MemberProfile, MemberRecommendation, Paper
 from app.db.models_zotero import ZoteroExport
 from app.db.session import get_db
 from app.services.member_chats import profile_for_open_id
@@ -48,6 +48,7 @@ class ZoteroSettingsUpdate(BaseModel):
 
 class ZoteroExportRequest(BaseModel):
     collection_key: str | None = Field(default=None, max_length=64)
+    recommendation_id: int | None = Field(default=None, ge=1)
 
 
 def _raise_zotero_http(exc: ZoteroClientError) -> NoReturn:
@@ -153,16 +154,20 @@ def export_paper(
     )
     if paper is None:
         raise HTTPException(404, "论文不存在")
-    summary = session.scalar(select(PaperSummary).where(PaperSummary.paper_id == paper_id))
-    evidence = session.scalar(
-        select(MemberRecommendation.combined_evidence)
-        .where(
+    recommend = select(MemberRecommendation).where(
             MemberRecommendation.member_profile_id == member.id,
             MemberRecommendation.paper_id == paper_id,
-        )
-        .order_by(MemberRecommendation.recommended_at.desc(), MemberRecommendation.id.desc())
-        .limit(1)
     )
+    if payload and payload.recommendation_id is not None:
+        recommend = recommend.where(MemberRecommendation.id == payload.recommendation_id)
+    recommendation = session.scalar(
+        recommend.order_by(
+            MemberRecommendation.recommended_at.desc(), MemberRecommendation.id.desc()
+        ).limit(1)
+    )
+    if recommendation is None and payload and payload.recommendation_id is not None:
+        raise HTTPException(404, "推荐记录不存在")
+    evidence = recommendation.combined_evidence if recommendation else {}
     snapshot = (evidence or {}).get("decision_snapshot")
     try:
         row, created = enqueue_paper_export(
@@ -170,8 +175,8 @@ def export_paper(
             settings,
             member_profile_id=member.id,
             paper=paper,
-            summary=summary,
             decision_snapshot=snapshot if isinstance(snapshot, dict) else None,
+            recommendation=recommendation,
             collection_key=payload.collection_key if payload else None,
             trigger="manual",
             idempotency_key=idempotency_key,

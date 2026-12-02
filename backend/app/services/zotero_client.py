@@ -4,6 +4,7 @@ import hashlib
 import html
 import json
 import re
+import time
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlsplit
@@ -14,6 +15,10 @@ from app.core.config import Settings
 from app.db.models import Paper, PaperSummary
 from app.services.content_events import canonical_content_url
 from app.services.direction_papers import arxiv_base, normalize_arxiv, normalize_doi
+from app.services.safe_http import safe_article_url
+
+PDF_TITLE = "PersonaRadar 全文 PDF"
+PDF_FILENAME = "full-text.pdf"
 
 
 class ZoteroClientError(RuntimeError):
@@ -168,6 +173,8 @@ def render_child_note_html(
 
 
 def _status_error(status: int, missing: str) -> ZoteroClientError:
+    if status == 413:
+        return ZoteroClientError("upstream_error", "Zotero 存储空间不足或文件超过上传上限")
     code = {
         401: "unauthorized",
         403: "no_write_permission",
@@ -186,6 +193,12 @@ def _json(response: httpx.Response) -> Any:
         return response.json()
     except (json.JSONDecodeError, UnicodeDecodeError):
         raise ZoteroClientError("upstream_error", "Zotero 返回无效 JSON", True) from None
+
+
+def _client_item_key(write_token: str) -> str:
+    alphabet = "23456789ABCDEFGHIJKLMNPQRSTUVWXYZ"
+    digest = hashlib.sha256(write_token.encode()).digest()
+    return "".join(alphabet[byte % len(alphabet)] for byte in digest[:8])
 
 
 class ZoteroClient:
@@ -400,9 +413,7 @@ class ZoteroClient:
 
     def create_child_note(self, *, parent_item_key: str, note_html: str, write_token: str) -> str:
         # Version zero makes a retry create-only even after the server forgets the token.
-        alphabet = "23456789ABCDEFGHIJKLMNPQRSTUVWXYZ"
-        digest = hashlib.sha256(write_token.encode()).digest()
-        key = "".join(alphabet[byte % len(alphabet)] for byte in digest[:8])
+        key = _client_item_key(write_token)
         payload = {
             "itemType": "note",
             "parentItem": parent_item_key,
@@ -426,16 +437,174 @@ class ZoteroClient:
                 return key
             raise
 
-    def verify_readback(self, *, item_key: str, collection_key: str, note_key: str) -> None:
-        def read(key: str) -> dict[str, Any]:
-            payload = _json(
-                self._request("GET", self.base + "/items/" + key, missing="readback_mismatch")
-            )
-            data = payload.get("data") if isinstance(payload, dict) else None
-            return data if isinstance(data, dict) else {}
+    @staticmethod
+    def _is_pdf_child(data: dict[str, Any], parent_item_key: str) -> bool:
+        return (
+            data.get("itemType") == "attachment"
+            and data.get("parentItem") == parent_item_key
+            and data.get("linkMode") in {"imported_file", "imported_url"}
+            and data.get("contentType") == "application/pdf"
+            and not data.get("deleted")
+        )
 
-        if collection_key not in read(item_key).get("collections", []):
+    def _read_item(self, key: str, *, missing: str = "readback_mismatch") -> dict[str, Any]:
+        payload = _json(self._request("GET", self.base + "/items/" + key, missing=missing))
+        data = payload.get("data") if isinstance(payload, dict) else None
+        return data if isinstance(data, dict) else {}
+
+    def find_stored_pdf(
+        self, parent_item_key: str, *, source_urls: set[str], checksum: str | None = None
+    ) -> tuple[str, str] | None:
+        for child in self._pages(f"/items/{parent_item_key}/children"):
+            data = child.get("data", {})
+            if not isinstance(data, dict) or not self._is_pdf_child(data, parent_item_key):
+                continue
+            key, md5 = child.get("key"), data.get("md5")
+            if not isinstance(key, str) or not isinstance(md5, str) or not re.fullmatch(
+                r"[a-fA-F0-9]{32}", md5
+            ):
+                continue
+            if (
+                (checksum and md5.casefold() == checksum)
+                or data.get("title") == PDF_TITLE
+                or data.get("url") in source_urls
+            ):
+                return key, md5.casefold()
+        return None
+
+    def stored_pdf_matches(self, key: str, parent_item_key: str, checksum: str) -> bool:
+        try:
+            data = self._read_item(key)
+        except ZoteroClientError as exc:
+            if exc.code == "readback_mismatch":
+                return False
+            raise
+        return (
+            self._is_pdf_child(data, parent_item_key)
+            and str(data.get("md5")).casefold() == checksum
+        )
+
+    def ensure_pdf_attachment(
+        self, *, parent_item_key: str, source_url: str, write_token: str
+    ) -> str:
+        key = _client_item_key(write_token)
+        try:
+            url = safe_article_url(source_url) or ""
+        except ValueError:
+            url = ""
+        payload = {
+            "itemType": "attachment",
+            "parentItem": parent_item_key,
+            "title": PDF_TITLE,
+            "linkMode": "imported_url" if url else "imported_file",
+            "contentType": "application/pdf",
+            "charset": "",
+            "filename": PDF_FILENAME,
+            "url": url,
+            "key": key,
+            "version": 0,
+        }
+        try:
+            return self._create(payload, write_token)
+        except ZoteroClientError as exc:
+            if exc.code != "version_conflict":
+                raise
+            data = self._read_item(key, missing="version_conflict")
+            if self._is_pdf_child(data, parent_item_key) and data.get("title") == PDF_TITLE:
+                return key
+            raise
+
+    def _valid_upload_target(self, url: str, upload_key: str) -> bool:
+        try:
+            target = urlsplit(url)
+            local = urlsplit(self.local_base)
+            port = target.port
+        except ValueError:
+            return False
+        if target.username or target.password is not None or target.fragment:
+            return False
+        if self.mode == "local":
+            loopback = {"localhost", "127.0.0.1", "::1"}
+            return (
+                target.scheme == local.scheme == "http"
+                and target.hostname in loopback
+                and local.hostname in loopback
+                and port == local.port
+                and not target.query
+                and target.path == f"/api/local/uploads/{upload_key}"
+            )
+        host = target.hostname or ""
+        return target.scheme == "https" and port in (None, 443) and (
+            host == "s3.amazonaws.com" or host.endswith(".amazonaws.com")
+        )
+
+    def _post_pdf_bytes(self, url: str, body: bytes, content_type: str) -> None:
+        headers = {"Content-Type": content_type}
+        try:
+            if self.http is not None:
+                response = self.http.post(
+                    url, content=body, headers=headers, timeout=60, follow_redirects=False
+                )
+            else:
+                with httpx.Client(timeout=60, trust_env=False, follow_redirects=False) as client:
+                    response = client.post(url, content=body, headers=headers)
+        except httpx.RequestError:
+            raise ZoteroClientError(
+                "upstream_error", "PDF 文件上传连接中断，请重试", True
+            ) from None
+        if response.status_code != 201:
+            raise _status_error(response.status_code, "upstream_error")
+
+    def upload_pdf(self, *, key: str, parent_item_key: str, body: bytes, checksum: str) -> None:
+        if self.stored_pdf_matches(key, parent_item_key, checksum):
+            return
+        path = self.base + "/items/" + key + "/file"
+        headers = {"If-None-Match": "*"}
+        try:
+            reply = self._request(
+                "POST", path, headers=headers, data={
+                    "md5": checksum, "filename": PDF_FILENAME, "filesize": len(body),
+                    "mtime": int(time.time() * 1000),
+                },
+            )
+            authorization = _json(reply)
+            if not isinstance(authorization, dict):
+                raise ZoteroClientError("upstream_error", "Zotero 返回了无效的上传回执", True)
+            if not authorization.get("exists"):
+                url = authorization.get("url")
+                upload_key = authorization.get("uploadKey")
+                content_type = authorization.get("contentType")
+                prefix = authorization.get("prefix", "")
+                suffix = authorization.get("suffix", "")
+                if (
+                    not isinstance(url, str)
+                    or not isinstance(upload_key, str)
+                    or not isinstance(content_type, str)
+                    or not isinstance(prefix, str)
+                    or not isinstance(suffix, str)
+                    or not self._valid_upload_target(url, upload_key)
+                ):
+                    raise ZoteroClientError("upstream_error", "Zotero 未提供有效的 PDF 上传地址")
+                self._post_pdf_bytes(url, prefix.encode() + body + suffix.encode(), content_type)
+                self._request("POST", path, headers=headers, data={"upload": upload_key})
+        except ZoteroClientError as exc:
+            if exc.code != "version_conflict" or not self.stored_pdf_matches(
+                key, parent_item_key, checksum
+            ):
+                raise
+        if not self.stored_pdf_matches(key, parent_item_key, checksum):
+            raise ZoteroClientError("readback_mismatch", "回读了附件条目，PDF 文件暂未确认", True)
+
+    def verify_readback(
+        self, *, item_key: str, collection_key: str, note_key: str,
+        recommendation_note_key: str | None = None,
+    ) -> None:
+        if collection_key not in self._read_item(item_key).get("collections", []):
             raise ZoteroClientError("readback_mismatch", "父条目回读缺少目标目录", True)
-        note = read(note_key)
-        if note.get("itemType") != "note" or note.get("parentItem") != item_key:
-            raise ZoteroClientError("readback_mismatch", "子笔记回读未关联目标论文", True)
+        keys = [note_key, recommendation_note_key] if recommendation_note_key else [note_key]
+        if len(set(keys)) != len(keys):
+            raise ZoteroClientError("readback_mismatch", "两份笔记返回了相同的回执", True)
+        for key in keys:
+            note = self._read_item(key)
+            if note.get("itemType") != "note" or note.get("parentItem") != item_key:
+                raise ZoteroClientError("readback_mismatch", "子笔记回读未关联目标论文", True)

@@ -43,12 +43,20 @@ def with_workspace_overrides(base: Settings) -> Settings:
 
 
 def save_section(settings: Settings, section: Section, values: dict[str, str]) -> None:
+    write_workspace_preferences(
+        settings, section, {key: values[key] for key in values if key in FIELDS[section]}
+    )
+
+
+def write_workspace_preferences(
+    settings: Settings, section: str, values: dict[str, object]
+) -> None:
     directory = settings.workspace_settings_dir
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, filename = tempfile.mkstemp(dir=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump({key: values[key] for key in values if key in FIELDS[section]}, stream)
+            json.dump(values, stream)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(filename, directory / f"{section}.json")

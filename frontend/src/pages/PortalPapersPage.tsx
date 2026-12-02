@@ -37,6 +37,7 @@ import type { Dayjs } from 'dayjs'
 import { api } from '../api'
 import { resolveApiUrl } from '../desktopBridge'
 import { PageTitle, RefreshButton, StatusTag, sentimentTags } from '../components/Common'
+import PaperAbstractDrawer from '../components/PaperAbstractDrawer'
 import { AddPaperToDirectionModal, PaperReviewDrawer } from '../components/PaperInsight'
 import { decisionTierMeta, formatDecisionModels, formatEvidenceLocator, SOURCE_DISPLAY_NAMES } from '../components/paperDecisionDisplay'
 import { buildZoteroExportInit, latestExportByPaper, loadZoteroCollections, zoteroCollectionTree, zoteroExportStatusMeta, zoteroReasonText } from '../components/zoteroDisplay'
@@ -190,7 +191,10 @@ export default function PortalPapersPage({ embedded = false, emptyHint }: { embe
   const [commentPanels, setCommentPanels] = useState<Record<number, boolean>>({})
 
   const [reading, setReading] = useState<{ title: string; url: string } | null>(null)
-  const [zoteroPaper, setZoteroPaper] = useState<{ id: number; title: string; retryKey?: string } | null>(null)
+  const [abstractPaper, setAbstractPaper] = useState<PortalRecommendation | null>(null)
+  const [zoteroPaper, setZoteroPaper] = useState<{
+    id: number; recommendationId: number; title: string; retryKey?: string
+  } | null>(null)
   const [collectionKey, setCollectionKey] = useState<string>()
   const collections = useQuery({
     queryKey: ['zotero-collections'], queryFn: loadZoteroCollections, retry: false,
@@ -212,8 +216,9 @@ export default function PortalPapersPage({ embedded = false, emptyHint }: { embe
     refetchInterval: query => query.state.data?.items?.some(item => zoteroExportStatusMeta(item.status).active) ? 2000 : false,
   })
   const storePaper = useMutation({
-    mutationFn: ({ paperId, target }: { paperId: number; target: string }) =>
-      api<ZoteroExportReceipt>(`/api/member/papers/${paperId}/zotero`, buildZoteroExportInit(target, newRequestKey())),
+    mutationFn: ({ paperId, target, recommendationId }: { paperId: number; target: string; recommendationId: number }) =>
+      api<ZoteroExportReceipt>(`/api/member/papers/${paperId}/zotero`,
+        buildZoteroExportInit(target, newRequestKey(), recommendationId)),
     onSuccess: receipt => {
       queryClient.setQueryData<{ items: ZoteroExportReceipt[] }>(['zotero-exports'], old => ({
         items: [receipt, ...(old?.items ?? []).filter(item => item.export_id !== receipt.export_id)],
@@ -301,6 +306,9 @@ export default function PortalPapersPage({ embedded = false, emptyHint }: { embe
 
   return (
     <div>
+      {abstractPaper && <PaperAbstractDrawer key={abstractPaper.id} recId={abstractPaper.id}
+        title={abstractPaper.paper.title} original={abstractPaper.paper.abstract}
+        sourceUrl={abstractPaper.paper.url} onClose={() => setAbstractPaper(null)} />}
       {zoteroPaper && <Modal title="存入 Zotero" open
         okText="保存到所选分类" cancelText="取消"
         confirmLoading={storePaper.isPending}
@@ -311,10 +319,14 @@ export default function PortalPapersPage({ embedded = false, emptyHint }: { embe
         onCancel={() => { if (!storePaper.isPending) setZoteroPaper(null) }}
         onOk={() => {
           if (canSaveToZotero && selectedFolder) {
-            storePaper.mutate({ paperId: zoteroPaper.id, target: selectedFolder.key })
+            storePaper.mutate({
+              paperId: zoteroPaper.id, target: selectedFolder.key,
+              recommendationId: zoteroPaper.recommendationId,
+            })
           }
         }}>
         <p className="zotero-destination-title">{zoteroPaper.title}</p>
+        <Typography.Paragraph type="secondary">有可核验全文时，同步保存 PDF 附件。</Typography.Paragraph>
         {collections.isPending ? <Spin /> : library?.can_write && !collections.isError ? (
           <>
             <TreeSelect
@@ -421,8 +433,13 @@ export default function PortalPapersPage({ embedded = false, emptyHint }: { embe
                 url: resolveApiUrl('/api/member/radar/readings/' + item.id + '/' + asset) + (page ? '#page=' + page : ''),
               })
               const receipt = byPaper[paperId]
-              const incomplete = receipt?.status === 'succeeded' && (!receipt.item_key || !receipt.note_key)
-              const meta = receipt && (incomplete ? { label: '回执不完整', color: 'warning', active: false } : zoteroExportStatusMeta(receipt.status))
+              const expectedNotes = receipt?.notes_expected ?? 1
+              const savedNotes = Number(Boolean(receipt?.note_key)) + Number(Boolean(receipt?.recommendation_note_key))
+              const incomplete = receipt?.status === 'succeeded' && (!receipt.item_key || savedNotes !== expectedNotes)
+              const meta = receipt && (incomplete ? { label: '回执不完整', color: 'warning', active: false }
+                : receipt.status === 'partial' && receipt.pdf_status === 'failed' && savedNotes === expectedNotes
+                  ? { label: '论文和笔记已保存，PDF 待补传', color: 'warning', active: false }
+                  : zoteroExportStatusMeta(receipt.status))
               const reason = incomplete ? zoteroReasonText('readback_mismatch') : zoteroReasonText(receipt?.error_code, receipt?.error_message)
               const mustRead = decision?.tier === 'must_read'
               const readReason = decision?.must_read_reason?.trim()
@@ -567,6 +584,7 @@ export default function PortalPapersPage({ embedded = false, emptyHint }: { embe
                       )
                     })}
                     <Button size="small" type="link" icon={<LinkOutlined />} href={item.paper.url} target="_blank">原文</Button>
+                    {embedded && <Button size="small" onClick={() => setAbstractPaper(item)}>查看中英文摘要</Button>}
                     {item.paper.pdf_url && (
                       <Button size="small" type="link" icon={<LinkOutlined />} href={item.paper.pdf_url} target="_blank">PDF</Button>
                     )}
@@ -589,7 +607,7 @@ export default function PortalPapersPage({ embedded = false, emptyHint }: { embe
                       onClick={() => {
                         setCollectionKey(undefined)
                         setZoteroPaper({
-                          id: paperId, title: item.paper.title,
+                          id: paperId, recommendationId: item.id, title: item.paper.title,
                           retryKey: receipt?.retryable && receipt.mode === library?.mode
                             && receipt.library_id === library?.library_id ? receipt.collection_key : undefined,
                         })
@@ -609,14 +627,17 @@ export default function PortalPapersPage({ embedded = false, emptyHint }: { embe
                 {receipt && meta && <>
                   <div className="ink-receipt-line" data-tone={receiptTone} role="status">
                     {receiptTone === 'ok'
-                      ? <span className="ink-mono ink-receipt-keys"><CheckOutlined aria-hidden /> {meta.label} · 条目 {receipt.item_key} · 笔记 {receipt.note_key}</span>
+                      ? <span className="ink-receipt-keys"><CheckOutlined aria-hidden /> {meta.label} · {savedNotes} 份笔记</span>
                       : <>
                         <span className="ink-chip" data-tone={receiptTone === 'writing' ? 'active' : receiptTone === 'failed' ? 'error' : 'warn'}>{meta.label}</span>
-                        {receipt.item_key && <span className="ink-mono">条目 {receipt.item_key}</span>}
-                        {receipt.note_key && <span className="ink-mono">笔记 {receipt.note_key}</span>}
+                        {receipt.item_key && <span>论文条目已保存 · 笔记 {savedNotes}/{expectedNotes}</span>}
                       </>}
                     <Typography.Text type="secondary">{receipt.collection_path}</Typography.Text>
-                    {reason && <Typography.Text type="warning">{reason}</Typography.Text>}
+                    {receipt.pdf_status === 'saved' && <Tag color="green">PDF 已附入</Tag>}
+                    {receipt.pdf_status === 'pending' && <Tag>PDF 待处理</Tag>}
+                    {receipt.pdf_status === 'unavailable' && <Tag color="gold">PDF 未取得</Tag>}
+                    {receipt.pdf_detail && <Typography.Text type="secondary">{receipt.pdf_detail}</Typography.Text>}
+                    {reason && reason !== receipt.pdf_detail && <Typography.Text type="warning">{reason}</Typography.Text>}
                   </div>
                   <div className="ink-receipt-bar" data-tone={receiptTone} aria-hidden="true" />
                 </>}

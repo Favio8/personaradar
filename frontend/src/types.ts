@@ -1206,6 +1206,11 @@ export interface ZoteroExportReceipt {
   trigger: 'manual' | 'auto'
   item_key: string | null
   note_key: string | null
+  recommendation_note_key?: string | null
+  notes_expected?: number
+  pdf_status?: 'pending' | 'saved' | 'unavailable' | 'failed' | null
+  pdf_attachment_key?: string | null
+  pdf_detail?: string | null
   retryable: boolean
   error_code: string | null
   error_message: string | null

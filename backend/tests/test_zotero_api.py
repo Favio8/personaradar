@@ -245,6 +245,27 @@ def test_manual_and_visibility(api, db, monkeypatch, bookmarked):
     assert api.get(BASE + "/exports").json()["items"] == []
 
 
+def test_card_export_keeps_the_selected_recommendation(api, db, monkeypatch):
+    first = recommendation()
+    first.reason = "这篇工作与你的外部记忆方向有关。"
+    second = recommendation()
+    second.chat_id = "different-chat"
+    second.reason = "另一张推荐卡的理由。"
+    db.add_all([first, second])
+    db.commit()
+    monkeypatch.setattr(run_zotero_export, "apply_async", Mock())
+
+    response = api.post(EXPORT, json={"recommendation_id": first.id})
+    assert response.status_code == 202
+    receipt = response.json()
+    assert receipt["notes_expected"] == 2
+    row = db.get(ZoteroExport, receipt["export_id"])
+    assert row.note_context["recommendation_id"] == first.id
+    assert first.reason in row.recommendation_note_html
+    assert second.reason not in row.recommendation_note_html
+    assert api.post(EXPORT, json={"recommendation_id": 123456}).status_code == 404
+
+
 def test_export_failures(api, db, settings, monkeypatch):
     db.add(recommendation())
     db.commit()

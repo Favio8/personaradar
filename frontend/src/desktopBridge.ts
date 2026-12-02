@@ -80,6 +80,10 @@ export function openDesktopUpdate(tag: string) {
   return invokeDesktop<void>('desktop_open_update', { tag })
 }
 
+export function openReleasePage() {
+  return invokeDesktop<void>('desktop_open_release_page')
+}
+
 export function trayAction(action: 'open' | 'scan' | 'hide' | 'quit') {
   return invokeDesktop<void>('desktop_tray_action', { action })
 }

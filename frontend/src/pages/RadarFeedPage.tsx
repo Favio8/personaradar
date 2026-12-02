@@ -21,6 +21,7 @@ interface Scan {
   input_version?: string | null
   plan?: RadarScanPlan | null
   status: string
+  scheduled_for?: string | null
   phases: { papers: ScanPhase; news: ScanPhase }
   error?: string | null
 }
@@ -70,7 +71,13 @@ function ScanTaskBar({ scan }: { scan: Scan }) {
   const [open, setOpen] = useState<boolean | null>(null)
   const expanded = running || failed || (open ?? scan.phases.papers.published === 0)
   const planStep: StepState = plan ? 'done' : running ? 'active' : failed ? 'error' : 'pending'
-  const sourceTags = (sources: string[]) => sources.map(source => <Tag key={source}>{SOURCE_DISPLAY_NAMES[source] ?? source}</Tag>)
+  const tagGroup = (label: string, values: string[]) => <div className="ink-step-field">
+    <span className="ink-step-muted">{label}</span>
+    {values.length ? <div className="ink-step-tags">
+      {values.map(value => <Tag key={value}>{value}</Tag>)}
+    </div> : <span className="ink-step-muted">无</span>}
+  </div>
+  const sourceNames = (sources: string[]) => sources.map(source => SOURCE_DISPLAY_NAMES[source] ?? source)
   const steps: { key: string; title: string; state: StepState; body: ReactNode }[] = [
     {
       key: 'goal', title: '研究目标', state: 'seal',
@@ -81,24 +88,30 @@ function ScanTaskBar({ scan }: { scan: Scan }) {
     {
       key: 'plan', title: '工具计划', state: planStep,
       body: plan ? <>
-        <div><span className="ink-step-muted">选用来源 </span>{sourceTags(plan.sources)}</div>
-        {plan.executed_sources && <div><span className="ink-step-muted">实际执行来源 </span>
-          {plan.executed_sources.length ? sourceTags(plan.executed_sources) : '无'}</div>}
-        <div><span className="ink-step-muted">检索短语 </span>{plan.queries.map(query => <Tag key={query}>{query}</Tag>)}</div>
-        <div><span className="ink-step-muted">计划理由：</span>{plan.rationale}</div>
+        {tagGroup('选用来源', sourceNames(plan.sources))}
+        {plan.executed_sources && tagGroup('实际执行来源', sourceNames(plan.executed_sources))}
+        {tagGroup('检索短语', plan.queries)}
+        {plan.rationale && <details className="ink-scan-rationale">
+          <summary>计划理由</summary>
+          <p>{plan.rationale}</p>
+        </details>}
       </> : <span className="ink-step-muted">{running ? '正在生成检索计划…' : '本次扫描未记录检索计划'}</span>,
     },
     {
       key: 'progress', title: '论文 / 资讯进度', state: phaseStep(scan.phases, running && Boolean(plan)),
       body: (['papers', 'news'] as const).map(key => {
         const phase = scan.phases[key]
-        return <div key={key}>
-          {key === 'papers' ? '论文' : '资讯'}{' '}
-          <span className="ink-chip" data-tone={statusTone(phase.status)}>{labels[phase.status] ?? phase.status}{phase.status === 'running' && phase.progress !== undefined ? ' · ' + phase.progress + '%' : ''}</span>
-          {key === 'papers' && phase.candidates !== undefined && <> · 候选 <span className="ink-step-num">{phase.candidates}</span> 篇</>}
-          {phase.published !== undefined && <> · 新增 <span className="ink-step-num">{phase.published}</span> 条</>}
-          {phase.retrieval_note && <span className="ink-step-muted"> · {phase.retrieval_note}</span>}
-          {Boolean(phase.source_failures) && <> · <span className="ink-step-num">{phase.source_failures}</span> 个来源未更新</>}
+        return <div key={key} className="ink-step-field">
+          <div className="ink-step-tags">
+            <strong>{key === 'papers' ? '论文' : '资讯'}</strong>
+            <span className="ink-chip" data-tone={statusTone(phase.status)}>{labels[phase.status] ?? phase.status}{phase.status === 'running' && phase.progress !== undefined ? ' · ' + phase.progress + '%' : ''}</span>
+          </div>
+          {(phase.candidates !== undefined || phase.published !== undefined || Boolean(phase.source_failures)) && <div className="ink-step-tags">
+            {key === 'papers' && phase.candidates !== undefined && <span>候选 <span className="ink-step-num">{phase.candidates}</span> 篇</span>}
+            {phase.published !== undefined && <span>新增 <span className="ink-step-num">{phase.published}</span> 条</span>}
+            {Boolean(phase.source_failures) && <span><span className="ink-step-num">{phase.source_failures}</span> 个来源未更新</span>}
+          </div>}
+          {phase.retrieval_note && <span className="ink-step-muted">{phase.retrieval_note}</span>}
         </div>
       }),
     },
@@ -121,6 +134,7 @@ function ScanTaskBar({ scan }: { scan: Scan }) {
     <div className="ink-scan-rail" aria-hidden="true">{running && <span className="ink-scan-sweep" />}</div>
     <header className="ink-scan-head">
       <strong>最近一次扫描</strong>
+      {scan.scheduled_for && <Tag>定时</Tag>}
       <span className="ink-chip" data-tone={statusTone(scan.status)}>{labels[scan.status] ?? scan.status}</span>
       {!expanded && <span className="ink-scan-summary">{phaseSummary(scan)}</span>}
       {!running && !failed && <Button type="text" size="small" className="ink-scan-toggle" aria-expanded={expanded}
@@ -178,7 +192,7 @@ export default function RadarFeedPage() {
   const scan = useQuery({
     queryKey: ['radar-scan'],
     queryFn: () => api<Scan | null>('/api/member/radar/scans/latest'),
-    refetchInterval: query => active(query.state.data?.status) ? 2000 : false,
+    refetchInterval: query => active(query.state.data?.status) ? 2000 : managed ? 30_000 : false,
   })
   const start = useMutation({
     mutationFn: () => api<Scan>('/api/member/radar/run-now', buildRunScanInit(goal, managed ? includeNews : undefined)),

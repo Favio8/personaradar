@@ -55,7 +55,7 @@ def test_run_now_optional_body_reuse_and_conflict(monkeypatch):
     latest = Mock(return_value=None)
     monkeypatch.setattr(radar_scan, "find_scan", latest)
 
-    def create(session, kind, chat_id, parameters):
+    def create(session, kind, chat_id, parameters, **_schedule):
         job = pending_job(**parameters)
         latest.return_value = job
         return job

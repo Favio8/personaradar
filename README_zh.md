@@ -24,7 +24,7 @@ PersonaRadar 主动追踪你关注方向的新论文和科研资讯。
 
 ## Windows 用户从这里开始
 
-1. 双击 `PersonaRadar-0.2.4-Windows-x64-Setup.exe`，从「PersonaRadar 独立版」快捷方式打开。
+1. 双击 [PersonaRadar-0.2.7-Windows-x64-Setup.exe](https://github.com/Favio8/personaradar/releases/tag/v0.2.7)，从「PersonaRadar 独立版」快捷方式打开。
 2. 工作台会检测本机已有的 Ollama 模型。模型缺失时，可点击「下载官方模型」准备文本与视觉模型（合计约 3.4 GB）。
 3. 保存研究兴趣或确认画像，回到「论文推送」输入研究目标。打开精读笔记，点击证据返回对应 PDF 页。
 

@@ -463,6 +463,7 @@ def supervise(data, state, parent):
         os.environ["PERSONARADAR_MODEL_HOST"] = os.environ["OLLAMA_BASE_URL"]
         from sqlalchemy import select
         from app.db.models import JobRun, JobStatus
+        from app.db.models_zotero import ZoteroExport
         from app.db.session import SessionLocal
         from app.services.jobs import mark_job_failed
         from app.services.single_user import LOCAL_CHAT
@@ -495,6 +496,22 @@ def supervise(data, state, parent):
                 from app.workers.tasks import personalized_lock_key
 
                 r.delete(personalized_lock_key(LOCAL_CHAT))
+            translations = session.scalars(
+                select(JobRun).where(
+                    JobRun.kind == "abstract_translation",
+                    JobRun.chat_id == LOCAL_CHAT,
+                    JobRun.status == JobStatus.RUNNING,
+                )
+            )
+            for job in translations:
+                mark_job_failed(job, "上次退出工作台时翻译中断，请重试。")
+            for export in session.scalars(select(ZoteroExport).where(
+                ZoteroExport.note_context.is_not(None), ZoteroExport.status == "running"
+            )):
+                export.status = "partial" if export.item_key else "failed"
+                export.retryable = True
+                export.error_code = "worker_interrupted"
+                export.error_message = "上次退出时 Zotero 入库中断，重试可继续补写。"
         stage("正在连接论文工作台")
         api = start("api", [*python, "api"])
         worker = start("worker", [*python, "worker"])

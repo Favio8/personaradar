@@ -43,6 +43,7 @@ class SearchCommand(BaseModel):
     keywords: list[str] = Field(min_length=1, max_length=20)
     match_mode: Literal["all", "any"] = "all"
     mode: Literal["library", "online"] = "library"
+    search_strategy: Literal["keyword", "profile"] = "keyword"
     sources: list[Literal["arxiv", "openalex", "semantic_scholar", "pubmed"]] = Field(
         default_factory=list
     )

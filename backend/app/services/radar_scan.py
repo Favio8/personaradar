@@ -30,6 +30,7 @@ SCAN_KIND = "radar_scan"
 QUEUE_TIMEOUT = 600
 SCAN_TIMEOUT = 1500
 PHASES = ("papers", "news")
+ACTIVE_SCAN_STATES = {"queued", "waiting_for_worker", "running"}
 
 
 class ScanGoalConflictError(ValueError):
@@ -41,6 +42,16 @@ class ScanGoalConflictError(ValueError):
 
 def normalize_goal(goal: str | None) -> str:
     return " ".join((goal or "").split())
+
+
+def scan_profile_ready(snapshot: dict[str, Any]) -> bool:
+    return bool(snapshot.get("confirmed_directions")) or any(
+        snapshot.get(layer, {}).get("directions") for layer in ("explicit", "inferred", "temporary")
+    )
+
+
+def lock_workspace_scans(session: Session) -> None:
+    session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(SCAN_KIND, 0))))
 
 
 def build_profile_input_snapshot(session: Session, open_id: str) -> dict[str, Any]:
@@ -126,6 +137,7 @@ def scan_payload(job: JobRun, session: Session | None = None) -> dict[str, objec
         "plan": job.result.get("plan"),
         "status": status,
         "created_at": job.created_at,
+        "scheduled_for": job.scheduled_for,
         "started_at": job.started_at,
         "finished_at": job.finished_at,
         "phases": phases,
@@ -151,11 +163,13 @@ def request_scan(
     goal: str | None = None,
     include_news: bool = True,
     profile_snapshot: dict[str, Any] | None = None,
+    scheduled_for: datetime | None = None,
+    dedupe_key: str | None = None,
 ) -> tuple[JobRun, bool]:
     norm_goal = normalize_goal(goal)
-    session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(SCAN_KIND, 0))))
+    lock_workspace_scans(session)
     latest = find_scan(session, account_id)
-    if latest and scan_status(latest) in {"queued", "waiting_for_worker", "running"}:
+    if latest and scan_status(latest) in ACTIVE_SCAN_STATES:
         active_goal = normalize_goal(str(latest.parameters.get("goal") or ""))
         if active_goal == norm_goal and include_news == latest.parameters.get("include_news", True):
             return latest, False
@@ -170,6 +184,8 @@ def request_scan(
             "include_news": include_news,
             "profile_snapshot": profile_snapshot or {},
         },
+        scheduled_for=scheduled_for,
+        dedupe_key=dedupe_key,
     )
     job.celery_task_id = job.id
     return job, True

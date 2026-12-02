@@ -7,7 +7,8 @@ import { useAppearance, type Palette, type Motion } from '../components/appearan
 import { api } from '../api'
 import LocalModelSetup from '../components/LocalModelSetup'
 import DesktopUpdateDetails from '../components/DesktopUpdateDetails'
-import { isTauriDesktop, probeLocalServices } from '../desktopBridge'
+import DailyScanSettings from '../components/DailyScanSettings'
+import { isManagedWorkspace, isTauriDesktop, probeLocalServices } from '../desktopBridge'
 import { collectionOptions, loadZoteroCollections, zoteroModeLabel, zoteroReasonText } from '../components/zoteroDisplay'
 import type { ZoteroCollectionsResponse, ZoteroMode, ZoteroSettings } from '../types'
 
@@ -194,7 +195,7 @@ function ZoteroConnection({ data }: { data: Connections }) {
       } /></Form.Item>
       {mode === 'local' && <p>本地服务地址 <code>{data.zotero_local_base_url}</code></p>}
       {mode === 'web' && <>
-        <Alert type="info" title="归档时，论文元数据和精读笔记将发送至所选 Zotero Web 个人库。" />
+        <Alert type="info" title="归档时，论文元数据、笔记和可下载的 PDF 将发送至所选 Zotero Web 个人库。" />
         <Form.Item name="library_id" label="个人库 ID" rules={required}><Input inputMode="numeric" /></Form.Item>
         <Form.Item name="api_key" label="Zotero Web API Key"><Input.Password autoComplete="new-password" placeholder={data.zotero_key_set ? '已配置，留空保留当前密钥' : '输入个人库密钥'} /></Form.Item>
       </>}
@@ -250,7 +251,9 @@ export default function RadarSettingsPage() {
     {settings.error && isTauriDesktop() && <DesktopDiagnostics />}
     {data && <Tabs destroyOnHidden activeKey={['general','appearance','connections'].includes(tab) ? tab : 'general'}
       onChange={key => setParams(key === 'general' ? {} : { tab: key }, { replace: true })} items={[
-      { key: 'general', label: '通用', children: <GeneralSettings /> },
+      { key: 'general', label: '通用', children: <div className="radar-panel">
+        <GeneralSettings />{isManagedWorkspace() && <DailyScanSettings />}
+      </div> },
       { key: 'appearance', label: '外观', children: <AppearanceSettings /> },
       { key: 'connections', label: '连接', children: <div className="radar-panel"><LocalModelSetup /><ModelSettings data={data} /><ZoteroConnection data={data} /><ServiceStatus /></div> },
     ]} />}

@@ -97,13 +97,17 @@ test('long paper cards stay within their pane and save into the selected subcoll
     },
   })
   let target: string | undefined
+  let recommendationId: number | undefined
   const receipt = {
     export_id: 'saved', status: 'succeeded', collection_key: 'NESTED',
     collection_path: '研究 / 记忆系统', paper_id: 7, item_key: 'ITEM', note_key: 'NOTE',
+    recommendation_note_key: 'REASON', notes_expected: 2,
+    pdf_status: 'saved', pdf_attachment_key: 'PDF',
     created_at: '2026-12-02T09:00:00Z',
   }
   await page.route('**/api/member/papers/7/zotero', async route => {
     target = route.request().postDataJSON().collection_key
+    recommendationId = route.request().postDataJSON().recommendation_id
     await route.fulfill({ json: receipt })
   })
   await page.route('**/api/member/zotero/exports', route => route.fulfill({ json: { items: target ? [receipt] : [] } }))
@@ -124,7 +128,80 @@ test('long paper cards stay within their pane and save into the selected subcoll
   await expect(dialog.getByText('研究 / 记忆系统', { exact: true })).toBeVisible()
   await dialog.getByRole('button', { name: '保存到所选分类' }).click()
   await expect(card.getByText('研究 / 记忆系统', { exact: true })).toBeVisible()
+  await expect(card.getByText(/已入库.*2 份笔记/)).toBeVisible()
+  await expect(card.getByText('PDF 已附入')).toBeVisible()
   expect(target).toBe('NESTED')
+  expect(recommendationId).toBe(1)
+
+  let requests = 0
+  const original = 'We used an external memory. The system was tested on 32 tasks.'
+  const translation = '我们使用了外部记忆。该系统在 32 项任务上进行了测试。'
+  await page.route('**/api/member/radar/abstracts/1', route => {
+    if (route.request().method() === 'POST') requests++
+    return route.fulfill({ json: {
+      original, source_hash: 'source-v1', status: requests ? 'completed' : 'not_requested',
+      translation: requests ? translation : null, error: null,
+    } })
+  })
+  await card.getByRole('button', { name: '查看中英文摘要' }).click()
+  const drawer = page.getByRole('dialog', { name: '完整摘要' })
+  await expect(drawer.getByText(original)).toBeVisible()
+  await expect(drawer.getByText(translation)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(drawer).toHaveCount(0)
+  await card.getByRole('button', { name: '查看中英文摘要' }).click()
+  await expect(drawer.getByText(translation)).toBeVisible()
+  expect(requests).toBe(1)
+})
+
+test('daily scan preferences can be enabled with a time and optional news', async ({ page }) => {
+  await setup(page)
+  let saved: unknown
+  await page.route('**/api/member/radar/scan-schedule', route => {
+    if (route.request().method() === 'PUT') saved = route.request().postDataJSON()
+    return route.fulfill({ json: {
+      enabled: Boolean(saved), time_of_day: saved ? '08:15' : '09:00', include_news: Boolean(saved),
+      timezone: 'Asia/Shanghai', next_run_at: saved ? '2026-12-03T08:15:00+08:00' : null, due: false,
+    } })
+  })
+  await page.goto('/settings')
+  await page.getByRole('checkbox', { name: '每天自动扫描论文' }).check()
+  await page.getByLabel('执行时间', { exact: true }).fill('08:15')
+  await page.getByRole('checkbox', { name: '同时扫描资讯' }).check()
+  await page.getByRole('button', { name: '保存定时扫描' }).click()
+  await expect(page.getByText(/下次执行.*08:15/)).toBeVisible()
+  expect(saved).toEqual({ enabled: true, time_of_day: '08:15', include_news: true })
+})
+
+test('topic search sends the chosen strategy and displays the profile match', async ({ page }) => {
+  await setup(page, '', {
+    '/api/member/research-updates/meta': { search_enabled: true },
+    '/api/member/paper-searches/options': { keywords: [] },
+    '/api/member/current-focus': { active: false, keywords: [], revision: 0 },
+  })
+  const strategies: string[] = []
+  await page.route('**/api/member/paper-searches', async route => {
+    strategies.push(route.request().postDataJSON().search_strategy)
+    await route.fulfill({ json: { id: String(strategies.length) } })
+  })
+  await page.route('**/api/member/paper-searches/*?*', route => route.fulfill({ json: {
+    id: String(strategies.length), status: 'completed', progress: 100, error: null,
+    groups: [['Memory']], diagnostics: [], page: 1, page_size: 20, total: 1,
+    search_strategy: strategies.at(-1),
+    items: [{ id: 12, title: 'Memory in retrieval-augmented generation', url: 'https://arxiv.org/abs/2601.00012',
+      year: 2026, source: 'arxiv', abstract: 'Original abstract.', profile_match_reason: '匹配「个人知识库」 · 检索增强' }],
+  } }))
+  await page.goto('/search')
+  await expect(page.getByRole('radio', { name: '结合科研画像' })).toBeChecked()
+  const keywords = page.getByRole('combobox', { name: '检索关键词' })
+  await keywords.fill('Memory')
+  await keywords.press('Enter')
+  await page.getByRole('button', { name: '开始检索' }).click()
+  await expect(page.getByText('匹配「个人知识库」 · 检索增强')).toBeVisible()
+  await page.getByRole('radio', { name: '严格关键词' }).check()
+  await page.getByRole('button', { name: '开始检索' }).click()
+  await expect.poll(() => strategies).toEqual(['profile', 'keyword'])
+  await expect(page.getByText('匹配「个人知识库」 · 检索增强')).toHaveCount(0)
 })
 
 test('tray exposes the main actions and checks without starting a download', async ({ page }) => {
@@ -144,4 +221,35 @@ test('tray exposes the main actions and checks without starting a download', asy
   await expect(page.getByText('新版本 0.2.5')).toBeVisible()
   await expect(page.getByText('改进分类保存')).toBeVisible()
   await expect(page.getByRole('button', { name: '下载 Windows 安装包' })).toBeVisible()
+})
+
+test('the scan timeline wraps long tags within each responsive step', async ({ page }) => {
+  const rationale = '这是基于科研画像整理的完整计划理由。'.repeat(22)
+  await setup(page, '', {
+    '/api/member/radar/scans/latest': {
+      id: 'layout-scan', status: 'partial',
+      plan: {
+        sources: ['arxiv', 'semantic_scholar'],
+        executed_sources: ['arxiv', 'arxiv_rss', 'semantic_scholar', 'crossref'],
+        queries: ['LLM lightweight memory system architecture', 'UnbrokenEnglishQuery'.repeat(15)],
+        rationale, model: 'provider/' + 'LongModelIdentifier'.repeat(12), lookback_days: 30,
+      },
+      phases: { papers: { status: 'partial', candidates: 6, published: 2,
+        retrieval_note: 'arXiv 检索暂无可用结果，已查询 arXiv 公告和 Crossref。' },
+      news: { status: 'skipped' } },
+    },
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '查看过程' }).click()
+  const steps = page.locator('.ink-scan-steps')
+  await expect(steps.getByText(rationale)).toBeHidden()
+  for (const width of [390, 960, 1120, 1440]) {
+    await page.setViewportSize({ width, height: 800 })
+    await expect.poll(() => steps.locator('> li').evaluateAll(items => items
+      .flatMap(step => [...step.querySelectorAll('.ant-tag, .ink-model-tag, .ink-step-field')]
+        .map(child => child.getBoundingClientRect().right - step.getBoundingClientRect().right))
+      .every(delta => delta <= 1))).toBe(true)
+  }
+  await steps.getByText('计划理由', { exact: true }).click()
+  await expect(steps.getByText(rationale)).toBeVisible()
 })

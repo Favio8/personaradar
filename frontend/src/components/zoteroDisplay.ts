@@ -33,9 +33,12 @@ export function zoteroExportStatusMeta(status: ZoteroExportStatus) {
   }[status]
 }
 
-export function buildZoteroExportInit(collectionKey: string | undefined, idempotencyKey: string): RequestInit {
+export function buildZoteroExportInit(collectionKey: string | undefined, idempotencyKey: string, recommendationId?: number): RequestInit {
   const init: RequestInit = { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey } }
-  if (collectionKey?.trim()) init.body = JSON.stringify({ collection_key: collectionKey.trim() })
+  const target = collectionKey?.trim()
+  if (target || recommendationId !== undefined) init.body = JSON.stringify({
+    collection_key: target || undefined, recommendation_id: recommendationId,
+  })
   return init
 }
 

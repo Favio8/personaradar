@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -19,6 +20,14 @@ from app.db.models import (
 )
 from app.db.models_paper_insights import PaperDocument
 from app.db.session import get_db
+from app.services.abstract_translation import (
+    ABSTRACT_QUEUE_TIMEOUT,
+    find_translation,
+    request_translation,
+    translation_dispatch_failed,
+    translation_payload,
+)
+from app.services.daily_scan import DailyScanInput, preferences_payload, save_preferences
 from app.services.jobs import mark_job_failed
 from app.services.llm_service import (
     LlmConfigurationError,
@@ -36,9 +45,10 @@ from app.services.radar_scan import (
     find_scan,
     request_scan,
     scan_payload,
+    scan_profile_ready,
 )
 from app.services.zotero_client import render_child_note_html
-from app.workers.radar_tasks import run_workspace_scan
+from app.workers.radar_tasks import run_paper_abstract_translation, run_workspace_scan
 
 router = APIRouter(prefix="/api/member/radar", tags=["personal-workspace"])
 Member = Annotated[MemberPrincipal, Depends(require_member)]
@@ -48,6 +58,47 @@ Db = Annotated[Session, Depends(get_db)]
 class RunScanRequest(BaseModel):
     goal: str | None = Field(default=None, max_length=500)
     include_news: bool | None = None
+
+
+def _abstract_paper(session: Session, principal: MemberPrincipal, rec_id: int) -> Paper:
+    if not get_settings().single_user_mode:
+        raise HTTPException(404, "未找到这篇推送")
+    paper = session.scalar(
+        select(Paper)
+        .join(MemberRecommendation, Paper.id == MemberRecommendation.paper_id)
+        .join(MemberProfile, MemberProfile.id == MemberRecommendation.member_profile_id)
+        .where(
+            MemberRecommendation.id == rec_id,
+            MemberRecommendation.status == "pushed",
+            MemberProfile.open_id == principal.open_id,
+        )
+    )
+    if paper is None:
+        raise HTTPException(404, "未找到这篇推送")
+    return paper
+
+
+@router.get("/abstracts/{rec_id}")
+def get_abstract(rec_id: int, principal: Member, session: Db) -> dict[str, object]:
+    paper = _abstract_paper(session, principal, rec_id)
+    return translation_payload(paper, find_translation(session, paper), datetime.now(UTC))
+
+
+@router.post("/abstracts/{rec_id}", status_code=202)
+def translate_abstract(rec_id: int, principal: Member, session: Db) -> dict[str, object]:
+    paper = _abstract_paper(session, principal, rec_id)
+    now = datetime.now(UTC)
+    job, attempt = request_translation(session, paper, now)
+    session.commit()
+    if job and attempt:
+        try:
+            run_paper_abstract_translation.apply_async(
+                args=[job.id, attempt], task_id=attempt, expires=ABSTRACT_QUEUE_TIMEOUT, retry=False
+            )
+        except (OperationalError, OSError):
+            translation_dispatch_failed(session, job.id, attempt)
+        session.refresh(job)
+    return translation_payload(paper, job, datetime.now(UTC))
 
 
 @router.get("/readings/{rec_id}/{asset}")
@@ -115,14 +166,7 @@ def run_now(
             ) from exc
         raise HTTPException(503, str(exc)) from exc
     snapshot = build_profile_input_snapshot(session, principal.open_id)
-    if (
-        settings.desktop_managed
-        and not snapshot.get("confirmed_directions")
-        and not any(
-            snapshot.get(layer, {}).get("directions")
-            for layer in ("explicit", "inferred", "temporary")
-        )
-    ):
+    if settings.desktop_managed and not scan_profile_ready(snapshot):
         raise HTTPException(422, "请先在「动态科研画像」保存研究兴趣或确认一个研究方向。")
     try:
         job, created = request_scan(
@@ -166,6 +210,26 @@ def run_now(
 def latest_scan(principal: Member, session: Db) -> dict[str, object] | None:
     job = find_scan(session, principal.account_id)
     return scan_payload(job, session) if job else None
+
+
+@router.get("/scan-schedule")
+def get_scan_schedule(principal: Member, session: Db) -> dict[str, object]:
+    settings = get_settings()
+    if not settings.desktop_managed or not settings.single_user_mode:
+        raise HTTPException(404, "定时扫描适用于独立版工作台")
+    return preferences_payload(session, settings, principal.account_id, datetime.now(UTC))
+
+
+@router.put("/scan-schedule")
+def update_scan_schedule(
+    payload: DailyScanInput, principal: Member, session: Db
+) -> dict[str, object]:
+    settings = get_settings()
+    if not settings.desktop_managed or not settings.single_user_mode:
+        raise HTTPException(404, "定时扫描适用于独立版工作台")
+    now = datetime.now(UTC)
+    save_preferences(session, settings, payload, now)
+    return preferences_payload(session, settings, principal.account_id, now)
 
 
 @router.get("/scans/{scan_id}")

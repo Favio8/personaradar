@@ -15,6 +15,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -76,11 +77,18 @@ class ZoteroExport(Base):
     dedupe_key: Mapped[str] = mapped_column(String(128), index=True)
     note_version: Mapped[str] = mapped_column(String(64), default="v1", server_default="v1")
     note_html: Mapped[str | None] = mapped_column(Text)
+    note_context: Mapped[dict[str, object] | None] = mapped_column(JSONB)
+    recommendation_note_html: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(
         String(16), default="queued", server_default="queued", index=True
     )
     item_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     note_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    recommendation_note_key: Mapped[str | None] = mapped_column(String(64))
+    pdf_status: Mapped[str | None] = mapped_column(String(16))
+    pdf_attachment_key: Mapped[str | None] = mapped_column(String(64))
+    pdf_md5: Mapped[str | None] = mapped_column(String(32))
+    pdf_detail: Mapped[str | None] = mapped_column(Text)
     retryable: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
