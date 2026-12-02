@@ -311,7 +311,7 @@ def enqueue_paper_export(
         .limit(1)
     )
     if existing is None and trigger == "manual":
-        # A save from before paired notes can add its PDF to the same Zotero item.
+        # Upgrade an old receipt on the existing item, regardless of PDF state.
         existing = session.scalar(
             query.where(
                 ZoteroExport.paper_id == paper.id,
@@ -324,11 +324,26 @@ def enqueue_paper_export(
                 ZoteroExport.status.in_(("succeeded", "partial")),
             ).order_by(ZoteroExport.created_at.desc()).limit(1)
         )
+        if existing is not None:
+            if existing.note_html and existing.note_key:
+                context["legacy_note"] = {"key": existing.note_key, "html": existing.note_html}
+            existing.note_context = context
+            existing.note_version = version
+            existing.dedupe_key = dedupe
+            existing.recommendation_note_html = reason_html
+            existing.note_key = existing.note_html = None
     if existing is not None:
         if existing.status not in {"partial", "succeeded"}:
             return existing, False
+        needs_notes = existing.note_context is not None and (
+            not existing.note_key or not existing.recommendation_note_key
+        )
         if existing.status == "succeeded":
-            if trigger == "auto" and existing.pdf_status in {"saved", "unavailable"}:
+            if (
+                trigger == "auto"
+                and not needs_notes
+                and existing.pdf_status in {"saved", "unavailable"}
+            ):
                 return existing, False
             if (
                 existing.pdf_status == "saved" and existing.pdf_attachment_key
@@ -337,10 +352,12 @@ def enqueue_paper_export(
                     existing.pdf_attachment_key, existing.item_key, existing.pdf_md5
                 )
             ):
-                return existing, False
-            if existing.pdf_status == "saved":
+                if not needs_notes:
+                    return existing, False
+            elif existing.pdf_status == "saved":
                 existing.pdf_attachment_key = existing.pdf_md5 = None
-        if existing.pdf_status != "saved" or existing.status == "succeeded":
+                existing.pdf_status = "pending"
+        if existing.pdf_status != "saved":
             existing.pdf_status, existing.pdf_detail = "pending", None
         existing.status = "queued"
         existing.retryable = False
@@ -438,11 +455,20 @@ def _write_paired_notes(
                 ZoteroExport.note_version == row.note_version, ZoteroExport.note_key.is_not(None),
             ).limit(1)
         )
-        row.note_key = prior.note_key if prior else client.create_child_note(
-            parent_item_key=str(row.item_key),
-            note_html=row.note_html,
-            write_token=_note_token(row, "reading", row.note_version),
-        )
+        if prior:
+            row.note_key = prior.note_key
+        else:
+            legacy = (row.note_context or {}).get("legacy_note")
+            if isinstance(legacy, dict) and client.update_generated_child_note(
+                key=legacy["key"], parent_item_key=str(row.item_key),
+                original_html=legacy["html"], note_html=row.note_html,
+            ):
+                row.note_key = legacy["key"]
+            else:
+                row.note_key = client.create_child_note(
+                    parent_item_key=str(row.item_key), note_html=row.note_html,
+                    write_token=_note_token(row, "reading", row.note_version),
+                )
         session.commit()
         row = session.execute(locked_query).scalar_one()
     return row

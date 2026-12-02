@@ -616,35 +616,76 @@ def test_pdf_only_retry_preserves_already_written_notes(session, paper, monkeypa
     assert enqueue_paper_export(session, settings, **options) == (export, False)
 
 
-def test_existing_legacy_export_can_add_pdf_without_replacing_notes(session, paper, monkeypatch):
+@pytest.mark.parametrize(("has_pdf", "user_edited"), [(False, False), (True, False), (True, True)])
+def test_legacy_export_upgrades_notes_and_reuses_pdf(
+    session, paper, monkeypatch, has_pdf, user_edited,
+):
     settings = config("web")
     remote = PdfLibrary("web")
     client = ZoteroClient(settings, http_client=http_client(remote))
     member = MemberProfile(open_id="reader")
     session.add_all([paper, member])
     session.flush()
+    old_html = "<p>Old generated note: exact_match</p>"
+    zotero_html = "<p>My original note.</p>" if user_edited else old_html
+    body = b"%PDF-1.7\nsynthetic"
+    checksum = hashlib.md5(body, usedforsecurity=False).hexdigest()
     remote.items.update({
         "PARENT": {"key": "PARENT", "version": 3, "data": {"collections": ["AI"]}},
         "LEGACY": {"key": "LEGACY", "version": 3, "data": {
-            "itemType": "note", "parentItem": "PARENT", "note": "<p>My original note.</p>",
+            "itemType": "note", "parentItem": "PARENT", "note": zotero_html,
         }},
     })
+    if has_pdf:
+        remote.items["PDF"] = {"key": "PDF", "version": 3, "data": {
+            "itemType": "attachment", "parentItem": "PARENT", "linkMode": "imported_url",
+            "contentType": "application/pdf", "md5": checksum,
+        }}
     old = ZoteroExport(
         member_profile_id=member.id, paper_id=paper.id, mode="web", library_id="123",
         collection_key="AI", dedupe_key="legacy", item_key="PARENT", note_key="LEGACY",
-        status="succeeded",
+        status="succeeded", note_html=old_html,
+        pdf_status="saved" if has_pdf else None,
+        pdf_attachment_key="PDF" if has_pdf else None, pdf_md5=checksum if has_pdf else None,
     )
     session.add(old)
     session.commit()
     monkeypatch.setattr(
         zotero_attachment, "resolve_export_pdf",
-        lambda *_: (b"%PDF-1.7\nsynthetic", "https://arxiv.org/pdf/2401.00001"),
+        lambda *_: (body, "https://arxiv.org/pdf/2401.00001"),
     )
-    queued, created = enqueue_paper_export(
-        session, settings, member_profile_id=member.id, paper=paper,
-        decision_snapshot=None, client=client,
-    )
+    options = dict(member_profile_id=member.id, paper=paper, decision_snapshot=None, client=client)
+    queued, created = enqueue_paper_export(session, settings, **options)
     assert queued.id == old.id and created
     execute_zotero_export(session, settings, queued.id, client=client)
-    assert queued.pdf_status == "saved" and export_payload(queued)["notes_expected"] == 1
-    assert [key for key, _ in remote.writes] == ["PDF"]
+    assert queued.status == "succeeded" and queued.pdf_status == "saved"
+    assert queued.pdf_attachment_key == "PDF" and queued.recommendation_note_key == "REASON"
+    assert export_payload(queued)["notes_expected"] == 2
+    reading_key = "NOTE" if user_edited else "LEGACY"
+    assert queued.note_key == reading_key
+    reading = remote.items[reading_key]["data"]["note"]
+    assert reading.startswith("<h1>阅读笔记</h1>") and "一句话总结" in reading
+    assert "exact_match" not in reading
+    assert queued.note_context["legacy_note"]["html"] == old_html
+    if user_edited:
+        assert remote.items["LEGACY"]["data"]["note"] == zotero_html
+    expected_writes = ["REASON"] + (["NOTE"] if user_edited else []) + ([] if has_pdf else ["PDF"])
+    assert [key for key, _ in remote.writes] == expected_writes
+    assert remote.uploads == (0 if has_pdf else 1)
+    assert enqueue_paper_export(session, settings, **options) == (queued, False)
+
+
+def test_retried_note_upgrade_recognizes_zotero_serialization():
+    library = Library("web")
+    library.items["LEGACY"] = {"version": 3, "data": {
+        "itemType": "note", "parentItem": "PARENT",
+        "note": '<div data-schema-version="9"><h2>Motivation &amp; Gap</h2>\n'
+                '<p><a href="https://example.org" rel="noopener noreferrer nofollow">Paper</a></p>'
+                "\n</div>",
+    }}
+    library.patch_status = 412
+    client = ZoteroClient(config("web"), http_client=http_client(library))
+    assert client.update_generated_child_note(
+        key="LEGACY", parent_item_key="PARENT", original_html="<p>Old note</p>",
+        note_html='<h2>Motivation & Gap</h2><p><a href="https://example.org">Paper</a></p>',
+    )

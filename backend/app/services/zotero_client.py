@@ -201,6 +201,20 @@ def _client_item_key(write_token: str) -> str:
     return "".join(alphabet[byte % len(alphabet)] for byte in digest[:8])
 
 
+def _published_note_matches(saved: Any, draft: str) -> bool:
+    if saved == draft:
+        return True
+    if not isinstance(saved, str):
+        return False
+    # Zotero's editor can wrap and reserialize a note as it is saved.
+    wrapped = re.fullmatch(r'<div data-schema-version="\d+">(.*)</div>', saved.strip(), re.S)
+    if not wrapped:
+        return False
+    body = re.sub(r">\r?\n(?=<)", ">", wrapped[1].strip())
+    body = re.sub(r'(<a href="[^"]*") rel="noopener noreferrer nofollow"', r"\1", body)
+    return html.unescape(body) == html.unescape(draft)
+
+
 class ZoteroClient:
     def __init__(
         self,
@@ -432,10 +446,51 @@ class ZoteroClient:
             if (
                 data.get("itemType") == "note"
                 and data.get("parentItem") == parent_item_key
-                and data.get("note") == note_html
+                and _published_note_matches(data.get("note"), note_html)
             ):
                 return key
             raise
+
+    def update_generated_child_note(
+        self, *, key: str, parent_item_key: str, original_html: str, note_html: str
+    ) -> bool:
+        """Reuse an unchanged generated note without overwriting the reader's edits."""
+        url = self.base + "/items/" + key
+
+        def read_child() -> tuple[dict[str, Any], int | None]:
+            try:
+                item = _json(self._request("GET", url, missing="readback_mismatch"))
+            except ZoteroClientError as exc:
+                if exc.code != "readback_mismatch":
+                    raise
+                return {}, None
+            data = item.get("data", {})
+            if (
+                data.get("itemType") != "note"
+                or data.get("parentItem") != parent_item_key
+                or data.get("deleted")
+            ):
+                return {}, None
+            return data, item.get("version")
+
+        data, version = read_child()
+        if _published_note_matches(data.get("note"), note_html):
+            return True
+        if data.get("note") != original_html or not isinstance(version, int):
+            return False
+        try:
+            self._request(
+                "PATCH",
+                url,
+                headers={"If-Unmodified-Since-Version": str(version)},
+                json={"note": note_html},
+            )
+        except ZoteroClientError as exc:
+            if exc.code != "version_conflict":
+                raise
+            data, _ = read_child()
+            return _published_note_matches(data.get("note"), note_html)
+        return True
 
     @staticmethod
     def _is_pdf_child(data: dict[str, Any], parent_item_key: str) -> bool:
