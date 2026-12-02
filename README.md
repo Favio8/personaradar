@@ -20,24 +20,13 @@ PersonaRadar tracks recent papers and research news across the topics you follow
 It surfaces relevance scores, reasons, and Chinese summaries so you can decide where to spend your reading time.
 Likes, dislikes, and searches update a three-layer research profile that shapes future recommendations.
 
-> The personal desktop workspace uses local MiniCPM for goal planning, profile drafts and evidence-based paper review. Confirmed research profiles guide scans. Must-Read papers keep a local PDF and reading note and can be filed in a selected writable Zotero collection. See the [reproduction guide](docs/demo-guide.zh.md).
-
 ## Start here on Windows
 
-1. Run [PersonaRadar-0.2.7-Windows-x64-Setup.exe](https://github.com/Favio8/personaradar/releases/tag/v0.2.7) and open **PersonaRadar 独立版**.
+1. Download the Windows x64 installer from [GitHub Releases](https://github.com/Favio8/personaradar/releases/latest) and open **PersonaRadar 独立版**.
 2. The app can use existing Ollama models. If the required models are missing, select **下载官方模型** to download the text and vision models (about 3.4 GB together).
 3. Save your interests, enter a goal under **论文推送**, and start a scan. Open a reading note and follow its evidence to the cited PDF page.
 
-The installer includes the local database, queue, worker and CPU inference runtime. Upgrades and uninstall preserve your workspace in `%LOCALAPPDATA%\cn.personaradar.standalone\workspace`. See the [desktop guide](desktop/distribution/README.zh.md) and [distribution terms](desktop/distribution/DISTRIBUTION.zh.md).
-
-## 🧭 Why PersonaRadar?
-
-| Common friction | PersonaRadar today | Competition roadmap |
-| --- | --- | --- |
-| Keyword feeds turn every match into reading material | Profile-aware screening produces a shorter list with reasons and a digest of papers and news. | Evidence determines whether a paper deserves a deep read. |
-| A saved query ignores changing interests | Explicit interests, inferred preferences, and recent searches shape later scans. | Each high-value recommendation shows the profile signals and evidence behind it. |
-| Hosted inference can send research context to a third party | A verified local model endpoint keeps inference inputs on the machine. Source discovery still makes outbound requests. | The Zotero adapter uses local writes by default. Remote delivery requires a chosen destination. |
-| Papers disappear into a feed after being read | The workspace keeps recommendation history and records feedback. | Save a paper and its reading note to a chosen Zotero collection. Receive a digest link or a high-priority Feishu card. |
+The installer includes the local database, queue, worker and inference runtime. Check for updates from Settings or the system tray. Installing an update preserves your workspace in `%LOCALAPPDATA%\cn.personaradar.standalone\workspace`. See the [desktop guide](desktop/distribution/README.zh.md) and [distribution terms](desktop/distribution/DISTRIBUTION.zh.md).
 
 ## 🧩 Agent workflow
 
@@ -53,15 +42,15 @@ flowchart LR
   F --> P
 ```
 
-The workspace records source choices, model tags, eligibility and page-level observations. A legible abstract can still qualify for a digest when the table rows are missing. [Public-paper reproduction guide](docs/demo-guide.zh.md)
+The workspace records which sources it searched and why it recommended each paper. Must-Read cards link to supporting pages in the paper PDF.
 
 ## ✨ Feature highlights
 
-- **Local-first workload.** Run the six-service Compose stack and point its Chat Completions client at an endpoint you control. OpenBMB publishes local weights for Ollama and llama.cpp. The PersonaRadar Ollama adapter and hardware acceptance matrix are tracked in the [PRD](docs/PRD.md).[^minicpm][^ollama]
-- **Three-layer research profile.** Edit explicit topics, inspect inferred interests and temporary focus, and follow recent activity under `/profile`.
-- **Readable recommendations.** The daily feed presents paper and news summaries, relevance, and reasons. The **🔥 Must-Read** card adds method, results, project fit, and page-level evidence.
-- **A destination for deep reads.** The Zotero export preserves bibliographic metadata and a linked reading note in a collection you choose.
-- **Web plus optional notifications.** The personal workspace opens without sign-in. A Feishu application sender and callback worker already exist for multi-user mode. Personal scans can send signed webhook cards or private app cards with feedback.
+- **Local inference.** PersonaRadar uses Ollama and MiniCPM to plan searches, organize your research profile, translate abstracts and examine paper evidence.[^minicpm][^ollama]
+- **Profile-aware search.** Search your library or online sources using confirmed directions, methods and exclusions. Results show why they match. A strict keyword mode is also available.
+- **Scheduled scans and bilingual abstracts.** Set a daily scan time and choose whether to include research news. Open a recommendation to read the original abstract and its Chinese translation side by side.
+- **Zotero archiving.** Choose a collection or subcollection to save the paper. PersonaRadar adds a structured reading note, a separate recommendation note and the PDF when available. Saving an existing item can add a missing PDF.
+- **Optional Feishu delivery.** Open the personal workspace without signing in and connect Feishu if you want to receive digest or recommendation cards.
 
 ## 🚀 5-minute quickstart
 
@@ -82,7 +71,7 @@ ollama run openbmb/minicpm5-2b:2b --think=false "Reply with LOCAL_OK."
 | Higher-memory experiment | MiniCPM4.1-8B Q4 is an optional llama.cpp candidate. Start a trial with **16 GB RAM** for CPU inference or **8 GB VRAM** for short-context GPU offload, then measure peak memory. Project end-to-end compatibility for this variant is unverified.[^eight] |
 | Vision evaluation | The official `openbmb/minicpm-v4.7:1b` Ollama tag is about **1.8 GB**. It was tested with one cropped table image on a Windows notebook with 32 GB RAM and CPU inference. It remains a standalone model test.[^vision] |
 
-> The default desktop models use the native Ollama API. The [reading verification guide](docs/demo-guide.zh.md) runs a full-versus-masked public-table comparison on your machine.
+The desktop installer can use the Ollama models you already have. Configure the model connection in Settings.
 
 ### 2. Configure the workspace
 
@@ -143,14 +132,6 @@ For the multi-user Feishu app, follow the linked setup guide, set `SINGLE_USER_M
 | [`backend/alembic/`](backend/alembic/) | PostgreSQL migrations |
 | [`frontend/src/`](frontend/src/) | React and Ant Design workspace |
 | [`docker-compose.yml`](docker-compose.yml) | Local stack and optional services |
-
-## 🗺️ Roadmap
-
-- [x] Sign-in-free personal workspace, on-demand scanning, scheduled ingestion, and recommendation history.
-- [x] Paper, news, and profile-event views with editable topics and feedback.
-- [ ] **M1** · Native Ollama adapter, MiniCPM query decisions, MiniCPM-V figure and table verification, and Must-Read cards.
-- [ ] **M2** · Zotero collection selection, one-click save, child reading notes, and opt-in auto-export.
-- **M3** · Personal Feishu delivery, receipt-bound callbacks and five executable demo stages. See [setup and acceptance](docs/demo-guide.zh.md).
 
 ## 🤝 Acknowledgments
 

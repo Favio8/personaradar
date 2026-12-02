@@ -11,7 +11,7 @@
   <img alt="OpenBMB MiniCPM" src="https://img.shields.io/badge/OpenBMB-MiniCPM-6D28D9?style=for-the-badge">
   <img alt="Ollama 本机模型冒烟测试" src="https://img.shields.io/badge/Ollama-Model%20Smoke%20Tested-262626?style=for-the-badge">
   <img alt="Docker Compose" src="https://img.shields.io/badge/Docker-Compose-2496ED?style=for-the-badge">
-  <a href="desktop/distribution/DISTRIBUTION.zh.md">Windows distribution terms</a>
+  <a href="desktop/distribution/DISTRIBUTION.zh.md">Windows 安装包使用条款</a>
 </p>
 
 <p align="center"><a href="#-5-分钟上手">快速启动</a> · <a href="#-智能体闭环">闭环架构</a> · <a href="docs/PRD.md">工程 PRD</a></p>
@@ -20,24 +20,13 @@ PersonaRadar 主动追踪你关注方向的新论文和科研资讯。
 相关性、推荐理由和中文速读帮你把有限的阅读时间留给更有价值的材料。
 喜欢、不感兴趣和主动检索会更新三层科研画像，影响后续推荐。
 
-> 桌面工作台使用本地 MiniCPM 规划检索、整理科研画像、复核精读证据。确认后的画像参与下一轮扫描；精读条目保存本地 PDF 与笔记，可自动归档到选定的可写 Zotero 子分类。操作与公开论文对照见[参赛演示手册](docs/demo-guide.zh.md)。
-
 ## Windows 用户从这里开始
 
-1. 双击 [PersonaRadar-0.2.7-Windows-x64-Setup.exe](https://github.com/Favio8/personaradar/releases/tag/v0.2.7)，从「PersonaRadar 独立版」快捷方式打开。
+1. 在 [GitHub Releases](https://github.com/Favio8/personaradar/releases/latest) 下载 Windows x64 安装包，从「PersonaRadar 独立版」快捷方式打开。
 2. 工作台会检测本机已有的 Ollama 模型。模型缺失时，可点击「下载官方模型」准备文本与视觉模型（合计约 3.4 GB）。
 3. 保存研究兴趣或确认画像，回到「论文推送」输入研究目标。打开精读笔记，点击证据返回对应 PDF 页。
 
-个人资料保存在 `%LOCALAPPDATA%\cn.personaradar.standalone\workspace`，升级与卸载保留数据。安装包、构建和分发说明见[桌面使用指南](desktop/distribution/README.zh.md)和[安装包使用条款](desktop/distribution/DISTRIBUTION.zh.md)。
-
-## 🧭 为什么需要 PersonaRadar？
-
-| 常见痛点 | PersonaRadar 当前能力 | 参赛路线 |
-| --- | --- | --- |
-| 关键词 RSS 把每次命中都变成待办 | 结合画像预筛候选，为留下的论文与资讯提供推荐理由。 | 用证据判断论文是否值得精读。 |
-| 固定查询跟不上课题变化 | 显式方向、推断兴趣和近期搜索影响后续扫描。 | 高价值推荐给出具体的画像命中依据与原文证据。 |
-| 云端推理可能接触科研上下文 | 连接经验证的本机模型端点时，推理输入留在本机。检索来源仍需发网络请求。 | Zotero 优先本地写入，外部交付由用户选择目的地。 |
-| 日报看完便找不到原文 | 工作台保留推荐记录和兴趣反馈。 | 将论文与精读笔记存入指定 Zotero 文件夹，或发送飞书汇总链接和高优论文卡片。 |
+可从设置页或系统托盘检查更新。覆盖升级会保留 `%LOCALAPPDATA%\cn.personaradar.standalone\workspace` 下的个人资料。安装和分发说明见[桌面使用指南](desktop/distribution/README.zh.md)和[安装包使用条款](desktop/distribution/DISTRIBUTION.zh.md)。
 
 ## 🧩 智能体工作流
 
@@ -53,15 +42,15 @@ flowchart LR
   F --> P
 ```
 
-可核查的表格读数绑定论文、页码、行和列。缺少数据行时，合格的摘要仍可进入速览。用户可回看实际检索来源、模型版本和分级理由。[公开论文复现流程](docs/demo-guide.zh.md)
+工作台记录实际检索来源和推荐理由。精读条目可从核验过的图表证据返回论文 PDF 的对应页。
 
 ## ✨ 功能亮点
 
-- **本地优先部署**。六个 Compose 服务连接你指定的 Chat Completions 端点。OpenBMB 提供可在 Ollama 和 llama.cpp 运行的权重，PersonaRadar 原生 Ollama 适配与硬件验收见 [PRD](docs/PRD.md)。[^minicpm][^ollama]
-- **三层动态科研画像**。在 `/profile` 编辑显式方向与关键词，查看推断兴趣、临时关注和近期行为权重。
-- **有理由的速读卡片**。现有推荐包含论文和资讯摘要、匹配分与理由。**🔥 值得精读** 卡片展示核心方法、实验结果、课题结合点与页码证据。
-- **精读材料归档**。Zotero 导出保留元数据与子笔记，并按用户选择存入对应 Collection。
-- **Web 与可选通知**。默认工作台单人免登录。多用户模式保留飞书 App 发送与卡片回调能力，单人扫描可发送签名 Webhook 卡片或带反馈的应用私聊卡片。
+- **本地模型推理**。使用 Ollama 和 MiniCPM 规划检索、整理科研画像、翻译摘要和核查论文证据。[^minicpm][^ollama]
+- **科研画像检索**。结合已确认的研究方向、方法和排除项检索已有论文库或联网查找。结果展示匹配理由，也可切换至严格关键词模式。
+- **定时扫描与双语摘要**。设置每日扫描时间，可同时扫描科研资讯。论文条目支持展开完整的原文摘要与中文译文。
+- **Zotero 归档**。选择分类或子分类后保存论文，随条目附上结构化阅读笔记、推荐理由和可取得的 PDF。已入库的条目也可补存缺失的 PDF。
+- **可选飞书通知**。个人工作台免登录，可按需配置飞书汇总或论文推荐卡片。
 
 ## 🚀 5 分钟上手
 
@@ -82,7 +71,7 @@ ollama run openbmb/minicpm5-2b:2b --think=false "Reply with LOCAL_OK."
 | 内存更充足的试验设备 | **MiniCPM4.1-8B Q4** 可作为 llama.cpp 试验项。CPU 路径可从 **16 GB RAM** 起步，短上下文 GPU 卸载可从 **8 GB 显存**起步，再实测峰值。本项目尚未完成该版本的全链路验收。[^eight] |
 | 精读视觉验证 | 官方 `openbmb/minicpm-v4.7:1b` 约 **1.8 GB**。已在 32 GB Windows 笔记本上用 CPU 验证单张论文表格裁剪图，已接入桌面扫描的证据核查。[^vision] |
 
-> 默认模型使用 Ollama 原生接口。公开表格的完整与缺行对照，以及本机执行命令，见[精读核验流程](docs/demo-guide.zh.md)。
+桌面安装包可复用本机已有的 Ollama 模型，在设置的「连接」页可以修改模型配置。
 
 ### 2. 配置工作台
 
@@ -143,14 +132,6 @@ docker compose logs -f backend celery-worker
 | [`backend/alembic/`](backend/alembic/) | PostgreSQL 迁移 |
 | [`frontend/src/`](frontend/src/) | React 和 Ant Design 工作台 |
 | [`docker-compose.yml`](docker-compose.yml) | 本地运行与可选服务 |
-
-## 🗺️ 路线图
-
-- [x] 单人免登录工作台、按需扫描、定时入库与推荐历史。
-- [x] 论文和资讯展示、画像活动记录、方向编辑与反馈。
-- [ ] **M1** · Ollama 原生适配、MiniCPM 检索决策、MiniCPM-V 图表核查与值得精读卡片。
-- [ ] **M2** · Zotero 文件夹选择、一键入库、子笔记与可选自动归档。
-- **M3** · 单人飞书通知、回执绑定的卡片反馈与五阶段演示可按[参赛演示手册](docs/demo-guide.zh.md)复现。
 
 ## 🤝 致谢
 
