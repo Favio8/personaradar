@@ -134,8 +134,17 @@ test('long paper cards stay within their pane and save into the selected subcoll
   expect(recommendationId).toBe(1)
 
   let requests = 0
-  const original = 'We used an external memory. The system was tested on 32 tasks.'
-  const translation = '我们使用了外部记忆。该系统在 32 项任务上进行了测试。'
+  const original = [
+    'We used \\textbf{E}motional memory with \\(x_1 + x_2\\).',
+    'The system was tested on 32 tasks.',
+    '- Accuracy\n- Latency',
+    '$$' + Array.from({ length: 32 }, (_, index) => 'x_{' + index + '}').join(' + ') + '$$',
+  ].join('\n\n')
+  const translation = [
+    '我们使用了\\textbf{外部记忆}，并计算 $x_1 + x_2$。',
+    '该系统在 32 项任务上进行了测试。',
+    '\\[\\frac{1}{2}\\]',
+  ].join('\n\n')
   await page.route('**/api/member/radar/abstracts/1', route => {
     if (route.request().method() === 'POST') requests++
     return route.fulfill({ json: {
@@ -145,12 +154,33 @@ test('long paper cards stay within their pane and save into the selected subcoll
   })
   await card.getByRole('button', { name: '查看中英文摘要' }).click()
   const drawer = page.getByRole('dialog', { name: '完整摘要' })
-  await expect(drawer.getByText(original)).toBeVisible()
-  await expect(drawer.getByText(translation)).toBeVisible()
+  const source = drawer.getByRole('region', { name: '摘要原文' })
+  const chinese = drawer.getByRole('region', { name: '中文译文' })
+  await expect(source.locator('strong')).toHaveText('E')
+  await expect(source.locator('p').first()).toContainText('Emotional memory')
+  await expect(source.locator('p').nth(1)).toHaveText('The system was tested on 32 tasks.')
+  await expect(source.getByRole('listitem')).toHaveCount(2)
+  await expect(chinese.locator('strong')).toHaveText('外部记忆')
+  await expect(chinese.getByText('该系统在 32 项任务上进行了测试。')).toBeVisible()
+  for (const panel of [source, chinese]) {
+    await expect(panel.locator('.katex')).toHaveCount(2)
+    await expect(panel.locator('.katex-display')).toHaveCount(1)
+    await expect(panel.locator('.katex-error')).toHaveCount(0)
+  }
+  for (const width of [390, 1024]) {
+    await page.setViewportSize({ width, height: 800 })
+    await expect.poll(() => drawer.locator('.abstract-columns').evaluate(el => {
+      const [originalPanel, translatedPanel] = el.children
+      return Math.abs(originalPanel.getBoundingClientRect().top - translatedPanel.getBoundingClientRect().top) > 1
+    })).toBe(width === 390)
+    await expect.poll(() => drawer.locator('.ant-drawer-body').evaluate(el =>
+      Math.max(el.scrollWidth - el.clientWidth, el.getBoundingClientRect().width - innerWidth),
+    )).toBeLessThanOrEqual(1)
+  }
   await page.keyboard.press('Escape')
   await expect(drawer).toHaveCount(0)
   await card.getByRole('button', { name: '查看中英文摘要' }).click()
-  await expect(drawer.getByText(translation)).toBeVisible()
+  await expect(chinese.locator('strong')).toHaveText('外部记忆')
   expect(requests).toBe(1)
 })
 

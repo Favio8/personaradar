@@ -599,16 +599,28 @@ html[data-radar-shell] ::-webkit-scrollbar-thumb:hover, html[data-radar-shell] :
 .abstract-columns {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  align-items: start;
   gap: 20px;
 }
-.abstract-columns section {
+.abstract-columns > section {
   min-inline-size: 0;
   padding: 14px 16px;
   border: 1px solid var(--ink-line, #e4dccb);
   border-radius: 8px;
 }
-.abstract-columns h4 { margin: 0 0 10px; }
-.abstract-text { margin: 0; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+.abstract-columns > section > h4 { margin: 0 0 10px; }
+.abstract-columns .abstract-text { line-height: 1.8; overflow-wrap: anywhere; }
+.abstract-columns .abstract-text :is(p, ul, ol, blockquote) { margin-block: 0 0.8em; }
+.abstract-columns .abstract-text :is(ul, ol) { padding-inline-start: 1.35em; }
+.abstract-columns .abstract-text > :last-child { margin-block-end: 0; }
+.abstract-columns .abstract-text :is(pre, .katex-display) { max-inline-size: 100%; overflow-x: auto; }
+.abstract-columns .katex-display { padding-block: 0.2em; }
+.abstract-columns :not(.katex-display) > .katex {
+  display: inline-block;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  vertical-align: middle;
+}
 .radar-explore { grid-template-columns: minmax(0, 1fr); }
 .radar-explore > * { min-inline-size: 0; }
 .ink-search-fit { overflow-wrap: anywhere; }

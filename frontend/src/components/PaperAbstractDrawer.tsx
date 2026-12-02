@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { Alert, Button, Drawer, Spin } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api'
+import PaperAbstractText from './PaperAbstractText'
 
 interface AbstractResult {
   original: string
@@ -46,11 +47,11 @@ export default function PaperAbstractDrawer({ recId, title, original, sourceUrl,
     {source ? <div className="abstract-columns">
       <section aria-label="摘要原文">
         <h4>摘要原文</h4>
-        <p className="abstract-text">{source}</p>
+        <PaperAbstractText text={source} />
       </section>
       <section aria-label="中文译文">
         <h4>中文译文</h4>
-        {status === 'completed' && <p className="abstract-text">{query.data?.translation}</p>}
+        {status === 'completed' && query.data?.translation && <PaperAbstractText text={query.data.translation} lang="zh-CN" />}
         {waiting && <p role="status"><Spin size="small" /> {status === 'queued' ? '等待模型处理…' : '正在翻译完整摘要…'}</p>}
         {query.isPending && !waiting && <p role="status">正在读取翻译状态…</p>}
         {(query.error || start.error || status === 'failed') && <Alert
