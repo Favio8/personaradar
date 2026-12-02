@@ -81,7 +81,7 @@ def goal_routes(settings, live):
         plan = LlmService.plan_goal_search(llm, goal, {})
         service = PipelineService(Mock(), settings, llm_service=llm)
         if not live:
-            connectors = {name: Mock() for name in GOALS.values()}
+            connectors = {name: Mock() for name in (*GOALS.values(), "crossref")}
             for connector in connectors.values():
                 connector.search.return_value = []
                 connector.search_window.return_value = []
