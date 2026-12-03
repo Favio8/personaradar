@@ -3,7 +3,7 @@
 import hashlib
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from sqlalchemy import Select, func, select
@@ -33,6 +33,39 @@ from app.services.zotero_notes import (
 )
 
 logger = logging.getLogger(__name__)
+EXPORT_STALE_AFTER = timedelta(minutes=15)
+
+
+def export_is_stale(row: ZoteroExport) -> bool:
+    changed = row.updated_at or row.created_at
+    if row.status not in {"queued", "running"} or changed is None:
+        return False
+    if changed.tzinfo is None:
+        changed = changed.replace(tzinfo=UTC)
+    return datetime.now(UTC) - changed >= EXPORT_STALE_AFTER
+
+
+def mark_export_interrupted(row: ZoteroExport, code: str, message: str) -> None:
+    row.status = "partial" if row.item_key else "failed"
+    row.retryable = True
+    row.error_code, row.error_message = code, message
+    row.finished_at = datetime.now(UTC)
+
+
+def mark_export_queue_failed(session: Session, export_id: str) -> None:
+    row = session.get(ZoteroExport, export_id, with_for_update=True, populate_existing=True)
+    if row is not None and row.status == "queued":
+        mark_export_interrupted(row, "queue_unavailable", "Zotero 任务未能排队，请重试。")
+    session.commit()
+
+
+def _reset_export_for_retry(row: ZoteroExport) -> None:
+    if row.pdf_status != "saved":
+        row.pdf_status, row.pdf_detail = "pending", None
+    row.status = "queued"
+    row.updated_at = datetime.now(UTC)
+    row.retryable = False
+    row.error_code = row.error_message = row.finished_at = None
 
 
 def authorize_local_member(
@@ -61,6 +94,21 @@ def enqueue_auto_must_read_exports(
 ) -> list[str]:
     if settings.zotero_mode == "disabled":
         return []
+    rule = None
+    active_direction_version = None
+    if settings.desktop_managed and settings.single_user_mode:
+        from app.db.models_research_directions import ResearchDirection
+        from app.services.desktop_delivery import read_delivery
+
+        rule = read_delivery(settings).archive_rule
+        if rule is not None:
+            direction = session.get(ResearchDirection, rule.direction_id)
+            if (
+                direction is None or direction.archived_at is not None
+                or not direction.active_version_id
+            ):
+                return []
+            active_direction_version = direction.active_version_id
     query = (
         select(MemberRecommendation, Paper)
         .join(Paper, Paper.id == MemberRecommendation.paper_id)
@@ -70,12 +118,13 @@ def enqueue_auto_must_read_exports(
         .where(
             MemberRecommendation.job_id == job_id,
             MemberRecommendation.status == "pushed",
-            func.coalesce(
-                ZoteroSetting.auto_export_must_read, settings.zotero_auto_export_must_read
-            ),
         )
         .order_by(MemberRecommendation.member_profile_id, MemberRecommendation.id)
     )
+    if rule is None:
+        query = query.where(func.coalesce(
+            ZoteroSetting.auto_export_must_read, settings.zotero_auto_export_must_read,
+        ))
     ids = []
     for rec, paper in session.execute(query):
         snapshot = (rec.combined_evidence or {}).get("decision_snapshot")
@@ -84,6 +133,19 @@ def enqueue_auto_must_read_exports(
         decision = snapshot.get("decision") or {}
         if decision.get("tier") != "must_read" or decision.get("critic_passed") is not True:
             continue
+        target_client = client
+        if rule is not None:
+            if not any(
+                hit.get("direction_id") == rule.direction_id
+                and hit.get("version_id") == active_direction_version
+                and int(hit.get("score") or 0) >= max(80, settings.recommendation_threshold)
+                for hit in (rec.direction_evidence or [])
+            ):
+                continue
+            target_client = client or _client(settings, _setting(session, rec.member_profile_id))
+            if (target_client.mode, target_client.library_id) != (rule.mode, rule.library_id):
+                logger.warning("Zotero direction rule needs a new library authorization")
+                continue
         try:
             row, created = enqueue_paper_export(
                 session,
@@ -92,8 +154,9 @@ def enqueue_auto_must_read_exports(
                 paper=paper,
                 decision_snapshot=snapshot,
                 recommendation=rec,
+                collection_key=rule.collection_key if rule else None,
                 trigger="auto",
-                client=client,
+                client=target_client,
             )
         except ZoteroClientError as exc:
             logger.warning("Skipping Zotero export for recommendation %s: %s", rec.id, exc.code)
@@ -104,10 +167,11 @@ def enqueue_auto_must_read_exports(
 
 
 def export_payload(row: ZoteroExport) -> dict[str, Any]:
+    stale = export_is_stale(row)
     return {
         "export_id": row.id,
         "paper_id": row.paper_id,
-        "status": row.status,
+        "status": ("partial" if row.item_key else "failed") if stale else row.status,
         "mode": row.mode,
         "library_id": row.library_id,
         "collection_key": row.collection_key,
@@ -120,9 +184,9 @@ def export_payload(row: ZoteroExport) -> dict[str, Any]:
         "pdf_status": row.pdf_status,
         "pdf_attachment_key": row.pdf_attachment_key if row.pdf_status == "saved" else None,
         "pdf_detail": row.pdf_detail,
-        "retryable": row.retryable,
-        "error_code": row.error_code,
-        "error_message": row.error_message,
+        "retryable": stale or row.retryable,
+        "error_code": "worker_interrupted" if stale else row.error_code,
+        "error_message": "Zotero 入库任务未返回，可重试。" if stale else row.error_message,
         "created_at": row.created_at.isoformat(),
         "finished_at": row.finished_at.isoformat() if row.finished_at else None,
     }
@@ -287,6 +351,11 @@ def enqueue_paper_export(
                 existing.note_context.get("recommendation_id") != recommendation.id
             ):
                 raise ZoteroClientError("version_conflict", "请为另一条推荐发起新的入库请求")
+            if existing.paper_id == paper.id and (
+                export_is_stale(existing) or (existing.status == "failed" and existing.retryable)
+            ):
+                _reset_export_for_retry(existing)
+                return existing, True
             return existing, False
     pref = _setting(session, member_profile_id)
     key = (
@@ -333,6 +402,10 @@ def enqueue_paper_export(
             existing.recommendation_note_html = reason_html
             existing.note_key = existing.note_html = None
     if existing is not None:
+        if export_is_stale(existing):
+            _reset_export_for_retry(existing)
+            session.flush()
+            return existing, True
         if existing.status not in {"partial", "succeeded"}:
             return existing, False
         needs_notes = existing.note_context is not None and (
@@ -357,11 +430,7 @@ def enqueue_paper_export(
             elif existing.pdf_status == "saved":
                 existing.pdf_attachment_key = existing.pdf_md5 = None
                 existing.pdf_status = "pending"
-        if existing.pdf_status != "saved":
-            existing.pdf_status, existing.pdf_detail = "pending", None
-        existing.status = "queued"
-        existing.retryable = False
-        existing.error_code = existing.error_message = existing.finished_at = None
+        _reset_export_for_retry(existing)
         session.flush()
         return existing, True
     row = ZoteroExport(
@@ -518,7 +587,7 @@ def execute_zotero_export(
         .execution_options(populate_existing=True)
     )
     row = session.execute(query).scalar_one()
-    if row.status == "succeeded":
+    if row.status == "succeeded" or (row.status == "running" and not export_is_stale(row)):
         return row
     row.status = "running"
     row.finished_at = row.error_code = row.error_message = None
@@ -530,6 +599,7 @@ def execute_zotero_export(
     if row.status == "succeeded":
         return row
     client = client or _client(settings, _setting(session, row.member_profile_id))
+    pdf_attempted = False
     try:
         if settings.zotero_mode == "disabled":
             raise ZoteroClientError("zotero_disabled", "Zotero 导出已关闭")
@@ -546,9 +616,19 @@ def execute_zotero_export(
         paper = session.execute(paper_query).scalar_one()
         summary = session.scalar(select(PaperSummary).where(PaperSummary.paper_id == row.paper_id))
         if not row.item_key:
+            known_item_key = session.scalar(
+                select(ZoteroExport.item_key).where(
+                    ZoteroExport.paper_id == row.paper_id,
+                    ZoteroExport.member_profile_id == row.member_profile_id,
+                    ZoteroExport.mode == row.mode,
+                    ZoteroExport.library_id == row.library_id,
+                    ZoteroExport.item_key.is_not(None),
+                ).order_by(ZoteroExport.updated_at.desc()).limit(1)
+            )
             row.item_key = client.ensure_parent_in_collection(
                 paper=paper, collection_key=row.collection_key,
                 write_token=hashlib.sha256(f"{export_id}/parent".encode()).hexdigest()[:32],
+                known_item_key=known_item_key,
             )
             session.commit()
             row = session.execute(query).scalar_one()
@@ -565,7 +645,6 @@ def execute_zotero_export(
             note_key=str(row.note_key),
             recommendation_note_key=row.recommendation_note_key,
         )
-        row = write_pdf_attachment(session, settings, client, paper, row, query)
         if row.trigger == "manual" and not row.feedback_recorded:
             record_zotero_saved_event(
                 session,
@@ -574,12 +653,24 @@ def execute_zotero_export(
                 topics=(summary.keywords if summary else None) or paper.categories,
             )
             row.feedback_recorded = True
+            session.commit()
+            row = session.execute(query).scalar_one()
+        pdf_attempted = True
+        row = write_pdf_attachment(session, settings, client, paper, row, query)
         row.status = "succeeded"
         row.error_code = row.error_message = None
         row.retryable = False
     except ZoteroClientError as exc:
-        row.status = "partial" if row.item_key else "failed"
+        if pdf_attempted and row.pdf_status == "failed" and not exc.retryable:
+            row.status = "succeeded"
+        else:
+            row.status = "partial" if row.item_key else "failed"
         row.retryable, row.error_code, row.error_message = exc.retryable, exc.code, exc.message
+    except Exception:
+        logger.exception("Zotero export interrupted: %s", export_id)
+        session.rollback()
+        row = session.execute(query).scalar_one()
+        mark_export_interrupted(row, "worker_interrupted", "Zotero 入库意外中断，可重试。")
     row.finished_at = datetime.now(UTC)
     session.commit()
     return row

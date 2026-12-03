@@ -1,6 +1,6 @@
 import hashlib
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs
 
 import httpx
@@ -608,11 +608,30 @@ def test_pdf_only_retry_preserves_already_written_notes(session, paper, monkeypa
     assert (export.status, export.note_key, export.recommendation_note_key, export.pdf_status) == (
         "partial", "NOTE", "REASON", "failed"
     )
+    assert export.feedback_recorded
     remote.fail_transfer = False
     assert enqueue_paper_export(session, settings, **options) == (export, True)
     execute_zotero_export(session, settings, export.id, client=client)
     assert export.status == "succeeded" and export.pdf_status == "saved"
     assert [key for key, _ in remote.writes] == ["PARENT", "REASON", "NOTE", "PDF"]
+    assert enqueue_paper_export(session, settings, **options) == (export, False)
+
+
+def test_expired_zotero_job_requeues_the_same_receipt(session, paper):
+    settings = config("web")
+    client = ZoteroClient(settings, http_client=http_client(Library("web")))
+    member = MemberProfile(open_id="reader")
+    session.add_all([paper, member])
+    session.flush()
+    options = dict(member_profile_id=member.id, paper=paper, decision_snapshot=None, client=client)
+    export, _ = enqueue_paper_export(session, settings, **options)
+    export.status = "running"
+    export.updated_at = datetime.now(UTC) - timedelta(hours=1)
+    session.commit()
+    assert export_payload(export)["status"] == "failed"
+    assert export_payload(export)["retryable"]
+    assert enqueue_paper_export(session, settings, **options) == (export, True)
+    assert export.status == "queued"
     assert enqueue_paper_export(session, settings, **options) == (export, False)
 
 
@@ -689,3 +708,41 @@ def test_retried_note_upgrade_recognizes_zotero_serialization():
         key="LEGACY", parent_item_key="PARENT", original_html="<p>Old note</p>",
         note_html='<h2>Motivation & Gap</h2><p><a href="https://example.org">Paper</a></p>',
     )
+
+
+def test_direction_rule_only_archives_the_matching_confirmed_version(paper, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app.core.workspace_settings import write_workspace_preferences
+    from app.services import zotero_export
+
+    settings = config("web").model_copy(update={
+        "single_user_mode": True, "desktop_managed": True, "workspace_settings_dir": tmp_path,
+    })
+    write_workspace_preferences(settings, "desktop_delivery", {"archive_rule": {
+        "direction_id": 7, "mode": "web", "library_id": "123", "collection_key": "B",
+    }})
+    snapshots = {"decision_snapshot": {"deliverable": True, "decision": {
+        "tier": "must_read", "critic_passed": True,
+    }}}
+    matching = SimpleNamespace(
+        id=1, member_profile_id=1, combined_evidence=snapshots,
+        direction_evidence=[{"direction_id": 7, "version_id": 11, "score": 88}],
+    )
+    outdated = SimpleNamespace(
+        id=2, member_profile_id=1, combined_evidence=snapshots,
+        direction_evidence=[{"direction_id": 7, "version_id": 9, "score": 91}],
+    )
+    db = Mock()
+    db.get.return_value = SimpleNamespace(archived_at=None, active_version_id=11)
+    db.execute.return_value = [(matching, paper), (outdated, paper)]
+    client = ZoteroClient(settings, http_client=http_client(Library("web")))
+    queue = Mock(return_value=(SimpleNamespace(id="selected"), True))
+    monkeypatch.setattr(zotero_export, "enqueue_paper_export", queue)
+    assert zotero_export.enqueue_auto_must_read_exports(
+        db, settings, job_id="scan", client=client,
+    ) == ["selected"]
+    assert queue.call_count == 1
+    assert queue.call_args.kwargs["collection_key"] == "B"
+    assert queue.call_args.kwargs["recommendation"] is matching

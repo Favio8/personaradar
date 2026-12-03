@@ -5,7 +5,8 @@ from unittest.mock import Mock
 from app.core.config import Settings
 from app.db.models import JobRun, JobStatus, Paper
 from app.schemas.llm import DirectionContext
-from app.services import abstract_translation, daily_scan
+from app.services import abstract_translation, daily_scan, desktop_news
+from app.services.desktop_delivery import DeliveryPreferences
 from app.services.member_paper_search import SearchProfile, rank_profile_papers
 
 NOW = datetime(2026, 12, 2, 6, 0, tzinfo=UTC)
@@ -64,10 +65,58 @@ def test_scheduled_scan_runs_once_and_waits_for_active_manual(tmp_path, monkeypa
     monkeypatch.setattr(daily_scan, "request_scan", request)
     assert daily_scan.claim_due_scan(db, settings, NOW) == "daily"
     assert request.call_args.kwargs["dedupe_key"] == "daily-radar-scan:2:2026-12-02"
-    assert request.call_args.kwargs["include_news"]
+    assert not request.call_args.kwargs["include_news"]
     existing.return_value = JobRun(id="daily", status=JobStatus.COMPLETED)
     assert daily_scan.claim_due_scan(db, settings, NOW) is None
     assert request.call_count == 1
+
+
+def test_prepared_papers_wait_until_delivery_time(tmp_path, monkeypatch):
+    settings = desktop_settings(tmp_path)
+    db = Mock()
+    db.scalar.return_value = SimpleNamespace(id=2, open_id="local", enabled=True)
+    values = daily_scan.DailyScanInput(enabled=True, time_of_day="09:00")
+    daily_scan.save_preferences(db, settings, values, NOW - timedelta(days=1))
+    target = datetime(2026, 12, 2, 1, 0, tzinfo=UTC)
+    prepared = JobRun(
+        id="prepared", status=JobStatus.RUNNING, scheduled_for=target,
+        result={"papers": {"status": "prepared"}}, parameters={},
+    )
+    monkeypatch.setattr(daily_scan, "slot_job", Mock(return_value=prepared))
+    monkeypatch.setattr(daily_scan, "scan_status", Mock(return_value="prepared"))
+    readiness = Mock(side_effect=AssertionError("Delivery can use already prepared work"))
+    monkeypatch.setattr(daily_scan, "probe_ollama_readiness", readiness)
+    assert daily_scan.claim_due_scan(db, settings, target - timedelta(minutes=15)) is None
+    assert daily_scan.claim_due_scan(db, settings, target) == "prepared"
+
+
+def test_news_digest_uses_subscriptions_at_its_slot_and_delivers_only_once(tmp_path, monkeypatch):
+    settings = desktop_settings(tmp_path)
+    db = Mock()
+    db.scalars.return_value = []
+    db.execute.return_value = []
+    target = datetime(2026, 12, 2, 2, 0, tzinfo=UTC)
+    prefs = DeliveryPreferences(news_enabled=True, news_desktop=True)
+    job = JobRun(status=JobStatus.PENDING, parameters={}, result={})
+    create = Mock(return_value=job)
+    notice = Mock()
+    article = {"id": 11, "title": "New research update", "already_alerted": False, "read": False}
+    monkeypatch.setattr(desktop_news, "_job", lambda *_: job if create.called else None)
+    monkeypatch.setattr(desktop_news, "create_job", create)
+    monkeypatch.setattr(desktop_news, "read_delivery", lambda _: prefs)
+    monkeypatch.setattr(desktop_news, "_eligible", lambda *_: (row for row in [article]))
+    monkeypatch.setattr(desktop_news, "record_notice", notice)
+
+    desktop_news._daily(db, settings, prefs, target - timedelta(minutes=1), True)
+    create.assert_not_called()
+    notice.assert_not_called()
+    desktop_news._daily(db, settings, prefs, target + timedelta(minutes=2), True)
+    desktop_news._daily(db, settings, prefs, target + timedelta(minutes=3), True)
+    notice.assert_called_once_with(
+        db, "desktop-news:2026-12-02", "news", "研究资讯", "今日汇总 1 条资讯", [article], desktop=True,
+    )
+    assert job.result["desktop_stage"] == "delivered"
+    assert job.result["model_calls"] == 0
 
 
 def test_translation_is_source_specific_and_readable_before_worker_starts():
@@ -131,9 +180,9 @@ def test_profile_ranking_prioritizes_confirmed_method_and_respects_exclusions():
                 excluded_topics=["automotive"],
             )
         ],
-        exclusions=["clinical"],
+        exclusions=["临床"],
     )
-    ids, reasons = rank_profile_papers(db, [1, 2, 3, 4], profile)
+    ids, reasons = rank_profile_papers(db, [1, 2, 3, 4], profile, {"临床": ["clinical"]})
     assert ids == [2, 1]
     assert "个人知识库" in reasons["2"]
     assert "retrieval-augmented generation" in reasons["2"]

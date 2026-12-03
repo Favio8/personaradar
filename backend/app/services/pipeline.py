@@ -1,6 +1,7 @@
 import logging
 import math
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.db.models import (
+    DesktopPaperAnalysis,
     DigestMetrics,
     FeishuChat,
     JobPaper,
@@ -92,7 +94,7 @@ from app.services.jobs import (
     mark_job_failed,
     mark_job_running,
 )
-from app.services.llm_service import LlmService, LlmUnavailableError, PaperScreeningOutcome
+from app.services.llm_service import LlmService, PaperScreeningOutcome
 from app.services.member_chats import open_ids_for_chat, profiles_for_chat
 from app.services.night_queue import (
     PUSH_MODE_DIRECT,
@@ -102,6 +104,7 @@ from app.services.night_queue import (
     push_mode,
     realtime_enabled_for_chat,
 )
+from app.services.paper_budgets import fingerprint as cache_fingerprint
 from app.services.paper_decision import evaluate_paper_decision
 from app.services.paper_documents import personal_pdf
 from app.services.paper_reviews import card_evidence, paper_input_hash
@@ -135,6 +138,21 @@ class CandidateDiscovery:
     fallback_reason: str | None = None
     errors: tuple[str, ...] = ()
     screen_scores: dict[str, dict[int, int]] = field(default_factory=dict)
+
+
+def scan_direction_context(context: MemberContext, direction_ids: set[int] | None) -> MemberContext:
+    if not direction_ids:
+        return context
+    directions = [item for item in context.directions if item.direction_id in direction_ids]
+    return context.model_copy(
+        update={
+            "directions": directions,
+            "research_direction": "; ".join(direction.name for direction in directions),
+            "keywords": list(
+                dict.fromkeys(word for direction in directions for word in direction.keywords)
+            ),
+        }
+    )
 
 
 def is_excluded(paper: PaperCandidate, profile: MemberProfile) -> bool:
@@ -964,7 +982,9 @@ class PipelineService:
             [p for p in hits if p.published_at is None or p.published_at >= cutoff]
         )
         selected, scores, screen_errors, count = self._shortlist_and_screen(
-            pool, contexts, candidate_limit, lite=False, allow_rescue=False, on_progress=on_progress
+            pool, contexts, candidate_limit,
+            lite=self._settings.desktop_managed and len(pool) <= candidate_limit,
+            allow_rescue=False, on_progress=on_progress,
         )
         return CandidateDiscovery(
             candidates=selected,
@@ -1331,6 +1351,10 @@ class PipelineService:
         chat_id: str | None = None,
         evaluate_decisions: bool = False,
         profile_version: str = "",
+        constraints_version: str = "",
+        decision_outcomes: dict[str, int] | None = None,
+        allow_deep: bool = True,
+        delivery_direction_ids: set[int] | None = None,
     ) -> list[int]:
         analysis_model = (
             self._settings.minicpm_text_model if self._settings.llm_provider == "ollama"
@@ -1391,7 +1415,10 @@ class PipelineService:
                 from app.services.combined_recommendations import fingerprint
 
                 self._session.refresh(profile)
-                current_context = to_member_context(profile, self._session, self._settings)
+                current_context = scan_direction_context(
+                    to_member_context(profile, self._session, self._settings),
+                    delivery_direction_ids,
+                )
                 if fingerprint(context) != fingerprint(current_context):
                     continue
             if context is None:
@@ -1531,8 +1558,10 @@ class PipelineService:
                 from app.services.radar_scan import build_profile_input_snapshot
 
                 actual_version = (
-                    build_profile_input_snapshot(self._session, profile.open_id)["input_version"]
-                    if profile_version
+                    build_profile_input_snapshot(self._session, profile.open_id)[
+                        "constraints_version"
+                    ]
+                    if constraints_version
                     else None
                 )
                 snapshot = evaluate_paper_decision(
@@ -1546,9 +1575,11 @@ class PipelineService:
                     reason=reason,
                     profile_version=profile_version,
                     actual_profile_version=actual_version,
+                    expected_constraints_version=constraints_version,
                     settings=self._settings,
                     load_pdf=partial(personal_pdf, self._session, paper, self._settings),
                     confirmed_directions=[d.model_dump() for d in context.directions],
+                    allow_deep=allow_deep,
                     withdrawn=bool((paper.raw or {}).get("withdrawn")),
                     duplicate=bool(
                         self._session.scalar(
@@ -1568,6 +1599,10 @@ class PipelineService:
                         paper, None, snapshot
                     )
                 combined_evidence["decision_snapshot"] = snapshot
+                if decision_outcomes is not None and snapshot.get("vision_retryable"):
+                    decision_outcomes["vision_unavailable"] = (
+                        decision_outcomes.get("vision_unavailable", 0) + 1
+                    )
                 deliverable = snapshot["deliverable"]
             match_values.append(
                 {
@@ -2815,6 +2850,9 @@ class PipelineService:
         goal_plan: GoalPlan | None = None,
         evaluate_decisions: bool = False,
         profile_version: str = "",
+        constraints_version: str = "",
+        delivery_direction_ids: set[int] | None = None,
+        workspace_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, object]:
         self._check_cancelled()
         retry_errors_value = job.result.get("retry_errors", [])
@@ -2830,6 +2868,9 @@ class PipelineService:
         total_prepared = 0
         analysis_attempts = 0
         analysis_failures = 0
+        analysis_successes = 0
+        decision_outcomes: dict[str, int] = {}
+        paper_errors: list[dict[str, object]] = []
         errors: list[str] = []
         candidate_sources: set[str] = set()
         selected_categories: list[str] = []
@@ -2840,6 +2881,23 @@ class PipelineService:
         covered_members = 0
         no_match_members = 0
         unique_paper_ids: set[int] = set()
+        workspace_metrics: dict[str, Any] = {
+            "discovery_seconds": 0.0,
+            "match_seconds": 0.0,
+            "review_seconds": 0.0,
+            "analysis_cache_hits": 0,
+            "analysis_requests": 0,
+            "previously_pushed": 0,
+        }
+
+        def progress(stage: str, **details: Any) -> None:
+            if workspace_progress:
+                workspace_progress({"stage": stage, **workspace_metrics, **details})
+
+        def scan_context(profile: MemberProfile) -> MemberContext:
+            return scan_direction_context(
+                to_member_context(profile, self._session, self._settings), delivery_direction_ids
+            )
 
         try:
             chats = self._resolve_chats(job.chat_id)
@@ -2858,10 +2916,13 @@ class PipelineService:
                 if not active_profiles:
                     chat_results[chat.chat_id] = {"paper_ids": [], "reason": "no_profiles"}
                     continue
-                contexts = [
-                    to_member_context(profile, self._session, self._settings)
-                    for profile in active_profiles
-                ]
+                contexts = [scan_context(profile) for profile in active_profiles]
+                if delivery_direction_ids and not any(context.directions for context in contexts):
+                    chat_results[chat.chat_id] = {
+                        "paper_ids": [],
+                        "reason": "no_selected_directions",
+                    }
+                    continue
                 if query:
                     candidate_limit = min(
                         max_results or self._settings.arxiv_max_candidates,
@@ -2878,6 +2939,8 @@ class PipelineService:
                 chat_direction = (
                     chat.direction_config if isinstance(chat.direction_config, dict) else {}
                 )
+                discovered_at = time.monotonic()
+                progress("discovering")
                 discovery = self._discover_candidates(
                     job.kind,
                     contexts,
@@ -2889,6 +2952,7 @@ class PipelineService:
                     goal_plan=goal_plan,
                 )
                 candidates = discovery.candidates
+                workspace_metrics["discovery_seconds"] += round(time.monotonic() - discovered_at, 2)
                 candidate_sources.add(discovery.source)
                 selected_categories.extend(discovery.categories)
                 total_rss_raw += discovery.rss_raw_count
@@ -2901,7 +2965,21 @@ class PipelineService:
 
                 # Build (candidate, eligible) pairs, persist papers first (DB is not thread-safe)
                 pending: list[tuple[PaperCandidate, list[MemberProfile], Paper]] = []
+                already_pushed: set[int] = set()
+                if workspace_progress:
+                    already_pushed = set(
+                        self._session.scalars(
+                            select(MemberRecommendation.paper_id).where(
+                                MemberRecommendation.chat_id == chat.chat_id,
+                                MemberRecommendation.member_profile_id.in_(
+                                    [profile.id for profile in active_profiles]
+                                ),
+                                MemberRecommendation.status == "pushed",
+                            )
+                        )
+                    )
                 for candidate in candidates:
+                    self._check_cancelled()
                     eligible = [
                         profile
                         for profile in active_profiles
@@ -2914,12 +2992,16 @@ class PipelineService:
                         # Each discovered identity is durable before independent
                         # analysis transactions can fail or be retried.
                         self._session.commit()
+                        if paper.id in already_pushed:
+                            workspace_metrics["previously_pushed"] += 1
+                            continue
                         pending.append((candidate, eligible, paper))
                     except Exception as exc:
                         self._session.rollback()
                         analysis_failures += 1
                         logger.exception("Failed to persist paper %s", candidate.external_id)
-                        errors.append(f"{candidate.external_id}: {exc}")
+                        errors.append(f"{candidate.external_id}: {type(exc).__name__}")
+                        paper_errors.append({"id": candidate.external_id, "stage": "persistence"})
 
                 # Run LLM analyses in parallel (OpenAI client is thread-safe)
                 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -2927,26 +3009,94 @@ class PipelineService:
                 analyses: dict[int, tuple[PaperCandidate, list[MemberProfile], PaperAnalysis]] = {}
                 analysis_contexts: dict[int, list[MemberContext]] = {}
                 analysis_errors: list[str] = []
+                previews = (
+                    [
+                        {
+                            "id": paper.id,
+                            "title": candidate.title,
+                            "abstract": candidate.abstract[:340],
+                            "url": candidate.url,
+                        }
+                        for candidate, _, paper in pending[:12]
+                    ]
+                    if workspace_progress
+                    else []
+                )
+                progress("matching", candidates=len(candidates), previews=previews, matched=0)
+                match_start = time.monotonic()
                 if pending:
                     max_workers = min(self._settings.llm_analysis_concurrency, len(pending))
                     with ThreadPoolExecutor(max_workers=max_workers) as executor:
                         futures = {}
+                        cache_keys: dict[int, str] = {}
                         for candidate, eligible, paper in pending:
+                            self._check_cancelled()
                             # Build contexts in the request thread: DB access
                             # inside worker threads is not safe.
-                            member_contexts = [
-                                to_member_context(profile, self._session, self._settings)
-                                for profile in eligible
-                            ]
+                            member_contexts = [scan_context(profile) for profile in eligible]
                             analysis_contexts[paper.id] = member_contexts
+                            if workspace_progress:
+                                key = cache_fingerprint(
+                                    [
+                                        "personal-paper-analysis-v1",
+                                        profile_version,
+                                        constraints_version,
+                                        self._settings.llm_provider,
+                                        self._llm.model_in_use(),
+                                        candidate.source,
+                                        candidate.external_id,
+                                        candidate.title,
+                                        candidate.abstract,
+                                        candidate.authors,
+                                        candidate.categories,
+                                        candidate.published_at,
+                                        [
+                                            context.model_dump(mode="json")
+                                            for context in member_contexts
+                                        ],
+                                    ]
+                                )
+                                cache_keys[paper.id] = key
+                                cached = self._session.get(DesktopPaperAnalysis, key)
+                                if cached and cached.created_at >= datetime.now(UTC) - timedelta(
+                                    days=7
+                                ):
+                                    try:
+                                        analyses[paper.id] = (
+                                            candidate,
+                                            eligible,
+                                            PaperAnalysis.model_validate(cached.result),
+                                        )
+                                        workspace_metrics["analysis_cache_hits"] += 1
+                                        continue
+                                    except ValueError:
+                                        pass
+                                workspace_metrics["analysis_requests"] += 1
                             futures[
                                 executor.submit(self._llm.analyze_paper, candidate, member_contexts)
                             ] = (candidate, eligible, paper)
                         for future in as_completed(futures):
+                            self._check_cancelled()
                             candidate, eligible, paper = futures[future]
                             try:
                                 analysis = future.result()
                                 analyses[paper.id] = (candidate, eligible, analysis)
+                                if workspace_progress:
+                                    data = {
+                                        "result": analysis.model_dump(mode="json"),
+                                        "created_at": datetime.now(UTC),
+                                    }
+                                    self._session.execute(
+                                        insert(DesktopPaperAnalysis)
+                                        .values(key=cache_keys[paper.id], **data)
+                                        .on_conflict_do_update(index_elements=["key"], set_=data)
+                                    )
+                                    progress(
+                                        "matching",
+                                        candidates=len(candidates),
+                                        previews=previews,
+                                        matched=len(analyses),
+                                    )
                             except JobCancelledError:
                                 raise
                             except Exception as exc:
@@ -2954,8 +3104,34 @@ class PipelineService:
                                 logger.exception(
                                     "Failed to analyze arXiv paper %s", candidate.external_id
                                 )
-                                analysis_errors.append(f"{candidate.external_id}: {exc}")
+                                analysis_errors.append(
+                                    f"{candidate.external_id}: {type(exc).__name__}"
+                                )
+                                paper_errors.append(
+                                    {"id": candidate.external_id, "stage": "analysis"}
+                                )
 
+                workspace_metrics["match_seconds"] += round(time.monotonic() - match_start, 2)
+                deep_ids: set[int] = set()
+                if workspace_progress:
+                    scores = {
+                        paper_id: max((match.score for match in analysis.matches), default=0)
+                        for paper_id, (_, _, analysis) in analyses.items()
+                    }
+                    pending.sort(
+                        key=lambda entry, scores=scores: scores.get(entry[2].id, 0), reverse=True
+                    )
+                    deep_ids = {
+                        entry[2].id for entry in pending[:3] if scores.get(entry[2].id, 0) >= 80
+                    }
+                    progress(
+                        "reviewing",
+                        candidates=len(candidates),
+                        previews=previews,
+                        matched=len(analyses),
+                        reviewed=0,
+                    )
+                review_start = time.monotonic()
                 # Persist analyses sequentially (DB session is not thread-safe)
                 for candidate, eligible, paper in pending:
                     self._check_cancelled()
@@ -2978,6 +3154,14 @@ class PipelineService:
                             chat_id=job.chat_id,
                             evaluate_decisions=evaluate_decisions,
                             profile_version=profile_version,
+                            constraints_version=constraints_version,
+                            decision_outcomes=decision_outcomes,
+                            **({"allow_deep": paper.id in deep_ids} if workspace_progress else {}),
+                            **(
+                                {"delivery_direction_ids": delivery_direction_ids}
+                                if delivery_direction_ids
+                                else {}
+                            ),
                         )
                         # Fold the progress bump into the same transaction as the
                         # analysis persist so each paper costs one commit, not two.
@@ -2985,21 +3169,28 @@ class PipelineService:
                         if current_job is not None:
                             current_job.progress = progress_value
                         self._session.commit()
+                        analysis_successes += 1
                         if qualifying:
                             prepared_ids.append(paper.id)
                             total_prepared += 1
+                        progress(
+                            "reviewing",
+                            candidates=len(candidates),
+                            previews=previews,
+                            matched=len(analyses),
+                            reviewed=analysis_successes,
+                            eligible=total_prepared,
+                        )
                     except JobCancelledError:
                         raise
                     except Exception as exc:
                         self._session.rollback()
                         analysis_failures += 1
-                        if evaluate_decisions and isinstance(
-                            exc, (LlmUnavailableError, ValueError)
-                        ):
-                            raise
                         logger.exception("Failed to analyze arXiv paper %s", candidate.external_id)
-                        errors.append(f"{candidate.external_id}: {exc}")
+                        errors.append(f"{candidate.external_id}: {type(exc).__name__}")
+                        paper_errors.append({"id": candidate.external_id, "stage": "decision"})
 
+                workspace_metrics["review_seconds"] += round(time.monotonic() - review_start, 2)
                 personalized = (
                     self._settings.personalized_digest_mode in {"shadow", "enabled"}
                     and query is None
@@ -3054,7 +3245,7 @@ class PipelineService:
                     and self._settings.personalized_digest_mode == "enabled",
                     "coverage": coverage,
                 }
-            if analysis_attempts > 0 and analysis_failures == analysis_attempts:
+            if analysis_failures and not analysis_successes:
                 raise RuntimeError("All candidate paper analyses failed")
             result: dict[str, object] = {
                 "chats": chat_results,
@@ -3072,6 +3263,9 @@ class PipelineService:
                 "screened_count": total_screened,
                 "fallback_reason": "; ".join(fallback_reasons) or None,
                 "errors": errors[:20],
+                "paper_errors": paper_errors[:20],
+                "analysis_failures": analysis_failures,
+                **decision_outcomes,
                 "retry_errors": retry_errors[-3:],
                 "eligible_members": eligible_members,
                 "covered_members": covered_members,
@@ -3079,6 +3273,7 @@ class PipelineService:
                 "failed_members": 0,
                 "unique_papers": len(unique_paper_ids),
                 "personalized_digest_mode": self._settings.personalized_digest_mode,
+                **({"performance": workspace_metrics} if workspace_progress else {}),
             }
             if personalized:
                 self._record_digest_metrics(

@@ -31,6 +31,57 @@ def run_scheduled_workspace_scan() -> None:
             execute_scan(session, settings, job_id)
 
 
+@celery_app.task(name="research_radar.run_desktop_news", soft_time_limit=720, time_limit=780)
+def run_desktop_news(force: bool = False) -> None:
+    from app.services.desktop_news import refresh_news
+
+    with SessionLocal() as session:
+        refresh_news(session, get_settings(), force=force)
+
+
+@celery_app.task(
+    name="research_radar.run_subscription_news_summary", soft_time_limit=150, time_limit=180,
+)
+def run_subscription_news_summary(job_id: str, attempt: str) -> None:
+    from sqlalchemy import select
+
+    from app.db.models import JobRun, JobStatus, NewsItem
+    from app.services.desktop_reading import summary_key
+    from app.services.jobs import mark_job_completed, mark_job_failed, mark_job_running
+    from app.services.llm_service import LlmService
+
+    with SessionLocal() as session:
+        job = session.scalar(select(JobRun).where(JobRun.id == job_id).with_for_update())
+        if not job or job.status != JobStatus.PENDING or job.parameters.get("attempt") != attempt:
+            return
+        item = session.get(NewsItem, job.parameters.get("item_id"))
+        if not item or summary_key(item) != job.dedupe_key:
+            mark_job_failed(job, "资讯内容已更新")
+            session.commit()
+            return
+        mark_job_running(job)
+        session.commit()
+        try:
+            summary = LlmService(get_settings()).summarize_subscription_news(
+                item.title, item.summary
+            )
+            session.expire_all()
+            locked = session.scalar(
+                select(NewsItem).where(NewsItem.id == item.id).with_for_update()
+            )
+            if locked is None or summary_key(locked) != job.dedupe_key:
+                raise ValueError("News source changed")
+            if job.parameters.get("attempt") == attempt:
+                locked.raw = {**locked.raw, "desktop_summary": summary}
+                mark_job_completed(job, {})
+                session.commit()
+        except Exception:
+            session.rollback()
+            if job.parameters.get("attempt") == attempt:
+                mark_job_failed(job, "AI 摘要暂未完成，仍可阅读来源摘要")
+                session.commit()
+
+
 @celery_app.task(
     name="research_radar.run_paper_abstract_translation",
     soft_time_limit=ABSTRACT_RUN_TIMEOUT - 30,

@@ -1,4 +1,5 @@
 from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -7,11 +8,13 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
+from app.db.models import JobRun
 from app.schemas.llm import MatchAssessment, PaperAnalysis, PaperDecision
 from app.services.direction_evidence import delivery_allowed
 from app.services.llm_service import LlmService, LlmUnavailableError
 from app.services.paper_decision import evaluate_paper_decision, validate_decision_gates
-from app.services.pipeline import PipelineService
+from app.services.pipeline import CandidateDiscovery, PipelineService
+from app.services.sources.base import PaperCandidate
 from tests.test_member_portal import (
     make_paper,
     make_profile,
@@ -35,12 +38,16 @@ def table():
         "source_id": "document-1",
         "page": 8,
         "locator": "Table 2",
-        "observed": "Latency comparison",
+        "observed": "Method A · Latency = 8 ms",
     }
 
 
 @pytest.fixture
-def llm():
+def llm(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.paper_documents.visible_page_text",
+        lambda *_args: {8: "Table 2: Latency comparison\nMethod A  8 ms"},
+    )
     service = Mock(spec=LlmService)
     service.last_call_metadata = {}
     service.model_in_use.side_effect = lambda *, vision=False: "vision" if vision else "text"
@@ -128,12 +135,80 @@ def test_must_read_rejection_retains_verdict(llm, passed, results):
     llm.critic_paper_decision.return_value.update(critic_passed=passed, critic_reason="review")
     with patch("app.services.paper_documents.page_images", return_value=["png"]):
         result = evaluate(llm, pdf_bytes=b"pdf", visual_pages=[8])
-    assert not result["deliverable"] and result["proposed_tier"] == "must_read"
-    assert result["decision"]["tier"] == "discard"
+    assert result["deliverable"] is passed and result["proposed_tier"] == "must_read"
+    assert result["decision"]["tier"] == ("must_read" if passed else "discard")
     assert (
         result["decision"]["critic_passed"] is passed
         and result["decision"]["critic_reason"] == "review"
     )
+
+
+def test_low_must_read_score_preserves_digest(llm):
+    llm.assess_paper_decision.return_value["raw_relevance"] = 75
+    result = evaluate(llm)
+    assert result["deliverable"] and result["decision"]["tier"] == "daily_digest"
+    llm.inspect_paper_visuals.assert_not_called()
+
+
+def test_leaving_full_pdf_review_for_top_candidates_still_checks_abstract_evidence(llm):
+    load_pdf = Mock(side_effect=AssertionError("PDF review is reserved for higher-ranked papers"))
+    result = evaluate(llm, load_pdf=load_pdf, allow_deep=False)
+    assert result["deliverable"] and result["decision"]["tier"] == "daily_digest"
+    assert result["decision"]["evidence"] == [abstract()]
+    load_pdf.assert_not_called()
+    llm.inspect_paper_visuals.assert_not_called()
+    llm.critic_paper_decision.assert_called_once()
+
+
+def test_unconfirmed_visual_cell_is_not_presented_as_evidence(llm):
+    llm.inspect_paper_visuals.return_value["evidence"][0]["observed"] = "Method A · Latency = 99.9"
+    with patch("app.services.paper_documents.page_images", return_value=["png"]):
+        result = evaluate(llm, pdf_bytes=b"pdf", visual_pages=[8])
+    assert result["deliverable"] and result["decision"]["tier"] == "daily_digest"
+    assert result["decision"]["evidence"] == [abstract()]
+
+
+def test_temporary_vision_outage_does_not_publish_duplicate_blocking_digest(llm):
+    llm.inspect_paper_visuals.side_effect = LlmUnavailableError("offline")
+    with patch("app.services.paper_documents.page_images", return_value=["png"]):
+        result = evaluate(llm, pdf_bytes=b"pdf", visual_pages=[8])
+    assert result["vision_retryable"] and not result["deliverable"]
+    assert "vision_temporarily_unavailable" in result["gate_reasons"]
+
+
+def test_invalid_decision_only_removes_the_affected_paper(llm, monkeypatch):
+    session = Mock(spec=Session)
+    profile = make_profile(1, "group")
+    pipeline = PipelineService(session, Settings(_env_file=None), llm_service=llm)
+    monkeypatch.setattr(pipeline, "_resolve_chats", lambda _: [
+        SimpleNamespace(chat_id="group", direction_config={}, timezone="UTC"),
+    ])
+    monkeypatch.setattr(pipeline, "_profiles_for_chat", lambda _: [profile])
+    monkeypatch.setattr("app.services.pipeline._profile_has_content", lambda *_: True)
+    monkeypatch.setattr("app.services.pipeline.to_member_context", lambda *_: Mock())
+    candidates = [
+        PaperCandidate(
+            source="arxiv", external_id=name, title=name, authors=[], abstract="", url="",
+        )
+        for name in ("first", "second", "third")
+    ]
+    monkeypatch.setattr(pipeline, "_discover_candidates", lambda *_args, **_kwargs:
+        CandidateDiscovery(candidates=candidates, source="test", terms=[], categories=[]))
+    monkeypatch.setattr(pipeline, "_persist_paper", Mock(
+        side_effect=[make_paper(index, name) for index, name in enumerate(
+            ("first", "second", "third"), 1,
+        )],
+    ))
+    monkeypatch.setattr(pipeline, "_persist_analysis", Mock(
+        side_effect=[[1], ValueError("Invalid decision"), [1]],
+    ))
+    result = pipeline.prepare(
+        JobRun(id="task", kind="manual_digest", chat_id="group", result={}),
+        query="camera", requester_open_id=profile.open_id, evaluate_decisions=True,
+    )
+    assert result["chats"]["group"]["paper_ids"] == [1, 3]
+    assert result["analysis_failures"] == 1
+    assert result["paper_errors"] == [{"id": "second", "stage": "decision"}]
 
 
 @pytest.mark.parametrize(

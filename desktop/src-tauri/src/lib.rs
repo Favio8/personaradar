@@ -1,3 +1,4 @@
+mod delivery;
 mod runtime;
 mod services;
 mod tray_panel;
@@ -72,6 +73,10 @@ pub fn run() -> tauri::Result<()> {
             open_main(app)
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--autostart"]),
+        ))
         .invoke_handler(tauri::generate_handler![
             runtime::desktop_runtime,
             runtime::restart_workspace,
@@ -83,11 +88,15 @@ pub fn run() -> tauri::Result<()> {
             updates::desktop_check_update,
             updates::desktop_open_release_page,
             updates::desktop_open_update,
+            delivery::desktop_autostart,
+            delivery::desktop_delivery_popup,
         ])
         .setup(|app| {
             let runtime = runtime::Runtime::new(app)?;
             let _ = runtime.start();
             app.manage(runtime);
+            app.manage(delivery::PopupState::default());
+            delivery::start(app.handle());
             if let Some(window) = app.get_webview_window("main") {
                 if let Some(monitor) = window.current_monitor()? {
                     let area = monitor.work_area();
@@ -104,7 +113,9 @@ pub fn run() -> tauri::Result<()> {
                         area.position.y + (area.size.height as i32 - frame.height as i32) / 2,
                     ))?;
                 }
-                window.show()?;
+                if !std::env::args().any(|arg| arg == "--autostart") {
+                    window.show()?;
+                }
             }
             let panel_ready = match tray_panel::prepare(app.handle()) {
                 Ok(()) => true,

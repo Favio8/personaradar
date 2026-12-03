@@ -600,6 +600,7 @@ export interface PaperDecisionSnapshot {
 }
 
 export interface PortalRecommendation {
+  read_at?: string | null
   decision?: PaperDecisionSnapshot | null
   content_lane?: string
   review_id?: string | null

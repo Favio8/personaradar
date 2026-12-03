@@ -84,6 +84,14 @@ export function openReleasePage() {
   return invokeDesktop<void>('desktop_open_release_page')
 }
 
-export function trayAction(action: 'open' | 'scan' | 'hide' | 'quit') {
+export function desktopAutostart(enabled?: boolean) {
+  return invokeDesktop<boolean>('desktop_autostart', { enabled: enabled ?? null })
+}
+
+export function deliveryPopup(action?: 'open' | 'close') {
+  return invokeDesktop<{ title: string; body: string } | null>('desktop_delivery_popup', { action: action ?? null })
+}
+
+export function trayAction(action: 'open' | 'scan' | 'hide' | 'inbox' | 'quit') {
   return invokeDesktop<void>('desktop_tray_action', { action })
 }

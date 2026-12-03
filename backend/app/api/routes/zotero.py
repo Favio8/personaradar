@@ -1,4 +1,3 @@
-from datetime import UTC, datetime
 from typing import Annotated, Any, NoReturn
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query
@@ -20,6 +19,7 @@ from app.services.zotero_export import (
     export_payload,
     get_collections_payload,
     get_settings_payload,
+    mark_export_queue_failed,
     update_settings_payload,
 )
 from app.workers.radar_tasks import run_zotero_export
@@ -190,12 +190,7 @@ def export_paper(
         try:
             run_zotero_export.apply_async(args=[row.id], task_id=row.id, retry=False)
         except (OperationalError, OSError) as exc:
-            row.status = "failed"
-            row.retryable = True
-            row.error_code = "queue_unavailable"
-            row.error_message = "导出任务未能排队，请检查 Redis 和任务 Worker 后重试。"
-            row.finished_at = datetime.now(UTC)
-            session.commit()
+            mark_export_queue_failed(session, row.id)
             raise HTTPException(
                 503,
                 {

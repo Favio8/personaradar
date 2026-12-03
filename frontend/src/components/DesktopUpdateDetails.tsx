@@ -39,6 +39,7 @@ export default function DesktopUpdateDetails() {
       </>}
     </>}
     {download.error && <Alert type="error" showIcon title={download.error.message} />}
+    {download.isSuccess && <Alert type="success" showIcon title="安装包已通过 SHA-256 校验" />}
     {releasePage.error && <Alert type="error" showIcon title={releasePage.error.message} />}
   </div>
 }

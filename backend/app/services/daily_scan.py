@@ -5,7 +5,7 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -30,6 +30,8 @@ from app.services.single_user import LOCAL_SCHOLAR
 
 logger = logging.getLogger(__name__)
 SECTION = "daily_scan"
+RETRY_DELAY = timedelta(minutes=15)
+PAPER_PREPARE_LEAD = timedelta(minutes=30)
 
 
 class DailyScanInput(BaseModel):
@@ -64,6 +66,14 @@ def save_preferences(
     elif not previous.enabled or previous.time_of_day != values.time_of_day:
         enabled_since = now
     prefs = DailyScanPreferences(**values.model_dump(), enabled_since=enabled_since)
+    if not values.enabled or (
+        previous.time_of_day != values.time_of_day and local_occurrence(now, settings, prefs) <= now
+    ):
+        session.execute(update(JobRun).where(
+            JobRun.kind == "radar_scan", JobRun.scheduled_for.is_not(None),
+            JobRun.status == JobStatus.RUNNING,
+            JobRun.result["papers"]["status"].as_string() == "prepared",
+        ).values(status=JobStatus.CANCELLED, finished_at=now))
     write_workspace_preferences(settings, SECTION, prefs.model_dump(mode="json"))
     session.commit()
 
@@ -84,16 +94,28 @@ def slot_job(session: Session, account_id: int, scheduled_for: datetime) -> JobR
     )
 
 
+def retry_at(job: JobRun | None) -> datetime | None:
+    if (
+        job is not None and job.status == JobStatus.FAILED
+        and job.finished_at and not job.parameters.get("scheduled_retried")
+    ):
+        return job.finished_at + RETRY_DELAY
+    return None
+
+
 def preferences_payload(
     session: Session, settings: Settings, account_id: int, now: datetime
 ) -> dict[str, object]:
     prefs = read_preferences(settings)
     slot = local_occurrence(now, settings, prefs)
     job = slot_job(session, account_id, slot) if prefs.enabled else None
-    available = (job is None or job.status == JobStatus.PENDING) and (
-        prefs.enabled_since is None or slot >= prefs.enabled_since
-    )
-    next_run = slot if available else slot + timedelta(days=1)
+    retry = retry_at(job)
+    eligible = prefs.enabled_since is None or slot >= prefs.enabled_since
+    available = eligible and (job is None or job.status == JobStatus.PENDING)
+    if eligible and retry is not None and retry.astimezone(slot.tzinfo).date() == slot.date():
+        next_run = retry
+    else:
+        next_run = slot if available else slot + timedelta(days=1)
     return {
         "enabled": prefs.enabled,
         "time_of_day": prefs.time_of_day,
@@ -101,6 +123,8 @@ def preferences_payload(
         "timezone": settings.schedule_timezone,
         "next_run_at": next_run if prefs.enabled else None,
         "due": prefs.enabled and available and slot <= now,
+        "prepared": bool(job and scan_status(job) == "prepared"),
+        "last_error": job.error if job is not None and job.status == JobStatus.FAILED else None,
     }
 
 
@@ -112,7 +136,11 @@ def claim_due_scan(session: Session, settings: Settings, now: datetime) -> str |
     lock_workspace_scans(session)
     prefs = read_preferences(settings)
     slot = local_occurrence(now, settings, prefs)
-    if not prefs.enabled or slot > now or (prefs.enabled_since and slot < prefs.enabled_since):
+    lead = PAPER_PREPARE_LEAD if settings.desktop_managed else timedelta()
+    if (
+        not prefs.enabled or slot - lead > now
+        or (prefs.enabled_since and slot < prefs.enabled_since)
+    ):
         return None
     account = session.scalar(
         select(MemberAccount).where(
@@ -123,7 +151,13 @@ def claim_due_scan(session: Session, settings: Settings, now: datetime) -> str |
         return None
 
     existing = slot_job(session, account.id, slot)
-    if existing is not None and existing.status != JobStatus.PENDING:
+    if existing and scan_status(existing) == "prepared":
+        if existing.scheduled_for != slot:
+            existing.scheduled_for = slot
+        return existing.id if slot <= now else None
+    retry = retry_at(existing)
+    retry_due = retry is not None and retry <= now
+    if existing is not None and existing.status != JobStatus.PENDING and not retry_due:
         return None
     latest = find_scan(session, account.id)
     if latest and latest is not existing and scan_status(latest) in ACTIVE_SCAN_STATES:
@@ -143,17 +177,26 @@ def claim_due_scan(session: Session, settings: Settings, now: datetime) -> str |
         existing, _created = request_scan(
             session,
             account.id,
-            include_news=prefs.include_news,
+            include_news=False,
             profile_snapshot=snapshot,
             scheduled_for=slot,
             dedupe_key=slot_key(account.id, slot),
         )
+        existing.parameters = {
+            **(existing.parameters or {}), "schedule_timezone": settings.schedule_timezone,
+        }
     else:
         # Recover the same slot if the worker exited before actually starting it.
+        if retry_due:
+            existing.status = JobStatus.PENDING
+            existing.started_at = existing.finished_at = None
+            existing.error = None
+            existing.result = {}
+            existing.parameters = {**existing.parameters, "scheduled_retried": True}
         existing.created_at = now
         existing.parameters = {
             **existing.parameters,
-            "include_news": prefs.include_news,
+            "include_news": False,
             "profile_snapshot": snapshot,
         }
         session.flush()

@@ -1,8 +1,10 @@
 import { type ReactNode, useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckOutlined, DownOutlined, RadarChartOutlined, UpOutlined } from '@ant-design/icons'
-import { useNavigate } from 'react-router-dom'
-import { Alert, Button, Checkbox, Input, Tabs, Tag } from 'antd'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import DeliveryInbox from '../components/DeliveryInbox'
+import { deliveryKey, deliveryTime, type DeliveryStatus } from '../components/DeliverySettings'
+import { Alert, Button, Input, Tabs, Tag } from 'antd'
 import { api } from '../api'
 import { PageTitle } from '../components/Common'
 import { buildRunScanInit, SOURCE_DISPLAY_NAMES } from '../components/paperDecisionDisplay'
@@ -10,11 +12,18 @@ import type { RadarScanPlan } from '../types'
 import type { PortalProfileBundle } from '../types'
 import { isManagedWorkspace } from '../desktopBridge'
 import PortalNewsPage from './PortalNewsPage'
+import SubscriptionNews from '../components/SubscriptionNews'
 import { ModelReadinessBody } from '../components/LocalModelSetup'
 import { useModelReadiness } from '../components/modelReadiness'
 import PortalPapersPage from './PortalPapersPage'
 
-interface ScanPhase { status: string; progress?: number; retrieval_note?: string; candidates?: number; published?: number; source_failures?: number; error?: string }
+interface ScanPhase {
+  status: string; progress?: number; retrieval_note?: string; candidates?: number; published?: number; source_failures?: number; error?: string
+  stage?: 'discovering' | 'matching' | 'reviewing'; matched?: number; reviewed?: number; eligible?: number
+  first_candidate_seconds?: number | null
+  previews?: { id: number; title: string; abstract: string; url: string }[]
+  performance?: { discovery_seconds: number; match_seconds: number; review_seconds: number; analysis_cache_hits: number; previously_pushed: number }
+}
 interface Scan {
   id: string
   goal?: string
@@ -26,10 +35,10 @@ interface Scan {
   error?: string | null
 }
 
-const active = (state?: string) => ['queued', 'waiting_for_worker', 'running'].includes(state ?? '')
+const active = (state?: string) => ['queued', 'waiting_for_worker', 'running', 'prepared'].includes(state ?? '')
 const labels: Record<string, string> = {
   queued: '已排队', waiting_for_worker: '等待 Worker 接手', running: '扫描中',
-  completed: '已完成', partial: '部分完成', failed: '失败', expired: '已超时', skipped: '本次未选择',
+  prepared: '已准备，待推送', completed: '已完成', partial: '部分完成', failed: '失败', expired: '已超时', skipped: '本次未选择', cancelled: '已取消',
 }
 
 type StepState = 'pending' | 'active' | 'done' | 'seal' | 'warn' | 'error'
@@ -68,6 +77,8 @@ function ScanTaskBar({ scan }: { scan: Scan }) {
   const plan = scan.plan
   const running = active(scan.status)
   const failed = terminalFailure(scan.status)
+  const papers = scan.phases.papers
+  const performance = papers.performance
   const [open, setOpen] = useState<boolean | null>(null)
   const expanded = running || failed || (open ?? scan.phases.papers.published === 0)
   const planStep: StepState = plan ? 'done' : running ? 'active' : failed ? 'error' : 'pending'
@@ -151,6 +162,24 @@ function ScanTaskBar({ scan }: { scan: Scan }) {
     {expanded && notes.length > 0 && <div className="ink-scan-notes">
       {notes.map((note, index) => <div key={index} data-tone={note.tone}>{note.text}</div>)}
     </div>}
+    {running && papers.stage && <div className="ink-scan-notes">
+      <span>{papers.stage === 'discovering' ? '正在检索各文献来源'
+        : papers.stage === 'matching' ? `已发现 ${papers.candidates ?? 0} 篇候选，已匹配 ${papers.matched ?? 0} 篇`
+          : `已完成相关性匹配，正在核查 · 已核查 ${papers.reviewed ?? 0} 篇 · ${papers.eligible ?? 0} 篇通过核查`}</span>
+      {!!papers.previews?.length && <details className="ink-scan-rationale">
+        <summary>查看已发现候选</summary>
+        <ul className="radar-detail-list">{papers.previews.map(paper => <li key={paper.id}>
+          {/^https?:\/\//i.test(paper.url) ? <a href={paper.url} target="_blank" rel="noreferrer">{paper.title}</a> : paper.title}
+          {paper.abstract && <p>{paper.abstract}</p>}
+        </li>)}</ul>
+      </details>}
+    </div>}
+    {expanded && performance && <div className="ink-scan-notes">
+      <span>检索 {performance.discovery_seconds} 秒 · 匹配 {performance.match_seconds} 秒 · 核查 {performance.review_seconds} 秒</span>
+      {papers.first_candidate_seconds != null && <span>首批候选 {papers.first_candidate_seconds} 秒</span>}
+      {(performance.analysis_cache_hits > 0 || performance.previously_pushed > 0) &&
+        <span>复用 {performance.analysis_cache_hits} 篇分析 · 跳过 {performance.previously_pushed} 篇已推送论文</span>}
+    </div>}
   </section>
 }
 
@@ -181,8 +210,15 @@ function FirstRunGuide({ setup, profileReady }: { setup: ReturnType<typeof useMo
 export default function RadarFeedPage() {
   const client = useQueryClient()
   const managed = isManagedWorkspace()
+  const [params, setParams] = useSearchParams()
+  const view = params.get('tab')
+  const tab = view === 'news' || (managed && view === 'history') ? view : 'papers'
+  const prefs = useQuery({ queryKey: deliveryKey, enabled: managed,
+    queryFn: () => api<DeliveryStatus>('/api/member/radar/delivery'), retry: false, refetchInterval: 30_000 })
+  const paperSchedule = useQuery({ queryKey: ['daily-scan-settings'], enabled: managed,
+    queryFn: () => api<{ next_run_at: string | null; timezone: string }>('/api/member/radar/scan-schedule'),
+    retry: false, refetchInterval: 30_000 })
   const [goal, setGoal] = useState('')
-  const [includeNews, setIncludeNews] = useState(false)
   const setup = useModelReadiness()
   const profile = useQuery({ queryKey: ['portal-profile-bundle'], enabled: managed,
     queryFn: () => api<PortalProfileBundle>('/api/member/profile') })
@@ -195,7 +231,7 @@ export default function RadarFeedPage() {
     refetchInterval: query => active(query.state.data?.status) ? 2000 : managed ? 30_000 : false,
   })
   const start = useMutation({
-    mutationFn: () => api<Scan>('/api/member/radar/run-now', buildRunScanInit(goal, managed ? includeNews : undefined)),
+    mutationFn: () => api<Scan>('/api/member/radar/run-now', buildRunScanInit(goal, managed ? false : undefined)),
     onSuccess: data => client.setQueryData(['radar-scan'], data),
     onError: () => client.invalidateQueries({ queryKey: ['radar-scan'] }),
   })
@@ -218,28 +254,37 @@ export default function RadarFeedPage() {
 
   return (
     <div className="radar-panel radar-feed">
-      <PageTitle title="论文推送" description="按科研画像推荐。查看精读依据、阅读笔记与归档位置。" />
-      <section className="ink-scan-controls" aria-label="扫描设置">
+      <PageTitle title="论文推送" description="按科研画像推荐。查看精读依据、阅读笔记与归档位置。"
+        extra={managed && <DeliveryInbox />} />
+      {managed && <div className="delivery-schedule-summary">
+        {paperSchedule.data?.next_run_at && <span>论文 · {deliveryTime(paperSchedule.data.next_run_at, paperSchedule.data.timezone)}</span>}
+        {prefs.data?.news_schedule?.next_run_at && <span>资讯 · {deliveryTime(prefs.data.news_schedule.next_run_at, prefs.data.timezone)}</span>}
+        {prefs.data?.preferences?.realtime && <span>资讯即时提醒已启用</span>}
+        <Link to="/settings?tab=delivery">推送与资讯源设置</Link>
+        {params.has('recommendation') && <Button type="link" onClick={() => setParams({})}>查看全部推荐</Button>}
+      </div>}
+      {tab === 'papers' && <><section className="ink-scan-controls" aria-label="扫描设置">
         <Input aria-label="本次研究目标" placeholder="可选：本次研究目标，留空则沿用当前画像"
           value={goal} maxLength={500} allowClear onChange={event => setGoal(event.target.value)}
           onPressEnter={() => { if (!blockedReason && !start.isPending) start.mutate() }} />
-        {managed && <Checkbox checked={includeNews} onChange={e => setIncludeNews(e.target.checked)}>同时扫描资讯</Checkbox>}
         <Button type="primary" icon={<RadarChartOutlined />} loading={start.isPending}
           disabled={Boolean(blockedReason)} title={blockedReason || undefined} onClick={() => start.mutate()}>立即扫描最新文献</Button>
       </section>
       {start.isError && <Alert type="error" showIcon title={start.error.message} />}
       {showGuide && <FirstRunGuide setup={setup} profileReady={!needsProfile} />}
       {scan.isError && <Alert type="error" title="无法读取扫描状态" action={<Button onClick={() => void scan.refetch()}>重试</Button>} />}
-      {scan.data && <ScanTaskBar key={scan.data.id} scan={scan.data} />}
-      <Tabs items={[
-        { key: 'papers', label: '论文推荐', children: <PortalPapersPage embedded emptyHint={
+      {scan.data && <ScanTaskBar key={scan.data.id} scan={scan.data} />}</>}
+      <Tabs activeKey={tab} onChange={key => setParams(key === 'papers' ? {} : { tab: key })} items={[
+        { key: 'papers', label: '论文推荐', children: <PortalPapersPage embedded
+          recentDays={managed ? prefs.data?.preferences?.paper_history_days ?? 7 : undefined} emptyHint={
           scan.data?.phases.papers.published === 0 ? (
             scan.data.phases.papers.candidates
               ? `本轮检查了 ${scan.data.phases.papers.candidates} 篇候选，暂无新的合格推荐。可调整目标或按关键词检索。`
               : '本轮没有取得候选论文。可扩大检索范围，或稍后重试来源。'
-          ) : undefined
+          ) : managed && !!(prefs.data?.preferences?.paper_history_days ?? 7) ? '近期暂无新的论文推荐，可查看推送历史。' : undefined
         } /> },
-        { key: 'news', label: '研究资讯', children: <PortalNewsPage embedded /> },
+        ...(managed ? [{ key: 'history', label: '推送历史', children: <PortalPapersPage embedded directions={prefs.data?.directions ?? []} /> }] : []),
+        { key: 'news', label: '研究资讯', children: managed ? <SubscriptionNews /> : <PortalNewsPage embedded /> },
       ]} />
     </div>
   )

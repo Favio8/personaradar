@@ -226,7 +226,7 @@ def record_search_event(
                 continue
             temporary.append({"name": topic, "weight": 0.6, "expires_at": expires})
             existing.add(topic.casefold())
-        data["temporary"]["directions"] = temporary[:20]
+        data["temporary"]["directions"] = temporary[-20:]
         profile.profile_data = data
         _flag(profile)
     return event
@@ -256,7 +256,7 @@ def update_inferred_profile(session: Session, member_profile_id: int) -> dict[st
                 ProfileEvent.member_profile_id == member_profile_id,
                 ProfileEvent.created_at >= ninety_ago,
             )
-            .order_by(ProfileEvent.created_at.asc())
+            .order_by(ProfileEvent.created_at.asc(), ProfileEvent.id.asc())
         )
     )
 
@@ -265,8 +265,21 @@ def update_inferred_profile(session: Session, member_profile_id: int) -> dict[st
     lam = math.log(2) / W["half_life_days"]
     now = datetime.now(UTC)
 
+    latest_interest = {}
+    interest_types = {"feedback_interested", "feedback_not_relevant"}
+    for event in events:
+        paper_id = event.payload.get("paper_id") if isinstance(event.payload, dict) else None
+        if event.event_type in interest_types and isinstance(paper_id, int):
+            latest_interest[paper_id] = event
+
     for event in events:
         payload = event.payload if isinstance(event.payload, dict) else {}
+        paper_id = payload.get("paper_id")
+        if (
+            event.event_type in interest_types and isinstance(paper_id, int)
+            and latest_interest[paper_id] is not event
+        ):
+            continue
         raw_topics = payload.get("topics")
         topics: list[str] = []
         if isinstance(raw_topics, list):
@@ -453,8 +466,16 @@ def build_context_keywords(
         return [labels[key] for key, _ in ordered[:limit]]
 
     direction = (profile.research_direction or "").strip()
-    positive_keywords = unique_sorted(positives, 12)
+    explicitly_excluded = {
+        word.strip().casefold() for word in (profile.negative_keywords or []) if word.strip()
+    }
+    positive_keywords = unique_sorted(
+        [item for item in positives if item[0].casefold() not in explicitly_excluded], 12,
+    )
     negative_keywords = unique_sorted(negatives, 12)
     if not positive_keywords and direction:
-        positive_keywords = split_topics(direction) or [direction]
+        positive_keywords = [
+            word for word in (split_topics(direction) or [direction])
+            if word.casefold() not in explicitly_excluded
+        ]
     return direction, positive_keywords, negative_keywords

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from zoneinfo import ZoneInfo
@@ -13,24 +14,31 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.redis import get_redis
-from app.db.models import JobRun, JobStatus, ProfileEvent
-from app.schemas.llm import MemberContext
+from app.db.models import JobRun, JobStatus, MemberRecommendation, Paper, ProfileEvent
+from app.schemas.llm import GoalPlan
 from app.services.jobs import create_job, mark_job_completed, mark_job_failed, mark_job_running
 from app.services.llm_service import LlmService
 from app.services.member_chats import profile_for_open_id
 from app.services.news_pipeline import NewsPipelineService
-from app.services.pipeline import PipelineService, is_medical_context
+from app.services.paper_budgets import fingerprint as cache_fingerprint
+from app.services.pipeline import PipelineService
 from app.services.profile_learning import empty_profile_data
 from app.services.single_user import LOCAL_CHAT, LOCAL_SCHOLAR
 from app.services.single_user_feishu import notify_single_user_scan_results
-from app.services.zotero_export import enqueue_auto_must_read_exports
+from app.services.zotero_export import enqueue_auto_must_read_exports, mark_export_queue_failed
 
 logger = logging.getLogger(__name__)
 SCAN_KIND = "radar_scan"
 QUEUE_TIMEOUT = 600
 SCAN_TIMEOUT = 1500
 PHASES = ("papers", "news")
-ACTIVE_SCAN_STATES = {"queued", "waiting_for_worker", "running"}
+ACTIVE_SCAN_STATES = {"queued", "waiting_for_worker", "running", "prepared"}
+
+
+def scan_deadline_reached(scan: JobRun) -> bool:
+    return bool(
+        scan.started_at and datetime.now(UTC) - scan.started_at >= timedelta(seconds=SCAN_TIMEOUT)
+    )
 
 
 class ScanGoalConflictError(ValueError):
@@ -80,8 +88,17 @@ def build_profile_input_snapshot(session: Session, open_id: str) -> dict[str, An
             }
             for event in events
         ]
-    encoded = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return {**snapshot, "input_version": hashlib.sha256(encoded.encode()).hexdigest()[:16]}
+    def version(value: dict[str, Any]) -> str:
+        encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return hashlib.sha256(encoded.encode()).hexdigest()[:16]
+
+    constraints = {
+        "negative_keywords": snapshot["negative_keywords"],
+        "confirmed_directions": snapshot.get("confirmed_directions", []),
+    }
+    return {
+        **snapshot, "input_version": version(snapshot), "constraints_version": version(constraints),
+    }
 
 
 def scan_status(job: JobRun) -> str:
@@ -91,13 +108,25 @@ def scan_status(job: JobRun) -> str:
         if wait >= timedelta(seconds=QUEUE_TIMEOUT):
             return "expired"
         return "waiting_for_worker" if wait >= timedelta(seconds=45) else "queued"
+    papers = (job.result or {}).get("papers")
+    if (
+        job.status == JobStatus.RUNNING and isinstance(papers, dict)
+        and papers.get("status") == "prepared"
+    ):
+        zone = ZoneInfo(job.parameters.get("schedule_timezone", "Asia/Shanghai"))
+        if (
+            job.scheduled_for
+            and job.scheduled_for.astimezone(zone).date() < now.astimezone(zone).date()
+        ):
+            return "expired"
+        return "prepared"
     if (
         job.status == JobStatus.RUNNING
         and job.started_at
         and now - job.started_at >= timedelta(seconds=SCAN_TIMEOUT + 60)
     ):
         return "expired"
-    if job.status == JobStatus.COMPLETED and job.result.get("partial"):
+    if job.status == JobStatus.COMPLETED and (job.result or {}).get("partial"):
         return "partial"
     return job.status
 
@@ -192,8 +221,10 @@ def request_scan(
 
 
 def _scan_papers(
-    session: Session, settings: Settings, job: JobRun, *, scan: JobRun | None = None
+    session: Session, settings: Settings, job: JobRun, *, scan: JobRun | None = None,
+    prepared_before: bool = False,
 ) -> dict[str, object]:
+    from app.services.desktop_delivery import read_delivery
     from app.workers.radar_tasks import run_zotero_export
     from app.workers.tasks import personalized_lock_key
 
@@ -208,27 +239,107 @@ def _scan_papers(
         executed_sources: list[str] = []
         snapshot = cast(dict[str, Any], scan.parameters.get("profile_snapshot", {})) if scan else {}
         profile_version = str(snapshot.get("input_version") or "")
-        if scan is not None:
+        constraints_version = str(snapshot.get("constraints_version") or "")
+        direction_ids = (
+            set(read_delivery(settings).paper_directions) if scan and scan.scheduled_for else set()
+        )
+        if prepared_before:
+            if set(job.parameters.get("delivery_direction_ids", [])) != direction_ids:
+                raise RuntimeError("Scheduled paper directions changed after preparation")
+            service = PipelineService(session, pipeline_settings)
+            prepared = dict(job.result)
+            plan = scan.result.get("plan") if scan else None
+            if isinstance(plan, dict):
+                executed_sources = plan.get("executed_sources", [])
+        elif scan is not None:
+            if direction_ids:
+                snapshot = {
+                    **snapshot,
+                    "confirmed_directions": [
+                        d
+                        for d in snapshot.get("confirmed_directions", [])
+                        if d.get("direction_id") in direction_ids
+                    ],
+                }
+                job.parameters = {**job.parameters, "delivery_direction_ids": sorted(direction_ids)}
             llm = LlmService(settings)
-            plan = llm.plan_goal_search(goal, snapshot)
-            if "pubmed" in plan.sources and not is_medical_context(
-                MemberContext(
-                    member_profile_id=0, open_id="", research_direction=goal, keywords=plan.queries,
+            planning = time.monotonic()
+            key = (
+                cache_fingerprint(
+                    [
+                        "personal-search-plan-v1",
+                        goal,
+                        snapshot.get("input_version", ""),
+                        sorted(direction_ids),
+                        settings.llm_provider,
+                        llm.model_in_use(),
+                    ]
                 )
-            ):
-                plan.sources = ["arxiv", "crossref"]
-                plan.rationale = "按画像关键词检索计算与跨学科文献，覆盖预印本和正式出版物。"
+                if settings.desktop_managed
+                else None
+            )
+            cached = None
+            if key:
+                cached = session.scalar(
+                    select(JobRun.result["plan"])
+                    .where(
+                        JobRun.kind == SCAN_KIND,
+                        JobRun.chat_id == LOCAL_CHAT,
+                        JobRun.id != scan.id,
+                        JobRun.created_at >= datetime.now(UTC) - timedelta(hours=8),
+                        JobRun.result["plan"]["cache_key"].as_string() == key,
+                    )
+                    .order_by(JobRun.created_at.desc())
+                    .limit(1)
+                )
+            if isinstance(cached, dict):
+                try:
+                    cached = GoalPlan.model_validate(
+                        {name: cached[name] for name in GoalPlan.model_fields if name in cached}
+                    )
+                except ValueError:
+                    cached = None
+            plan = cached if isinstance(cached, GoalPlan) else llm.plan_goal_search(goal, snapshot)
             plan_record = {
                 **plan.model_dump(),
                 "goal": goal,
                 "input_version": snapshot.get("input_version"),
                 "model": str(llm.last_call_metadata.get("model") or llm.model_in_use()),
+                **(
+                    {
+                        "cache_key": key,
+                        "cache_hit": bool(cached),
+                        "seconds": round(time.monotonic() - planning, 2),
+                    }
+                    if key
+                    else {}
+                ),
             }
             scan.result = {**scan.result, "plan": plan_record}
             session.commit()
-            service = PipelineService(session, pipeline_settings, llm_service=llm)
+            service = PipelineService(
+                session,
+                pipeline_settings,
+                llm_service=llm,
+                cancel_check=lambda: scan_deadline_reached(scan),
+            )
+
+            def show_progress(details: dict[str, Any]) -> None:
+                previous_papers = scan.result.get("papers") or {}
+                stage = {**previous_papers, **details, "status": "running"}
+                if details.get("previews") and "first_candidate_seconds" not in previous_papers:
+                    stage["first_candidate_seconds"] = round(time.monotonic() - planning, 2)
+                scan.result = {**scan.result, "papers": stage}
+                session.commit()
+
             prepared = service.prepare(
-                job, goal_plan=plan, evaluate_decisions=True, profile_version=profile_version
+                job,
+                goal_plan=plan,
+                evaluate_decisions=True,
+                profile_version=profile_version,
+                constraints_version=constraints_version,
+                **({"delivery_direction_ids": direction_ids} if direction_ids else {}),
+                **({"workspace_progress": show_progress} if settings.desktop_managed else {}),
             )
             source = str(prepared.get("candidate_source", ""))
             if source.startswith("goal_plan:"):
@@ -243,6 +354,27 @@ def _scan_papers(
             prepared = service.prepare(
                 job, evaluate_decisions=True, profile_version=profile_version
             )
+        if scan and scan.scheduled_for:
+            from app.services.daily_scan import local_occurrence, read_preferences
+
+            now = datetime.now(UTC)
+            prefs = read_preferences(settings)
+            slot = local_occurrence(now, settings, prefs)
+            if (
+                not prefs.enabled
+                or scan.scheduled_for.astimezone(slot.tzinfo).date() != slot.date()
+            ):
+                return {"status": "skipped", "retrieval_note": "定时论文计划已关闭或已跨日。"}
+            scan.scheduled_for = slot
+            if now < slot:
+                paper_progress = scan.result.get("papers") or {}
+                return {
+                    "status": "prepared", "prepared_job_id": job.id,
+                    "candidates": prepared.get("candidates", 0),
+                    "first_candidate_seconds": paper_progress.get("first_candidate_seconds"),
+                    "performance": prepared.get("performance"),
+                    "retrieval_note": "论文已准备，等待设定时间推送。",
+                }
         result = service.push(job, prepared)
         notification = (
             notify_single_user_scan_results(session, settings, job_id=job.id)
@@ -259,13 +391,20 @@ def _scan_papers(
                 run_zotero_export.apply_async(args=[export_id], task_id=export_id, retry=False)
             except (OperationalError, OSError):
                 logger.warning("Zotero queue unavailable for export %s", export_id)
+                mark_export_queue_failed(session, export_id)
     push = result.get("push")
     scoped_push = push.get(LOCAL_CHAT) if isinstance(push, dict) else None
     published = scoped_push.get("count", 0) if isinstance(scoped_push, dict) else 0
     candidates = prepared.get("candidates", 0)
+    if scan is not None and scan.scheduled_for is not None:
+        _record_paper_delivery(session, settings, job, scan)
     notes = []
     if prepared.get("fallback_reason"):
         notes.append(str(prepared["fallback_reason"]))
+    if prepared.get("analysis_failures"):
+        notes.append(f"{prepared['analysis_failures']} 篇候选未能完成分析，可再次扫描")
+    if prepared.get("vision_unavailable"):
+        notes.append("部分精读候选的视觉核查服务暂不可用")
     if not published:
         if not candidates and prepared.get("errors"):
             notes.append("部分文献源或筛选步骤未成功，未得到可用候选")
@@ -277,17 +416,51 @@ def _scan_papers(
             notes.append("已分析候选论文，暂无达到画像相关性门槛的论文")
         else:
             notes.append("已筛出相关论文，去重和推送资格复核后暂无新增")
+    performance = {}
+    if scan is not None and "performance" in prepared:
+        paper_progress = scan.result.get("papers") or {}
+        performance = {
+            "performance": prepared["performance"],
+            "first_candidate_seconds": paper_progress.get("first_candidate_seconds"),
+        }
     return {
         **({"executed_sources": executed_sources} if scan is not None else {}),
         **({"feishu": notification} if notification is not None else {}),
         "published": published,
         "candidates": candidates,
+        "analysis_failures": prepared.get("analysis_failures", 0),
+        "paper_errors": prepared.get("paper_errors", []),
+        **performance,
         "retrieval_note": "。".join(notes) or None,
         "status": "partial"
-        if result.get("errors")
+        if result.get("errors") or prepared.get("vision_unavailable")
         or (notification and (notification["failed"] or notification["unknown"]))
         else "completed",
     }
+
+
+def _record_paper_delivery(session: Session, settings: Settings, job: JobRun, scan: JobRun) -> None:
+    from app.services.desktop_delivery import read_delivery, record_notice
+
+    items: list[dict[str, object]] = []
+    for rec, paper in session.execute(
+        select(MemberRecommendation, Paper).join(Paper, Paper.id == MemberRecommendation.paper_id)
+        .where(MemberRecommendation.job_id == job.id, MemberRecommendation.status == "pushed")
+        .order_by(MemberRecommendation.score.desc()).limit(20)
+    ):
+        decision = (rec.combined_evidence or {}).get("decision_snapshot", {}).get("decision", {})
+        items.append({
+            "id": rec.id, "title": paper.title[:260], "reason": (rec.reason or "")[:280],
+            "tier": decision.get("tier"),
+        })
+    if items:
+        deep_reads = sum(item["tier"] == "must_read" for item in items)
+        note = f"有 {len(items)} 篇新推荐"
+        if deep_reads:
+            note += f"，其中 {deep_reads} 篇值得精读"
+        record_notice(session, f"papers:{scan.id}", "papers", "论文推送", note,
+                      items, desktop=read_delivery(settings).paper_desktop)
+        session.commit()
 
 
 def _scan_news(session: Session, settings: Settings, job: JobRun) -> dict[str, object]:
@@ -307,37 +480,74 @@ def _scan_news(session: Session, settings: Settings, job: JobRun) -> dict[str, o
 
 def execute_scan(session: Session, settings: Settings, scan_id: str) -> None:
     scan = session.scalar(select(JobRun).where(JobRun.id == scan_id).with_for_update())
+    status = scan_status(scan) if scan is not None else ""
+    prepared_before = bool(
+        scan and status == "prepared" and scan.scheduled_for
+        and scan.scheduled_for <= datetime.now(UTC)
+    )
     if (
         not settings.single_user_mode
         or scan is None
         or scan.kind != SCAN_KIND
         or scan.chat_id != LOCAL_CHAT
-        or scan_status(scan) not in {"queued", "waiting_for_worker"}
+        or (status not in {"queued", "waiting_for_worker"} and not prepared_before)
     ):
         return
+    previous = dict(scan.result)
+    if prepared_before:
+        from app.services.daily_scan import read_preferences
+
+        if not read_preferences(settings).enabled:
+            return
+        scan.result = {**previous, "papers": {**previous["papers"], "status": "running"}}
     mark_job_running(scan)
     session.commit()
 
     today = datetime.now(ZoneInfo(settings.schedule_timezone)).date()
-    results: dict[str, Any] = {}
+    if settings.desktop_managed and scan.parameters.get("include_news", False):
+        from app.workers.radar_tasks import run_desktop_news
+
+        try:
+            run_desktop_news.apply_async(kwargs={"force": True}, expires=180, retry=False)
+        except (OperationalError, OSError):
+            logger.warning("Independent subscription refresh was not queued for scan %s", scan_id)
+    results: dict[str, Any] = (
+        {"plan": previous["plan"]} if prepared_before and "plan" in previous else {}
+    )
     for phase, kind in (
         ("papers", "manual_digest"),
         ("news", "manual_news_digest"),
     ):
-        if phase == "news" and not scan.parameters.get("include_news", True):
+        if phase == "news" and (
+            settings.desktop_managed or not scan.parameters.get("include_news", True)
+        ):
             results[phase] = {"status": "skipped"}
             continue
-        job = create_job(
-            session, kind, LOCAL_CHAT, digest_date=today, parameters={"scan_id": scan.id}
-        )
-        mark_job_running(job)
+        if scan_deadline_reached(scan):
+            results[phase] = {"status": "failed", "error": "已达到扫描时间上限，可重新扫描。"}
+            continue
+        resume = prepared_before and phase == "papers"
+        if resume:
+            job = session.get(JobRun, previous["papers"]["prepared_job_id"])
+            if job is None:
+                mark_job_failed(scan, "找不到已准备的论文批次，请重新扫描。")
+                session.commit()
+                return
+        else:
+            job = create_job(
+                session, kind, LOCAL_CHAT, digest_date=today, parameters={"scan_id": scan.id}
+            )
+            mark_job_running(job)
         job_id = job.id
         results[phase] = {"status": "running"}
         scan.result = dict(results)
         session.commit()
         try:
             if phase == "papers":
-                results[phase] = _scan_papers(session, settings, job, scan=scan)
+                results[phase] = (
+                    _scan_papers(session, settings, job, scan=scan, prepared_before=True)
+                    if resume else _scan_papers(session, settings, job, scan=scan)
+                )
             else:
                 results[phase] = _scan_news(session, settings, job)
         except Exception:
@@ -352,10 +562,14 @@ def execute_scan(session: Session, settings: Settings, scan_id: str) -> None:
                 if phase == "papers"
                 else "资讯扫描失败，请检查模型、订阅源和任务日志。",
             }
+            if scan_deadline_reached(scan):
+                results[phase]["error"] = "已达到扫描时间上限，可重新扫描。"
         if "plan" in scan.result:
             results["plan"] = scan.result["plan"]
         scan.result = dict(results)
         session.commit()
+        if results[phase]["status"] == "prepared":
+            return
 
     states = {results[phase]["status"] for phase in PHASES} - {"skipped"}
     if states == {"failed"}:

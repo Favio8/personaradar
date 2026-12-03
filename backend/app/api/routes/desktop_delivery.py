@@ -1,0 +1,407 @@
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from itertools import islice
+from typing import Annotated, Any, Literal, cast
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from kombu.exceptions import OperationalError  # type: ignore[import-untyped]
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from app.api.security import MemberPrincipal, require_member
+from app.core.config import get_settings
+from app.core.workspace_settings import write_workspace_preferences
+from app.db.models import (
+    DesktopNewsTopic,
+    DesktopNotice,
+    JobRun,
+    JobStatus,
+    MemberProfile,
+    MemberRecommendation,
+    NewsFeed,
+    NewsItem,
+)
+from app.db.session import get_db
+from app.services.daily_scan import read_preferences
+from app.services.desktop_delivery import (
+    DAILY_FEED,
+    PRESET_FEEDS,
+    SECTION,
+    DeliveryInput,
+    DeliveryPreferences,
+    claim_notices,
+    notice_payload,
+    read_delivery,
+    record_notice,
+)
+from app.services.desktop_reading import (
+    get_news_topics,
+    news_identity,
+    news_payload,
+    save_reading_state,
+    subscribed_news,
+    summary_key,
+    topic_key,
+    topic_labels,
+    visible_news,
+)
+from app.services.jobs import create_job, mark_job_failed
+from app.services.member_chats import profile_for_open_id
+from app.services.news_feeds import NewsFeedPrefError, list_member_feed_options, normalize_feed_url
+from app.services.news_rss import NewsRssError, NewsRssService
+from app.services.radar_scan import lock_workspace_scans
+from app.services.research_directions import direction_contexts_for_open_id
+from app.services.single_user import LOCAL_CHAT, LOCAL_SCHOLAR
+from app.services.zotero_client import ZoteroClientError
+from app.services.zotero_export import get_collections_payload
+
+router = APIRouter(prefix="/api/member/radar/delivery", tags=["desktop-delivery"])
+Db = Annotated[Session, Depends(get_db)]
+
+
+def local_member(principal: Annotated[MemberPrincipal, Depends(require_member)]) -> MemberPrincipal:
+    if not get_settings().single_user_mode or principal.open_id != LOCAL_SCHOLAR:
+        raise HTTPException(404, "仅个人工作台支持推送设置")
+    return principal
+
+
+Local = Annotated[MemberPrincipal, Depends(local_member)]
+
+
+class FeedPreview(BaseModel):
+    url: str = Field(min_length=1, max_length=1000)
+
+
+@router.get("")
+def get_delivery(principal: Local, session: Db) -> dict[str, object]:
+    from app.services.desktop_news import news_schedule
+
+    settings = get_settings()
+    feeds = list_member_feed_options(session, principal.open_id)
+    sources = cast(list[dict[str, Any]], feeds["items"])
+    ids = [item["id"] for item in sources]
+    latest = dict(
+        session.execute(
+            select(NewsItem.feed_id, func.max(NewsItem.published_at))
+            .where(NewsItem.feed_id.in_(ids))
+            .group_by(NewsItem.feed_id)
+        ).all()
+    )
+    records = {
+        feed.id: feed for feed in session.scalars(select(NewsFeed).where(NewsFeed.id.in_(ids)))
+    }
+    for item in sources:
+        feed = records[item["id"]]
+        item.update(
+            preset=feed.url in PRESET_FEEDS,
+            daily_issue=feed.url == DAILY_FEED,
+            last_success_at=feed.last_success_at,
+            next_fetch_at=feed.next_fetch_at,
+            latest_item_at=latest.get(feed.id),
+            failed=bool(feed.last_error),
+        )
+    prefs = read_delivery(settings)
+    return {
+        "preferences": prefs.model_dump(mode="json"),
+        "sources": sources,
+        "directions": direction_contexts_for_open_id(session, principal.open_id),
+        "timezone": settings.schedule_timezone,
+        "news_schedule": news_schedule(
+            session, settings, prefs, datetime.now(ZoneInfo(settings.schedule_timezone))
+        ),
+        "paper_enabled": read_preferences(settings).enabled,
+    }
+
+
+@router.put("")
+def update_delivery(values: DeliveryInput, principal: Local, session: Db) -> dict[str, object]:
+    settings = get_settings()
+    lock_workspace_scans(session)
+    previous = read_delivery(settings)
+    valid = {
+        row["direction_id"] for row in direction_contexts_for_open_id(session, principal.open_id)
+    }
+    if not set(values.paper_directions) <= valid:
+        raise HTTPException(422, "请选择已确认的科研方向")
+    rule = values.archive_rule
+    if rule and rule != previous.archive_rule:
+        if rule.direction_id not in valid:
+            raise HTTPException(422, "请选择已确认的归档方向")
+        profile = profile_for_open_id(session, principal.open_id)
+        if profile is None:
+            raise HTTPException(422, "科研画像尚未就绪")
+        try:
+            library = get_collections_payload(session, settings, profile.id, page_size=10000)
+        except ZoteroClientError as exc:
+            raise HTTPException(422, exc.message) from exc
+        if (
+            library["mode"] != rule.mode
+            or library["library_id"] != rule.library_id
+            or not any(
+                item.get("key") == rule.collection_key and item.get("can_write")
+                for item in library.get("items", [])
+            )
+        ):
+            raise HTTPException(422, "请选择当前 Zotero 库中的可写分类")
+    now = datetime.now(UTC)
+    news_since = previous.news_enabled_since
+    if values.news_enabled and (
+        not previous.news_enabled or values.news_time != previous.news_time
+    ):
+        news_since = now
+    realtime_since = previous.realtime_since
+    if values.realtime and not previous.realtime:
+        realtime_since = now
+    prefs = DeliveryPreferences(
+        **values.model_dump(),
+        news_enabled_since=news_since,
+        realtime_since=realtime_since,
+    )
+    suppress = []
+    if not prefs.paper_desktop:
+        suppress.append("papers")
+    if not prefs.news_desktop or not prefs.news_enabled:
+        suppress.append("news")
+    if not prefs.news_desktop or not prefs.realtime:
+        suppress.append("realtime")
+    if suppress:
+        session.execute(
+            update(DesktopNotice)
+            .where(
+                DesktopNotice.kind.in_(suppress),
+                DesktopNotice.desktop_claimed_at.is_(None),
+            )
+            .values(desktop_claimed_at=now)
+        )
+    write_workspace_preferences(settings, SECTION, prefs.model_dump(mode="json"))
+    session.commit()
+    return get_delivery(principal, session)
+
+
+@router.post("/preview")
+def preview_feed(payload: FeedPreview, _: Local) -> dict[str, object]:
+    try:
+        url = normalize_feed_url(payload.url)
+        entries = NewsRssService(get_settings().news_user_agent, timeout=12).fetch_feed(url)
+    except (NewsFeedPrefError, NewsRssError) as exc:
+        raise HTTPException(422, "无法预览该 RSS 或 Atom 来源") from exc
+    return {
+        "items": [{"title": item.title, "published_at": item.published_at} for item in entries[:4]]
+    }
+
+
+@router.post("/refresh", status_code=202)
+def refresh_news(_: Local) -> dict[str, str]:
+    from app.workers.radar_tasks import run_desktop_news
+
+    if not get_settings().desktop_managed:
+        raise HTTPException(409, "请在 Windows 独立版运行资讯后台")
+    try:
+        run_desktop_news.apply_async(kwargs={"force": True}, expires=180, retry=False)
+    except (OSError, OperationalError) as exc:
+        raise HTTPException(503, "资讯任务无法排队，请稍后重试") from exc
+    return {"status": "queued"}
+
+
+@router.get("/notices")
+def notices(_: Local, session: Db) -> dict[str, object]:
+    rows = session.scalars(select(DesktopNotice).order_by(DesktopNotice.id.desc()).limit(50))
+    return {
+        "items": [notice_payload(row) for row in rows],
+        "unread": session.scalar(
+            select(func.count(DesktopNotice.id)).where(DesktopNotice.read_at.is_(None))
+        )
+        or 0,
+    }
+
+
+@router.post("/notices/claim")
+def pending_notices(_: Local, session: Db) -> list[dict[str, object]]:
+    return claim_notices(session, read_delivery(get_settings()))
+
+
+@router.post("/notices/test", status_code=201)
+def test_notice(_: Local, session: Db) -> dict[str, str]:
+    record_notice(
+        session,
+        f"test:{uuid4().hex}",
+        "test",
+        "测试提醒",
+        "这是桌面提醒测试，可以在工作台查看。",
+        [],
+        desktop=True,
+    )
+    session.commit()
+    return {"status": "recorded"}
+
+
+@router.post("/notices/read")
+def read_notices(_: Local, session: Db, notice_id: int | None = None) -> dict[str, str]:
+    update_stmt = update(DesktopNotice).where(DesktopNotice.read_at.is_(None))
+    if notice_id is not None:
+        update_stmt = update_stmt.where(DesktopNotice.id == notice_id)
+    session.execute(update_stmt.values(read_at=datetime.now(UTC)))
+    session.commit()
+    return {"status": "read"}
+
+
+class ReadingUpdate(BaseModel):
+    read: bool | None = None
+    feedback: Literal["interested", "hidden", "clear"] | None = None
+
+
+class TopicUpdate(BaseModel):
+    item_id: int | None = Field(default=None, gt=0)
+    label: str = Field(min_length=1, max_length=120)
+    preference: Literal["followed", "blocked", "clear"]
+
+
+@router.get("/news")
+def list_subscription_news(
+    _: Local,
+    session: Db,
+    view: Literal["latest", "unread", "history", "interested"] = "latest",
+    page: Annotated[int, Query(ge=1, le=1000)] = 1,
+    item_id: Annotated[int | None, Query(ge=1)] = None,
+    q: Annotated[str, Query(max_length=150)] = "",
+) -> dict[str, object]:
+    now = datetime.now(UTC)
+    topics = get_news_topics(session)
+    query = q.strip().casefold()
+    with closing(
+        subscribed_news(
+            session,
+            now=now,
+            history=view == "history" or item_id is not None,
+            published_since=now - timedelta(days=30)
+            if view in ("latest", "unread") and item_id is None
+            else None,
+            item_id=item_id,
+        )
+    ) as rows:
+        candidates = (
+            news_payload(item, feed, state)
+            for item, feed, state in rows
+            if (view == "history" or item_id is not None or visible_news(item, state, topics))
+            and (view != "unread" or not state or state.read_at is None)
+            and (view != "interested" or (state and state.feedback == "interested"))
+            and (not query or query in f"{item.title}\n{item.summary}\n{feed.name}".casefold())
+        )
+        batch = list(islice(candidates, (page - 1) * 30, page * 30 + 1))
+    return {
+        "items": batch[:30],
+        "has_more": len(batch) > 30,
+        "topics": [{"label": topic.label, "preference": topic.preference} for topic in topics],
+    }
+
+
+def _news_row(session: Session, item_id: int):
+    with closing(
+        subscribed_news(session, now=datetime.now(UTC), history=True, item_id=item_id)
+    ) as rows:
+        row = next(rows, None)
+    if row is None:
+        raise HTTPException(404, "资讯不存在")
+    return row
+
+
+@router.put("/news/{item_id}/reading")
+def set_news_reading(item_id: int, values: ReadingUpdate, _: Local, session: Db) -> dict[str, str]:
+    item, _, _state = _news_row(session, item_id)
+    changes: dict[str, object] = {}
+    if values.read is not None:
+        changes["read_at"] = datetime.now(UTC) if values.read else None
+    if values.feedback is not None:
+        changes["feedback"] = None if values.feedback == "clear" else values.feedback
+    save_reading_state(session, "news", news_identity(item), **changes)
+    session.commit()
+    return {"status": "saved"}
+
+
+@router.put("/news-topics")
+def set_news_topic(values: TopicUpdate, _: Local, session: Db) -> dict[str, str]:
+    key = topic_key(values.label)
+    if values.preference == "clear":
+        session.execute(delete(DesktopNewsTopic).where(DesktopNewsTopic.key == key))
+    else:
+        if values.item_id is None:
+            raise HTTPException(422, "请选择包含这个主题的资讯")
+        item, _, _state = _news_row(session, values.item_id)
+        label = topic_labels(item).get(key)
+        if not label:
+            raise HTTPException(422, "请选择这条资讯的来源主题")
+        data = {"label": label, "preference": values.preference}
+        session.execute(
+            insert(DesktopNewsTopic)
+            .values(key=key, **data)
+            .on_conflict_do_update(index_elements=["key"], set_=data)
+        )
+    session.commit()
+    return {"status": "saved"}
+
+
+@router.get("/news/{item_id}/summary")
+@router.post("/news/{item_id}/summary")
+def news_summary(item_id: int, request: Request, _: Local, session: Db) -> dict[str, object]:
+    item, _feed, _state = _news_row(session, item_id)
+    summary = (item.raw or {}).get("desktop_summary")
+    if summary:
+        return {"status": "completed", "summary": summary}
+    key = summary_key(item)
+    if request.method == "POST":
+        if not get_settings().desktop_managed or not item.summary.strip():
+            raise HTTPException(422, "这条资讯没有可用于 AI 摘要的原文摘录")
+        session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
+    job = session.scalar(select(JobRun).where(JobRun.dedupe_key == key))
+    now = datetime.now(UTC)
+    pending = (
+        job
+        and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
+        and now - job.created_at < timedelta(minutes=6)
+    )
+    if request.method == "GET" or pending:
+        return {"status": "pending" if pending else "failed" if job else "idle"}
+    from app.workers.radar_tasks import run_subscription_news_summary
+
+    if job is None:
+        job = create_job(session, "desktop_news_summary", LOCAL_CHAT, dedupe_key=key)
+    job.status = JobStatus.PENDING
+    job.created_at = now
+    job.parameters = {"item_id": item.id, "attempt": uuid4().hex}
+    session.commit()
+    try:
+        run_subscription_news_summary.apply_async(
+            args=[job.id, job.parameters["attempt"]], expires=300, retry=False
+        )
+    except (OperationalError, OSError) as exc:
+        mark_job_failed(job, "资讯摘要任务未能排队")
+        session.commit()
+        raise HTTPException(503, "资讯摘要任务未能排队") from exc
+    return {"status": "pending"}
+
+
+@router.put("/papers/{recommendation_id}/reading")
+def set_paper_reading(
+    recommendation_id: int, values: ReadingUpdate, principal: Local, session: Db
+) -> dict[str, str]:
+    rec = session.scalar(
+        select(MemberRecommendation.id)
+        .join(MemberProfile)
+        .where(
+            MemberRecommendation.id == recommendation_id,
+            MemberRecommendation.status == "pushed",
+            MemberProfile.open_id == principal.open_id,
+        )
+    )
+    if not rec:
+        raise HTTPException(404, "论文推荐不存在")
+    if values.read is not None:
+        save_reading_state(
+            session, "papers", str(rec), read_at=datetime.now(UTC) if values.read else None
+        )
+        session.commit()
+    return {"status": "saved"}

@@ -113,7 +113,7 @@ def create_search(
                 context = to_member_context(profile, session, settings)
                 parameters["search_profile"] = SearchProfile(
                     directions=context.directions,
-                    keywords=context.keywords,
+                    keywords=list(profile.keywords or []),
                     exclusions=list(profile.negative_keywords or []),
                 ).model_dump()
             record_search_event(session, profile.id, ", ".join(keywords))
@@ -141,29 +141,39 @@ def keywords_match(candidate: PaperCandidate, groups: list[list[str]], mode: str
 
 
 def rank_profile_papers(
-    session: Session, ids: list[int], profile: SearchProfile
+    session: Session, ids: list[int], profile: SearchProfile,
+    exclusion_aliases: dict[str, list[str]] | None = None,
 ) -> tuple[list[int], dict[str, str]]:
     if not ids:
         return [], {}
     papers = {p.id: p for p in session.scalars(select(Paper).where(Paper.id.in_(ids)))}
     ranked: list[tuple[int, int]] = []
     reasons: dict[str, str] = {}
+    aliases = exclusion_aliases or {}
+
+    def excluded(text: str, terms: list[str]) -> bool:
+        return any(
+            _keyword_hit(text, value)
+            for term in terms
+            for value in (term, *aliases.get(term, []))
+        )
+
     for paper_id in ids:
         paper = papers.get(paper_id)
         if paper is None:
             continue
         text = f"{paper.title}\n{paper.abstract}".casefold()
-        if any(_keyword_hit(text, word) for word in profile.exclusions):
+        if excluded(text, profile.exclusions):
             continue
         directions = [
             direction for direction in profile.directions
-            if not any(_keyword_hit(text, word) for word in direction.excluded_topics)
+            if not excluded(text, direction.excluded_topics)
         ]
         if profile.directions and not directions:
             continue
         hits = [word for word in profile.keywords if _keyword_hit(text, word)]
         score = len(hits)
-        reason = "匹配画像关键词 · " + "、".join(hits[:3]) if hits else ""
+        reason = "匹配已设置关键词 · " + "、".join(hits[:3]) if hits else ""
         for direction in directions:
             terms = list(dict.fromkeys([direction.name, *direction.keywords, *direction.methods]))
             found = [word for word in terms if _keyword_hit(text, word)]
@@ -400,7 +410,24 @@ def run_search(session: Session, settings: Settings, job: JobRun) -> dict[str, A
         ]
     reasons: dict[str, str] = {}
     if personalized:
-        ids, reasons = rank_profile_papers(session, ids, profile)
+        exclusions = list(dict.fromkeys([
+            *profile.exclusions,
+            *(word for direction in profile.directions for word in direction.excluded_topics),
+        ]))
+        translatable = [word for word in exclusions if re.search(r"[\u4e00-\u9fff]", word)][:24]
+        aliases: dict[str, list[str]] = {}
+        if ids and translatable:
+            try:
+                from app.services.llm_service import LlmService
+
+                equivalents = LlmService(settings).profile_search_aliases(translatable, {})
+                aliases = dict(zip(translatable, equivalents, strict=True))
+            except Exception as exc:
+                diagnostics.append({
+                    "source": "profile_exclusions", "status": "original_terms",
+                    "reason": type(exc).__name__,
+                })
+        ids, reasons = rank_profile_papers(session, ids, profile, aliases)
     return {
         "paper_ids": list(dict.fromkeys(ids)),
         "groups": groups,

@@ -374,7 +374,7 @@ class ZoteroClient:
         # Web quicksearch does not index all DOI/URL/Extra fields. Inspect top-level data.
         for item in self._pages("/items/top"):
             data = item["data"]
-            if data.get("itemType") in {"attachment", "note", "annotation"}:
+            if data.get("deleted") or data.get("itemType") in {"attachment", "note", "annotation"}:
                 continue
             extra = data.get("extra", "")
             url = canonical_content_url(data.get("url", ""))
@@ -409,9 +409,24 @@ class ZoteroClient:
         return key
 
     def ensure_parent_in_collection(
-        self, *, paper: Paper, collection_key: str, write_token: str
+        self, *, paper: Paper, collection_key: str, write_token: str,
+        known_item_key: str | None = None,
     ) -> str:
-        existing = self.find_existing_parent(normalize_paper_identifiers(paper))
+        existing = None
+        if known_item_key:
+            try:
+                known = _json(self._request(
+                    "GET", self.base + "/items/" + known_item_key, missing="readback_mismatch",
+                ))
+            except ZoteroClientError as exc:
+                if exc.code != "readback_mismatch":
+                    raise
+            else:
+                data = known.get("data", {})
+                if not data.get("deleted") and isinstance(data.get("collections"), list):
+                    existing = known
+        if existing is None:
+            existing = self.find_existing_parent(normalize_paper_identifiers(paper))
         if existing is None:
             return self._create(build_parent_item_payload(paper, collection_key), write_token)
         key = str(existing["key"])
@@ -476,7 +491,9 @@ class ZoteroClient:
         data, version = read_child()
         if _published_note_matches(data.get("note"), note_html):
             return True
-        if data.get("note") != original_html or not isinstance(version, int):
+        if not isinstance(version, int) or not _published_note_matches(
+            data.get("note"), original_html,
+        ):
             return False
         try:
             self._request(
@@ -654,12 +671,16 @@ class ZoteroClient:
         self, *, item_key: str, collection_key: str, note_key: str,
         recommendation_note_key: str | None = None,
     ) -> None:
-        if collection_key not in self._read_item(item_key).get("collections", []):
+        parent = self._read_item(item_key)
+        if parent.get("deleted") or collection_key not in parent.get("collections", []):
             raise ZoteroClientError("readback_mismatch", "父条目回读缺少目标目录", True)
         keys = [note_key, recommendation_note_key] if recommendation_note_key else [note_key]
         if len(set(keys)) != len(keys):
             raise ZoteroClientError("readback_mismatch", "两份笔记返回了相同的回执", True)
         for key in keys:
             note = self._read_item(key)
-            if note.get("itemType") != "note" or note.get("parentItem") != item_key:
+            if (
+                note.get("deleted") or note.get("itemType") != "note"
+                or note.get("parentItem") != item_key
+            ):
                 raise ZoteroClientError("readback_mismatch", "子笔记回读未关联目标论文", True)

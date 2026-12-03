@@ -75,6 +75,10 @@ pub async fn desktop_tray_action(window: WebviewWindow, action: String) -> Resul
             window.hide().map_err(|e| e.to_string())?;
             super::open_main(app);
         }
+        "inbox" => {
+            window.hide().map_err(|e| e.to_string())?;
+            super::delivery::open_inbox(app, None);
+        }
         "scan" => {
             super::trigger_quick_scan(app.clone()).await?;
         }

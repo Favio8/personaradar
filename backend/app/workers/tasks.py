@@ -1352,7 +1352,16 @@ def reconcile_stuck_jobs() -> dict[str, object]:
             scan_id = job.parameters.get("scan_id")
             owner = session.get(JobRun, scan_id) if isinstance(scan_id, str) else None
             scan = job if job.kind == SCAN_KIND else owner
-            if scan is not None and scan.kind == SCAN_KIND and scan_status(scan) == "running":
+            if (
+                scan is not None and scan.kind == SCAN_KIND
+                and scan_status(scan) in {"running", "prepared"}
+            ):
+                continue
+            if (
+                job.kind == "desktop_news_digest" and job.scheduled_for
+                and now - job.scheduled_for < timedelta(hours=1)
+                and (job.result or {}).get("desktop_stage") == "prepared"
+            ):
                 continue
             if job.kind in {"paper_discovery", "news_digest", "manual_news_digest"}:
                 heartbeat = (job.result or {}).get("heartbeat_at")

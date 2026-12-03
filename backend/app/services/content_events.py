@@ -91,6 +91,14 @@ def canonical_content_url(url: str) -> str:
     return urlunparse((parsed.scheme.lower(), host, path, "", urlencode(query), ""))
 
 
+def desktop_news_key(url: str, item_id: int) -> str:
+    try:
+        canonical = canonical_content_url(url)
+    except ValueError:
+        canonical = ""
+    return hashlib.sha256((canonical or f"item:{item_id}").encode()).hexdigest()
+
+
 def identity_hash(namespace: str, value: str) -> str:
     return hashlib.sha256(f"{namespace}\n{value}".encode()).hexdigest()
 

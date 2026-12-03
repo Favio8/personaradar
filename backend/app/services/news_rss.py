@@ -160,7 +160,7 @@ def parse_rss_entry(
     labels = [
         html_to_text(tag.get("term")) for tag in tags if isinstance(tag, dict) and tag.get("term")
     ]
-    raw: dict[str, object] = {"guid": guid}
+    raw: dict[str, object] = {"guid": guid, "category_labels": labels}
     if aihot:
         raw.update(
             {

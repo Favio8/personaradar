@@ -227,12 +227,16 @@ def read_document(storage_key: str, settings: Settings) -> bytes:
 
 def personal_pdf(session: Session, paper: Paper, settings: Settings) -> tuple[PaperDocument, bytes]:
     """Acquire a public copy before visual review. Pin subsequent citations to these bytes."""
+    from app.services.paper_budgets import fingerprint
+
+    revision = fingerprint([paper.title, paper.abstract, paper.pdf_url, paper.url])
     latest = session.scalar(
         select(PaperDocument)
         .where(
             PaperDocument.paper_id == paper.id,
             PaperDocument.mime == "application/pdf",
             PaperDocument.coverage["personal_public_pdf"].as_boolean().is_(True),
+            PaperDocument.coverage["paper_revision"].as_string() == revision,
         )
         .order_by(PaperDocument.created_at.desc())
         .limit(1)
@@ -252,7 +256,7 @@ def personal_pdf(session: Session, paper: Paper, settings: Settings) -> tuple[Pa
     )
     digest = hashlib.sha256(fetched.body).hexdigest()
     key = save_document(fetched.body, paper.id, settings, "pdf")
-    coverage = {**fetched.coverage, "personal_public_pdf": True}
+    coverage = {**fetched.coverage, "personal_public_pdf": True, "paper_revision": revision}
     # Prioritize captions of result tables over incidental mentions or blank pages.
     captions = [
         s["page"]
@@ -298,4 +302,23 @@ def page_images(body: bytes, pages: list[int]) -> list[str]:
             picture.close()
             bitmap.close()
             page.close()
+    return result
+
+
+def visible_page_text(body: bytes, pages: list[int]) -> dict[int, str]:
+    """Read only the area that is rendered for visual review, including the crop box."""
+    import pypdfium2 as pdfium  # type: ignore[import-untyped]
+
+    result: dict[int, str] = {}
+    with pdfium.PdfDocument(body) as pdf:
+        for number in pages:
+            if not 1 <= number <= len(pdf):
+                continue
+            page = pdf[number - 1]
+            text = page.get_textpage()
+            try:
+                result[number] = text.get_text_bounded()
+            finally:
+                text.close()
+                page.close()
     return result

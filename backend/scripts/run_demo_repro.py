@@ -19,10 +19,12 @@ sys.path.insert(0, str(ROOT))
 
 import httpx
 import pytest
-from PIL import Image, ImageDraw
+from PIL import Image
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from redis.exceptions import RedisError
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.db.models import MemberProfile, Paper
 from app.services.llm_service import LlmService, LlmUnavailableError, probe_ollama_readiness
 from app.services.paper_decision import evaluate_paper_decision
@@ -79,6 +81,7 @@ def goal_routes(settings, live):
     records = []
     for goal, expected in GOALS.items():
         plan = LlmService.plan_goal_search(llm, goal, {})
+        model = llm.last_call_metadata.get("model") if live else None
         service = PipelineService(Mock(), settings, llm_service=llm)
         if not live:
             connectors = {name: Mock() for name in (*GOALS.values(), "crossref")}
@@ -101,11 +104,16 @@ def goal_routes(settings, live):
             if live
             else [name for name, connector in connectors.items() if connector.search.called or connector.search_window.called]
         )
-        if expected not in called or discovery.errors:
-            raise ValueError(f"Source routing failed for {goal}: {called}")
-        records.append(dict(goal=goal, plan=plan.model_dump(), executed_sources=called))
+        failed_sources = sorted({error.split(":", 1)[0] for error in discovery.errors})
+        records.append(dict(
+            goal=goal, plan=plan.model_dump(), executed_sources=called, model=model,
+            expected_source=expected, candidates=len(discovery.candidates),
+            failed_sources=failed_sources,
+            confirmed=expected in called and expected not in failed_sources,
+        ))
     if set(records[0]["executed_sources"]) == set(records[1]["executed_sources"]):
-        raise ValueError("Both goals executed identical sources")
+        for record in records:
+            record["confirmed"] = False
     return records
 
 
@@ -124,13 +132,30 @@ def example_paper():
 
 
 def demo_pdf(full):
-    pages = [Image.new("RGB", (500, 250), "white") for _ in range(8)]
+    writer = PdfWriter()
+    for _ in range(8):
+        page = writer.add_blank_page(width=500, height=250)
     if full:
-        draw = ImageDraw.Draw(pages[7])
-        draw.text((30, 25), "Table 2. Reconstruction latency", fill="black")
-        draw.text((30, 65), "Baseline: 16 ms     Proposed: 8 ms", fill="black")
+        name = NameObject
+        page[name("/Resources")] = DictionaryObject({
+            name("/Font"): DictionaryObject({
+                name("/F1"): DictionaryObject({
+                    name("/Type"): name("/Font"),
+                    name("/Subtype"): name("/Type1"),
+                    name("/BaseFont"): name("/Helvetica"),
+                }),
+            }),
+        })
+        content = DecodedStreamObject()
+        content.set_data(
+            b"BT /F1 16 Tf 30 215 Td (Table 2. Reconstruction Latency) Tj "
+            b"0 -30 Td (Method       Latency) Tj "
+            b"0 -30 Td (Baseline     16 ms) Tj "
+            b"0 -30 Td (Proposed      8 ms) Tj ET"
+        )
+        page.replace_contents(content)
     stream = io.BytesIO()
-    pages[0].save(stream, format="PDF", save_all=True, append_images=pages[1:])
+    writer.write(stream)
     return stream.getvalue()
 
 
@@ -165,7 +190,10 @@ def visual_pair(settings, live):
             return dict(
                 sufficient=present,
                 reason="合成页像素检查",
-                evidence=[dict(source_id="document-1", page=8, locator="Table 2", observed="8 ms")]
+                evidence=[dict(
+                    source_id="document-1", page=8, locator="Table 2",
+                    observed="Proposed · Latency = 8 ms",
+                )]
                 if present
                 else [],
             )
@@ -195,6 +223,9 @@ def visual_pair(settings, live):
                 tier=decision["tier"],
                 evidence=decision["evidence"],
                 deliverable=snapshot["deliverable"],
+                text_model=snapshot["text_model"],
+                vision_model=snapshot["vision_model"],
+                critic_model=snapshot["critic_model"],
             )
         )
         expected = "must_read" if full else "daily_digest"
@@ -239,11 +270,10 @@ def checked_cases(*cases):
     return results
 
 
-def live_readback(settings):
-    key = settings.zotero_default_collection_key.strip()
+def live_readback(settings, key):
     if not key:
         raise ValueError(
-            "Set ZOTERO_DEFAULT_COLLECTION_KEY to a dedicated demo collection and retry"
+            "Choose a dedicated Zotero verification collection"
         )
     client = ZoteroClient(settings)
     client.authorize_local()
@@ -268,11 +298,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("mock", "live"), default="mock")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--zotero-test-collection", help="Opt in to writes in a dedicated Zotero collection")
     args = parser.parse_args()
     started = time.perf_counter()
     live = args.mode == "live"
-    settings = Settings(
-        _env_file=".env" if live else None,
+    settings = get_settings() if live else Settings(
+        _env_file=None,
         llm_provider="ollama",
         ollama_base_url="http://127.0.0.1:11434",
         zotero_mode="local",
@@ -294,17 +325,20 @@ def main():
     category = "live_model" if live else "unit_mock"
     try:
         if live:
+            if settings.llm_provider != "ollama":
+                raise ValueError("Live verification requires the native Ollama provider.")
             diagnostics = []
             try:
                 probe_ollama_readiness(settings, require_vision=True)
             except LlmUnavailableError as exc:
                 diagnostics.append(f"{exc} Start Ollama and pull both model tags, then retry.")
-            try:
-                ZoteroClient(settings).probe_connector_capability()
-            except ZoteroClientError as exc:
-                diagnostics.append(
-                    f"{exc.code}: start Zotero with its local API enabled, then retry."
-                )
+            if args.zotero_test_collection:
+                try:
+                    ZoteroClient(settings).probe_connector_capability()
+                except ZoteroClientError as exc:
+                    diagnostics.append(
+                        f"{exc.code}: start Zotero with its local API enabled, then retry."
+                    )
             if diagnostics:
                 raise ValueError(" ".join(diagnostics))
         for name, kind, run in [
@@ -341,9 +375,13 @@ def main():
             stage = dict(name=name, category=kind, passed=False)
             stages.append(stage)
             stage["evidence"] = run()
-            if name == "zotero" and live:
-                stage["desktop"] = live_readback(settings)
-            stage["passed"] = True
+            if name == "zotero" and live and args.zotero_test_collection:
+                stage["desktop"] = live_readback(settings, args.zotero_test_collection.strip())
+            stage["passed"] = name != "goal_plan" or all(
+                record["confirmed"] for record in stage["evidence"]
+            )
+        if any(not stage["passed"] for stage in stages):
+            report["error"] = "A live source check did not confirm the expected routing"
     except RedisError:
         report["error"] = "Start Redis for the Ollama request semaphore, then retry."
     except (ValueError, LlmUnavailableError, ZoteroClientError, httpx.HTTPError) as exc:

@@ -35,7 +35,7 @@ from app.schemas.member_portal import (
     PaperCommentRequest,
 )
 from app.services.cards import venue_from_raw
-from app.services.feedback import ALLOWED_ACTIONS, handle_feedback
+from app.services.feedback import ALLOWED_ACTIONS, INTEREST_ACTIONS, handle_feedback
 from app.services.follow_groups import (
     list_submissions,
     review_submission,
@@ -764,6 +764,9 @@ def list_recommendations(
     q: str | None = Query(default=None, max_length=200),
     channel: str | None = None,
     status: str | None = None,
+    recommendation_id: int | None = Query(default=None, ge=1),
+    recent_days: int | None = Query(default=None, ge=1, le=30),
+    direction_id: int | None = Query(default=None, ge=1),
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     page: int = Query(default=1, ge=1),
@@ -783,10 +786,24 @@ def list_recommendations(
         conditions.append(MemberRecommendation.channel == channel)
     if status:
         conditions.append(MemberRecommendation.status == status)
+    if recommendation_id is not None:
+        conditions.append(MemberRecommendation.id == recommendation_id)
+    desktop = get_settings().desktop_managed and get_settings().single_user_mode
+    delivery_date = (
+        func.coalesce(MemberRecommendation.pushed_at, MemberRecommendation.recommended_at)
+        if desktop else MemberRecommendation.recommended_at
+    )
+    if desktop and recent_days is not None and recommendation_id is None:
+        from app.services.desktop_reading import recent_paper_cutoff
+
+        cutoff = recent_paper_cutoff(recent_days, get_settings().schedule_timezone)
+        conditions.append(delivery_date >= cutoff)
+    if desktop and direction_id is not None:
+        conditions.append(MemberRecommendation.direction_evidence.contains([{"direction_id": direction_id}]))
     if date_from:
-        conditions.append(MemberRecommendation.recommended_at >= date_from)
+        conditions.append(delivery_date >= date_from)
     if date_to:
-        conditions.append(MemberRecommendation.recommended_at <= date_to)
+        conditions.append(delivery_date <= date_to)
     if q:
         needle = f"%{q.strip()}%"
         conditions.append(or_(Paper.title.ilike(needle), Paper.abstract.ilike(needle)))
@@ -808,7 +825,7 @@ def list_recommendations(
         or 0
     )
     rows = session.execute(
-        base.order_by(MemberRecommendation.recommended_at.desc(), MemberRecommendation.id.desc())
+        base.order_by(delivery_date.desc(), MemberRecommendation.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
@@ -830,9 +847,14 @@ def list_recommendations(
                     )
                     .exists(),
                 ),
-            )
+            ).order_by(MemberFeedback.created_at.desc(), MemberFeedback.id.desc())
         ):
-            feedback_map.setdefault(int(paper_id), []).append(str(action))
+            selected = feedback_map.setdefault(int(paper_id), [])
+            if get_settings().single_user_mode and action in INTEREST_ACTIONS and any(
+                value in INTEREST_ACTIONS for value in selected
+            ):
+                continue
+            selected.append(str(action))
         requester_chat_ids = chat_ids_for_open_id(session, principal.open_id)
         if requester_chat_ids:
             for paper_id, count in session.execute(
@@ -845,6 +867,14 @@ def list_recommendations(
             ):
                 comment_counts[int(paper_id)] = int(count)
 
+    read_times: dict[str, datetime] = {}
+    if desktop and rows:
+        from app.db.models import DesktopReadingState
+
+        read_times = dict(session.execute(select(DesktopReadingState.identity, DesktopReadingState.read_at).where(
+            DesktopReadingState.kind == "papers", DesktopReadingState.read_at.is_not(None),
+            DesktopReadingState.identity.in_([str(rec.id) for rec, *_ in rows]),
+        )).all())
     items = [
         {
             "id": rec.id,
@@ -861,6 +891,7 @@ def list_recommendations(
             "rank": rec.rank,
             "recommended_at": jsonable_encoder(rec.recommended_at),
             "pushed_at": jsonable_encoder(rec.pushed_at),
+            **({"read_at": jsonable_encoder(read_times.get(str(rec.id)))} if desktop else {}),
             "feedback_actions": feedback_map.get(paper.id, []),
             "comment_count": comment_counts.get(paper.id, 0),
             "paper": {

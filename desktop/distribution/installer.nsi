@@ -6,6 +6,8 @@ ManifestDPIAware true
 !include "x64.nsh"
 !include "FileFunc.nsh"
 !include "WordFunc.nsh"
+!include "Win\COM.nsh"
+!include "Win\Propkey.nsh"
 Name "PersonaRadar 独立版"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\PersonaRadar Studio"
@@ -19,7 +21,7 @@ SetCompressor zlib
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "卸载将移除工作台程序和快捷方式。个人画像、论文、配置与已下载模型会保留在 $LOCALAPPDATA\cn.personaradar.standalone\workspace，可在重新安装后继续使用。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "卸载将移除工作台程序和快捷方式。个人资料保留在工作区。系统 Ollama 的模型由 Ollama 管理，工作台内置模型保留在工作区。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
@@ -28,6 +30,33 @@ VIAddVersionKey "ProductName" "PersonaRadar"
 VIAddVersionKey "FileDescription" "PersonaRadar Windows 独立安装程序"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"
 VIAddVersionKey "LegalCopyright" "PersonaRadar contributors"
+
+; Windows requires an AppUserModelID on the Start menu shortcut for native toasts.
+; Adapted from the MIT/Apache-2.0 Tauri NSIS shortcut helper.
+!macro TagNotificationShortcut link
+  !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
+  ${If} $0 P<> 0
+    ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
+    ${If} $1 P<> 0
+      ${IPersistFile::Load} $1 '("${link}", ${STGM_READWRITE})'
+      ${IUnknown::QueryInterface} $0 '("${IID_IPropertyStore}",.r2)'
+      ${If} $2 P<> 0
+        System::Call 'Oleaut32::SysAllocString(w "${APPID}") p.r3'
+        System::Call '*${SYSSTRUCT_PROPERTYKEY}(${PKEY_AppUserModel_ID})p.r4'
+        System::Call '*${SYSSTRUCT_PROPVARIANT}(${VT_BSTR},,&i${NSIS_PTR_SIZE} $3)p.r5'
+        ${IPropertyStore::SetValue} $2 '($4,$5)'
+        ${IPropertyStore::Commit} $2 ""
+        ${IPersistFile::Save} $1 '("${link}",1)'
+        ${IUnknown::Release} $2 ""
+        System::Free $5
+        System::Free $4
+        System::Call 'Oleaut32::SysFreeString(p r3)'
+      ${EndIf}
+      ${IUnknown::Release} $1 ""
+    ${EndIf}
+    ${IUnknown::Release} $0 ""
+  ${EndIf}
+!macroend
 
 !macro CheckClosed
   check_window:
@@ -122,6 +151,7 @@ Section "工作台"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$DESKTOP\PersonaRadar 独立版.lnk" "$INSTDIR\app\PersonaRadar.exe"
   CreateShortcut "$SMPROGRAMS\PersonaRadar 独立版.lnk" "$INSTDIR\app\PersonaRadar.exe"
+  !insertmacro TagNotificationShortcut "$SMPROGRAMS\PersonaRadar 独立版.lnk"
   WriteRegStr HKCU "${REGKEY}" "DisplayName" "PersonaRadar 独立版"
   WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKCU "${REGKEY}" "DisplayIcon" "$INSTDIR\app\PersonaRadar.exe"
@@ -129,8 +159,6 @@ Section "工作台"
   WriteRegStr HKCU "${REGKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "${REGKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${REGKEY}" "NoRepair" 1
-  IfFileExists "$INSTDIR\app.previous\standalone-v1.tag" 0 done
-  RMDir /r "$INSTDIR\app.previous"
   Goto done
   rollback:
   IfFileExists "$INSTDIR\app.previous\standalone-v1.tag" 0 failed
@@ -159,6 +187,7 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\app.new"
   Delete "$DESKTOP\PersonaRadar 独立版.lnk"
   Delete "$SMPROGRAMS\PersonaRadar 独立版.lnk"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "PersonaRadar"
   DeleteRegKey HKCU "${REGKEY}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"

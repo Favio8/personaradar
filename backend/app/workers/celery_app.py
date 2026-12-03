@@ -188,6 +188,11 @@ if settings.desktop_managed:
             "schedule": crontab(),
             "options": {"expires": 55},
         }
+        _beat_schedule["run-desktop-news"] = {
+            "task": "research_radar.run_desktop_news",
+            "schedule": crontab(),
+            "options": {"expires": 55},
+        }
 
 celery_app = Celery(
     "research_radar",
@@ -231,7 +236,14 @@ celery_app.conf.update(
         "research_radar.prepare_hot_observations": {"queue": "llm"},
         "research_radar.send_hot_delivery": {"queue": "llm"},
         "research_radar.generate_direction": {"queue": "llm"},
-        "research_radar.run_paper_abstract_translation": {"queue": "llm"},
+        "research_radar.run_paper_abstract_translation": {
+            "queue": "desktop_interactive" if settings.desktop_managed else "llm",
+        },
+        "research_radar.run_zotero_export": {
+            "queue": "desktop_interactive" if settings.desktop_managed else "core",
+        },
+        "research_radar.run_desktop_news": {"queue": "desktop_news"},
+        "research_radar.run_subscription_news_summary": {"queue": "desktop_interactive"},
         "research_radar.enrich_lab_material": {"queue": "llm"},
         "research_radar.generate_lab_knowledge": {"queue": "llm"},
         "research_radar.rebuild_lab_profile": {"queue": "llm"},

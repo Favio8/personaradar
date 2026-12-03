@@ -52,6 +52,70 @@ test('empty profile fills the workspace, with one direction entry and a single s
   }
 })
 
+test('workspace content fades only when it scrolls under the window edge', async ({ page }) => {
+  await setup(page)
+  await page.setViewportSize({ width: 1024, height: 440 })
+  await page.goto('/settings')
+  const body = page.locator('.radar-body')
+  const fade = body.locator('.radar-top-fade')
+  await expect(page.getByRole('heading', { name: '设置' })).toBeVisible()
+  await expect(fade).toBeHidden()
+
+  await body.evaluate(element => { element.scrollTop = 80 })
+  await expect(fade).toBeVisible()
+  await expect(fade).toHaveCSS('backdrop-filter', 'blur(10px)')
+  await expect(fade).toHaveCSS('pointer-events', 'none')
+  expect((await fade.boundingBox())?.y).toBe((await body.boundingBox())?.y)
+  await expect(page.getByRole('button', { name: '关闭到托盘' })).toBeVisible()
+
+  await body.evaluate(element => { element.scrollTop = 0 })
+  await expect(fade).toBeHidden()
+})
+
+test('subscription news opens without a model and supports reading and topic feedback', async ({ page }) => {
+  await setup(page)
+  const base = '**/api/member/radar/delivery'
+  const item = { id: 7, title: 'Open model release', source: 'AIHOT 精选', summary: '来源提供的资讯摘要。',
+    url: 'https://example.org/news', published_at: '2026-12-03T02:00:00Z', read_at: null as string | null,
+    feedback: null, topics: ['模型发布'], ai_summary: null, can_summarize: false }
+  let blocked = false
+  await page.route(base + '/news?*', async route => {
+    const history = new URL(route.request().url()).searchParams.get('view') === 'history'
+    await route.fulfill({ json: { items: blocked && !history ? [] : [item], has_more: false,
+      topics: blocked ? [{ label: '模型发布', preference: 'blocked' }] : [] } })
+  })
+  await page.route(base + '/news/7/reading', async route => {
+    item.read_at = route.request().postDataJSON().read ? '2026-12-03T03:00:00Z' : null
+    await route.fulfill({ json: { status: 'saved' } })
+  })
+  await page.route(base + '/news-topics', async route => {
+    blocked = route.request().postDataJSON().preference === 'blocked'
+    await route.fulfill({ json: { status: 'saved' } })
+  })
+  await page.goto('/?tab=news')
+  await page.getByRole('button', { name: 'Open model release' }).click()
+  await expect(page.getByRole('dialog')).toContainText('来源提供的资讯摘要。')
+  await page.keyboard.press('Escape')
+  await expect(page.getByText('已读', { exact: true })).toBeVisible()
+  await expect(page.getByText('推荐理由', { exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: '不感兴趣' }).click()
+  await page.getByRole('menuitem', { name: '屏蔽主题 · 模型发布' }).click()
+  await expect(page.getByRole('button', { name: 'Open model release' })).toHaveCount(0)
+  await page.getByText('历史', { exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Open model release' })).toBeVisible()
+})
+
+test('paper history skips the homepage cutoff', async ({ page }) => {
+  await setup(page)
+  const sample = page.waitForRequest(request => request.url().includes('/recommendations?') && request.url().includes('recent_days=7'))
+  await page.goto('/')
+  const homepage = await sample
+  expect(new URL(homepage.url()).searchParams.get('status')).toBe('pushed')
+  const request = page.waitForRequest(request => request.url().includes('/recommendations?') && !request.url().includes('recent_days='))
+  await page.getByRole('tab', { name: '推送历史' }).click()
+  expect(new URL((await request).url()).searchParams.get('status')).toBe('pushed')
+})
+
 test('legacy interests can be reviewed as drafts', async ({ page }) => {
   await setup(page, '事件相机，低功耗推理\n图表识别')
   await page.goto('/profile')
@@ -184,23 +248,42 @@ test('long paper cards stay within their pane and save into the selected subcoll
   expect(requests).toBe(1)
 })
 
-test('daily scan preferences can be enabled with a time and optional news', async ({ page }) => {
+test('paper and news delivery save independent schedules', async ({ page }) => {
   await setup(page)
   let saved: unknown
   await page.route('**/api/member/radar/scan-schedule', route => {
     if (route.request().method() === 'PUT') saved = route.request().postDataJSON()
     return route.fulfill({ json: {
-      enabled: Boolean(saved), time_of_day: saved ? '08:15' : '09:00', include_news: Boolean(saved),
+      enabled: Boolean(saved), time_of_day: saved ? '08:15' : '09:00', include_news: false,
       timezone: 'Asia/Shanghai', next_run_at: saved ? '2026-12-03T08:15:00+08:00' : null, due: false,
     } })
   })
-  await page.goto('/settings')
+  let preferences = {
+    news_enabled: false, news_time: '10:00', realtime: false, audience: 'profile',
+    paper_desktop: false, news_desktop: false, paper_directions: [], archive_rule: null,
+  }
+  await page.route('**/api/member/radar/delivery', route => {
+    if (route.request().method() === 'PUT') preferences = route.request().postDataJSON()
+    return route.fulfill({ json: {
+      preferences, sources: [], directions: [], timezone: 'Asia/Shanghai',
+      news_schedule: {
+        next_run_at: preferences.news_enabled ? '2026-12-03T10:45:00+08:00' : null,
+        status: preferences.news_enabled ? 'waiting' : 'disabled',
+      },
+    } })
+  })
+  await page.goto('/settings?tab=delivery')
   await page.getByRole('checkbox', { name: '每天自动扫描论文' }).check()
-  await page.getByLabel('执行时间', { exact: true }).fill('08:15')
-  await page.getByRole('checkbox', { name: '同时扫描资讯' }).check()
+  await page.getByLabel('论文推送时间', { exact: true }).fill('08:15')
   await page.getByRole('button', { name: '保存定时扫描' }).click()
   await expect(page.getByText(/下次执行.*08:15/)).toBeVisible()
-  expect(saved).toEqual({ enabled: true, time_of_day: '08:15', include_news: true })
+  expect(saved).toEqual({ enabled: true, time_of_day: '08:15', include_news: false })
+  await page.getByRole('checkbox', { name: '每日定时汇总' }).check()
+  await page.getByRole('checkbox', { name: '发现新资讯即提醒' }).check()
+  await page.getByLabel('资讯推送时间', { exact: true }).fill('10:45')
+  await page.getByRole('button', { name: '保存推送设置' }).click()
+  await expect(page.getByText(/下次汇总.*10:45/)).toBeVisible()
+  expect(preferences).toMatchObject({ news_enabled: true, news_time: '10:45', realtime: true })
 })
 
 test('topic search sends the chosen strategy and displays the profile match', async ({ page }) => {

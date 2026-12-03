@@ -7,7 +7,7 @@ import { useAppearance, type Palette, type Motion } from '../components/appearan
 import { api } from '../api'
 import LocalModelSetup from '../components/LocalModelSetup'
 import DesktopUpdateDetails from '../components/DesktopUpdateDetails'
-import DailyScanSettings from '../components/DailyScanSettings'
+import DeliverySettings from '../components/DeliverySettings'
 import { isManagedWorkspace, isTauriDesktop, probeLocalServices } from '../desktopBridge'
 import { collectionOptions, loadZoteroCollections, zoteroModeLabel, zoteroReasonText } from '../components/zoteroDisplay'
 import type { ZoteroCollectionsResponse, ZoteroMode, ZoteroSettings } from '../types'
@@ -249,11 +249,12 @@ export default function RadarSettingsPage() {
     {settings.isPending && <Spin />}
     {settings.error && <Alert type="error" title={settings.error.message} action={<Button onClick={() => void settings.refetch()}>重试</Button>} />}
     {settings.error && isTauriDesktop() && <DesktopDiagnostics />}
-    {data && <Tabs destroyOnHidden activeKey={['general','appearance','connections'].includes(tab) ? tab : 'general'}
+    {data && <Tabs destroyOnHidden activeKey={['general','appearance','connections','delivery'].includes(tab) ? tab : 'general'}
       onChange={key => setParams(key === 'general' ? {} : { tab: key }, { replace: true })} items={[
       { key: 'general', label: '通用', children: <div className="radar-panel">
-        <GeneralSettings />{isManagedWorkspace() && <DailyScanSettings />}
+        <GeneralSettings />
       </div> },
+      ...(isManagedWorkspace() ? [{ key: 'delivery', label: '推送与资讯源', children: <DeliverySettings /> }] : []),
       { key: 'appearance', label: '外观', children: <AppearanceSettings /> },
       { key: 'connections', label: '连接', children: <div className="radar-panel"><LocalModelSetup /><ModelSettings data={data} /><ZoteroConnection data={data} /><ServiceStatus /></div> },
     ]} />}

@@ -1,5 +1,6 @@
 from datetime import date, datetime, time
 from enum import StrEnum
+from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import (
@@ -526,6 +527,47 @@ class SupervisorWeeklyReport(Base):
     )
 
 
+class DesktopNotice(Base):
+    __tablename__ = "desktop_notices"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    dedupe_key: Mapped[str] = mapped_column(String(128), unique=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    title: Mapped[str] = mapped_column(String(160))
+    body: Mapped[str] = mapped_column(String(360))
+    items: Mapped[list[dict[str, object]]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    desktop_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DesktopReadingState(Base):
+    __tablename__ = "desktop_reading_states"
+
+    kind: Mapped[str] = mapped_column(String(12), primary_key=True)
+    identity: Mapped[str] = mapped_column(String(64), primary_key=True)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    feedback: Mapped[str | None] = mapped_column(String(12))
+
+
+class DesktopNewsTopic(Base):
+    __tablename__ = "desktop_news_topics"
+
+    key: Mapped[str] = mapped_column(String(120), primary_key=True)
+    label: Mapped[str] = mapped_column(String(120))
+    preference: Mapped[str] = mapped_column(String(12))
+
+
+class DesktopPaperAnalysis(Base):
+    __tablename__ = "desktop_paper_analyses"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    result: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
 class NewsFeed(TimestampMixin, Base):
     __tablename__ = "news_feeds"
     __table_args__ = (
@@ -554,6 +596,7 @@ class NewsFeed(TimestampMixin, Base):
     etag: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     next_fetch_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    desktop_baseline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     fetch_failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
@@ -575,6 +618,7 @@ class NewsItem(Base):
     raw: Mapped[dict[str, object]] = mapped_column(JSONB, default=dict, server_default="{}")
     original_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    desktop_key: Mapped[str | None] = mapped_column(String(64), index=True)
     event_fact_id: Mapped[str | None] = mapped_column(
         ForeignKey("content_facts.id", ondelete="SET NULL"), nullable=True, index=True
     )

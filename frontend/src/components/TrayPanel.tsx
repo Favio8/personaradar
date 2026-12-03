@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { ArrowLeftOutlined, CloudDownloadOutlined, ExperimentOutlined, ExportOutlined, FolderOpenOutlined, PoweroffOutlined, RadarChartOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, BellOutlined, CloudDownloadOutlined, ExperimentOutlined, ExportOutlined, FolderOpenOutlined, PoweroffOutlined, RadarChartOutlined } from '@ant-design/icons'
 import { Alert, Button } from 'antd'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { api } from '../api'
@@ -7,6 +7,7 @@ import { readRuntimeStatus, trayAction } from '../desktopBridge'
 import type { ZoteroCollectionsResponse } from '../types'
 import { LOCAL_MODELS_PATH, type LocalModelStatus } from './modelReadiness'
 import DesktopUpdateDetails from './DesktopUpdateDetails'
+import { noticeEndpoint, type DeliveryInboxState } from './DeliveryInbox'
 import './TrayPanel.css'
 
 interface RecentScan {
@@ -16,7 +17,7 @@ interface RecentScan {
 
 const scanLabels: Record<string, string> = {
   queued: '已排队', waiting_for_worker: '等待任务服务', running: '扫描中',
-  completed: '已完成', partial: '部分完成', failed: '扫描失败', expired: '扫描超时',
+  prepared: '已准备，待推送', completed: '已完成', partial: '部分完成', failed: '扫描失败', expired: '扫描超时',
 }
 
 function StatusRow({ title, detail, icon, tone }: {
@@ -50,6 +51,10 @@ export default function TrayPanel() {
     queryKey: ['tray-zotero'], queryFn: () => api<ZoteroCollectionsResponse>('/api/member/zotero/collections?page_size=1'),
     enabled: active, retry: false, refetchInterval: 15_000,
   })
+  const inbox = useQuery({
+    queryKey: ['tray-delivery-notices'], queryFn: () => api<DeliveryInboxState>(noticeEndpoint),
+    enabled: active && runtime.data?.phase === 'ready', retry: false, refetchInterval: 8_000,
+  })
   const action = useMutation({
     mutationFn: trayAction,
     onSuccess: (_, command) => { if (command === 'scan') void scan.refetch() },
@@ -70,7 +75,7 @@ export default function TrayPanel() {
   }, [])
 
   const scanStatus = scan.data?.status ?? ''
-  const scanning = ['queued', 'waiting_for_worker', 'running'].includes(scanStatus)
+  const scanning = ['queued', 'waiting_for_worker', 'running', 'prepared'].includes(scanStatus)
   const scanCount = scan.data?.phases.papers.published
   const scanDetail = scan.error ? '读取失败' : scan.data
     ? [scanLabels[scanStatus] ?? scanStatus, scanCount === undefined ? '' : '新增 ' + scanCount + ' 篇'].filter(Boolean).join(' · ')
@@ -103,6 +108,9 @@ export default function TrayPanel() {
     <footer className="tray-actions">
       <Button type="primary" icon={<ExportOutlined />} onClick={() => action.mutate('open')}>打开主窗口</Button>
       <Button icon={<RadarChartOutlined />} disabled={!ready || scanning} loading={action.isPending && action.variables === 'scan'} onClick={() => action.mutate('scan')}>立即扫描</Button>
+      <Button type="text" icon={<BellOutlined />} disabled={!ready} onClick={() => action.mutate('inbox')}>
+        消息记录{inbox.data?.unread ? ` · ${inbox.data.unread} 未读` : ''}
+      </Button>
       <Button type="text" icon={<CloudDownloadOutlined />} onClick={() => setUpdates(true)}>检查更新</Button>
       <Button type="text" danger aria-label="退出" icon={<PoweroffOutlined />} onClick={() => action.mutate('quit')}>退出</Button>
     </footer>

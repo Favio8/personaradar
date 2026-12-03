@@ -14,3 +14,5 @@ The Windows package includes CPU inference and application runtimes. Model weigh
 | Microsoft Visual C++ runtime | Native applications load the app-local x64 CRT distributed with the pinned Windows runtime release. [Microsoft guidance for local deployment](https://learn.microsoft.com/cpp/windows/deployment-in-visual-cpp). |
 
 The desktop interface uses Tauri, React, React Router, TanStack Query, Ant Design and Ant Design Icons. Their upstream license notices accompany this package. Links to the official [MiniCPM text](https://ollama.com/openbmb/minicpm5-2b) and [MiniCPM-V vision](https://ollama.com/openbmb/minicpm-v4.7) models identify the separate model distributions.
+
+The installer uses a shortcut property helper adapted from the [Tauri NSIS shell helpers](https://github.com/tauri-apps/tauri/blob/dev/crates/tauri-bundler/src/bundle/windows/nsis/includes/shell.nsh), available under MIT or Apache 2.0.

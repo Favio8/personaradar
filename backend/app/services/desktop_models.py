@@ -160,15 +160,37 @@ def _failure(code: str) -> None:
     _set(phase="failed", error_code=code, detail=reasons[code])
 
 
+_resume_requested = False
+
+
+def _run_download() -> None:
+    global _resume_requested
+    while True:
+        _pull()
+        with _lock:
+            if not _resume_requested:
+                return
+            _resume_requested = False
+            _cancel.clear()
+            _progress.clear()
+            _progress["phase"] = "downloading"
+
+
 def start() -> None:
+    global _resume_requested
     with _lock:
         if _progress.get("phase") == "downloading":
+            _resume_requested = _cancel.is_set()
             return
+        _resume_requested = False
         _cancel.clear()
         _progress.clear()
         _progress["phase"] = "downloading"
-        Thread(target=_pull, name="desktop-model-download", daemon=True).start()
+        Thread(target=_run_download, name="desktop-model-download", daemon=True).start()
 
 
 def pause() -> None:
-    _cancel.set()
+    global _resume_requested
+    with _lock:
+        _resume_requested = False
+        _cancel.set()

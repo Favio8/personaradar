@@ -170,7 +170,10 @@ function PaperCommentSection({
   )
 }
 
-export default function PortalPapersPage({ embedded = false, emptyHint }: { embedded?: boolean; emptyHint?: string }) {
+export default function PortalPapersPage({ embedded = false, emptyHint, recentDays, directions }: {
+  embedded?: boolean; emptyHint?: string; recentDays?: number
+  directions?: { direction_id: number; name: string }[]
+}) {
   const [searchParams, setSearchParams] = useSearchParams()
   const [libraryPaper, setLibraryPaper] = useState<number | null>(null)
   const [reviewPaper, setReviewPaper] = useState<number | null>(null)
@@ -188,6 +191,7 @@ export default function PortalPapersPage({ embedded = false, emptyHint }: { embe
   const queryClient = useQueryClient()
   const [filters, setFilters] = useState<Filters>(initialFilters)
   const [search, setSearch] = useState('')
+  const [direction, setDirection] = useState<number>()
   const [commentPanels, setCommentPanels] = useState<Record<number, boolean>>({})
 
   const [reading, setReading] = useState<{ title: string; url: string } | null>(null)
@@ -232,6 +236,11 @@ export default function PortalPapersPage({ embedded = false, emptyHint }: { embe
   const meQuery = useQuery({ queryKey: ['portal-me'], enabled: !embedded, queryFn: () => api<PortalMe>('/api/member/auth/me') })
 
   const params = new URLSearchParams()
+  const linkedRecommendation = embedded ? Number(searchParams.get('recommendation')) : 0
+  const focused = Number.isSafeInteger(linkedRecommendation) && linkedRecommendation > 0
+  if (focused) params.set('recommendation_id', String(linkedRecommendation))
+  if (!focused && recentDays) params.set('recent_days', String(recentDays))
+  if (!focused && direction) params.set('direction_id', String(direction))
   if (filters.chatId) params.set('chat_id', filters.chatId)
   if (filters.q) params.set('q', filters.q)
   if (filters.channel) params.set('channel', filters.channel)
@@ -239,13 +248,20 @@ export default function PortalPapersPage({ embedded = false, emptyHint }: { embe
   if (status) params.set('status', status)
   if (filters.range?.[0]) params.set('date_from', filters.range[0].startOf('day').toISOString())
   if (filters.range?.[1]) params.set('date_to', filters.range[1].endOf('day').toISOString())
-  params.set('page', String(filters.page))
+  params.set('page', String(focused ? 1 : filters.page))
   params.set('page_size', String(filters.pageSize))
 
   const listQuery = useQuery({
     queryKey: ['portal-recommendations', params.toString()],
     queryFn: () => api<PageResult<PortalRecommendation>>(`/api/member/recommendations?${params.toString()}`),
   })
+  const readingState = useMutation({ mutationFn: ({ id, read }: { id: number; read: boolean }) =>
+    api(`/api/member/radar/delivery/papers/${id}/reading`, { method: 'PUT', body: JSON.stringify({ read }) }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] }),
+    onError: error => void message.error(error.message) })
+  const markRead = (item: PortalRecommendation) => {
+    if (embedded && !item.read_at && 'read_at' in item) readingState.mutate({ id: item.id, read: true })
+  }
   const recent = exportsQuery.data?.items
   const latest = latestExportByPaper(recent ?? [])
   // The history endpoint returns the latest 50 receipts across all papers.
@@ -375,6 +391,9 @@ export default function PortalPapersPage({ embedded = false, emptyHint }: { embe
           value={filters.range}
           onChange={(range) => setFilters((prev) => ({ ...prev, range, page: 1 }))}
         />
+        {directions && <Select allowClear aria-label="按研究方向筛选" placeholder="全部研究方向" value={direction}
+          options={directions.map(item => ({ label: item.name, value: item.direction_id }))}
+          onChange={value => { setDirection(value); setFilters(previous => ({ ...previous, page: 1 })) }} />}
       </div> : <Card style={{ marginBottom: 16 }}>
         <Space wrap>
           <Input.Search
@@ -428,10 +447,11 @@ export default function PortalPapersPage({ embedded = false, emptyHint }: { embe
               const decision = snapshot?.decision
               const tier = decision && decisionTierMeta(decision.tier)
               const paperId = item.paper.id
-              const openReading = (asset: 'note' | 'pdf', page?: number | null) => setReading({
-                title: item.paper.title,
-                url: resolveApiUrl('/api/member/radar/readings/' + item.id + '/' + asset) + (page ? '#page=' + page : ''),
-              })
+              const openReading = (asset: 'note' | 'pdf', page?: number | null) => {
+                markRead(item)
+                setReading({ title: item.paper.title,
+                  url: resolveApiUrl('/api/member/radar/readings/' + item.id + '/' + asset) + (page ? '#page=' + page : '') })
+              }
               const receipt = byPaper[paperId]
               const expectedNotes = receipt?.notes_expected ?? 1
               const savedNotes = Number(Boolean(receipt?.note_key)) + Number(Boolean(receipt?.recommendation_note_key))
@@ -468,15 +488,17 @@ export default function PortalPapersPage({ embedded = false, emptyHint }: { embe
               const receiptTone = receipt && meta && (meta.active ? 'writing'
                 : receipt.status === 'succeeded' && !incomplete ? 'ok'
                   : receipt.status === 'failed' ? 'failed' : 'partial')
-              return <Card className="ink-paper" key={item.id} data-tier={decision?.tier} data-receipt={receiptTone || undefined}>
+              return <Card className="ink-paper desktop-reading-card" key={item.id} data-tier={decision?.tier}
+                data-read={Boolean(item.read_at) || undefined} data-receipt={receiptTone || undefined}>
                 <section className="ink-paper-head">
                   <div className="ink-paper-title-row">
                     {mustRead && <span className="ink-seal" role="img" aria-label={tier?.label ?? '值得精读'} title={tier?.label}>精读</span>}
                     <div className="ink-paper-title-main">
-                      <Typography.Link className="ink-paper-title" href={item.paper.url} target="_blank">
+                      <Typography.Link className="ink-paper-title" href={item.paper.url} target="_blank" rel="noreferrer" onClick={() => markRead(item)}>
                         {item.paper.title}
                       </Typography.Link>
                       <Space wrap size={[6, 6]} className="ink-paper-tags">
+                        {item.read_at && <Tag>已读</Tag>}
                         {embedded && [...new Set([...(item.paper.keywords ?? []), ...item.paper.categories])].slice(0, 3).map(tag => <Tag key={tag}>{tag}</Tag>)}
                         {tier && !mustRead && <Tag color={tier.color}>{tier.label}</Tag>}
                         {!embedded && <StatusTag status={item.status} />}
@@ -583,10 +605,11 @@ export default function PortalPapersPage({ embedded = false, emptyHint }: { embe
                         </Tooltip>
                       )
                     })}
-                    <Button size="small" type="link" icon={<LinkOutlined />} href={item.paper.url} target="_blank">原文</Button>
-                    {embedded && <Button size="small" onClick={() => setAbstractPaper(item)}>查看中英文摘要</Button>}
+                    <Button size="small" type="link" icon={<LinkOutlined />} href={item.paper.url} target="_blank" rel="noreferrer" onClick={() => markRead(item)}>原文</Button>
+                    {embedded && <Button size="small" onClick={() => { markRead(item); setAbstractPaper(item) }}>查看中英文摘要</Button>}
+                    {embedded && item.read_at && <Button size="small" type="link" onClick={() => readingState.mutate({ id: item.id, read: false })}>标为未读</Button>}
                     {item.paper.pdf_url && (
-                      <Button size="small" type="link" icon={<LinkOutlined />} href={item.paper.pdf_url} target="_blank">PDF</Button>
+                      <Button size="small" type="link" icon={<LinkOutlined />} href={item.paper.pdf_url} target="_blank" rel="noreferrer" onClick={() => markRead(item)}>PDF</Button>
                     )}
                     {!embedded && <Button
                       size="small"

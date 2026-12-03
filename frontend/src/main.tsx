@@ -8,6 +8,7 @@ import 'dayjs/locale/zh-cn'
 import App from './App'
 import WorkspaceStartup from './components/WorkspaceStartup'
 import TrayPanel from './components/TrayPanel'
+import DeliveryPopup from './components/DeliveryPopup'
 import { isTauriDesktop } from './desktopBridge'
 import './styles.css'
 
@@ -20,7 +21,7 @@ const queryClient = new QueryClient({
   },
 })
 
-const tray = isTauriDesktop() && new URLSearchParams(window.location.search).get('surface') === 'tray'
+const surface = isTauriDesktop() ? new URLSearchParams(window.location.search).get('surface') : null
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
@@ -59,7 +60,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     >
       <AntApp>
         <QueryClientProvider client={queryClient}>
-          {tray ? <TrayPanel /> : <WorkspaceStartup><App /></WorkspaceStartup>}
+          {surface === 'tray' ? <TrayPanel /> : surface === 'notice' ? <DeliveryPopup /> : <WorkspaceStartup><App /></WorkspaceStartup>}
         </QueryClientProvider>
       </AntApp>
     </ConfigProvider>

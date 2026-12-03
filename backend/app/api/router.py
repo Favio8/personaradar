@@ -8,6 +8,7 @@ from app.api.routes.admin_management import router as admin_management_router
 from app.api.routes.admin_member_accounts import router as admin_member_accounts_router
 from app.api.routes.admin_profile_checks import router as admin_profile_checks_router
 from app.api.routes.admin_supervisor import router as admin_supervisor_router
+from app.api.routes.desktop_delivery import router as desktop_delivery_router
 from app.api.routes.health import router as health_router
 from app.api.routes.hot import build_budget_router
 from app.api.routes.hot import build_router as build_hot_router
@@ -50,6 +51,7 @@ def build_api_router(*, single_user_mode: bool) -> APIRouter:
         router.include_router(research_directions_router)
         router.include_router(workspace_settings_router)
         router.include_router(radar_router)
+        router.include_router(desktop_delivery_router)
         router.include_router(personal_topics_router)
         return router
 

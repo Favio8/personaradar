@@ -32,6 +32,7 @@ from app.services.cards import (
     RecommendedMember,
     build_news_digest_card,
 )
+from app.services.content_events import desktop_news_key
 from app.services.feishu_service import FeishuService
 from app.services.follow_groups import group_feed_ids
 from app.services.follow_service import (
@@ -265,7 +266,10 @@ class NewsPipelineService:
             self._feishu = FeishuService(self._settings)
         return self._feishu
 
-    def ingest(self, *, open_id: str | None = None) -> dict[str, object]:
+    def ingest(
+        self, *, open_id: str | None = None, desktop_delivery: bool = False,
+        only_feeds: set[int] | None = None,
+    ) -> dict[str, object]:
         since = datetime.now(UTC) - timedelta(days=self._settings.news_lookback_days)
         query = select(NewsFeed).where(NewsFeed.enabled.is_(True))
         if open_id is not None:
@@ -273,6 +277,8 @@ class NewsPipelineService:
 
             visible = effective_feed_ids_for_open_id(self._session, open_id)
             query = query.where(NewsFeed.id.in_(visible))
+        if only_feeds is not None:
+            query = query.where(NewsFeed.id.in_(only_feeds))
         feeds = list(self._session.scalars(query))
         fetched = 0
         stored = 0
@@ -299,7 +305,8 @@ class NewsPipelineService:
                 continue
             aihot = is_aihot_feed_url(feed.url)
             interval = timedelta(
-                minutes=self._settings.aihot_rss_min_interval_minutes if aihot else 0
+                minutes=self._settings.aihot_rss_min_interval_minutes
+                if aihot else 30 if desktop_delivery else 0
             )
             try:
                 result = self._rss.fetch_feed_result(feed.url, etag=feed.etag)
@@ -307,7 +314,7 @@ class NewsPipelineService:
                 feed.last_error = str(exc)[:4000]
                 feed.last_fetched_at = now
                 feed.fetch_failures = int(feed.fetch_failures or 0) + 1
-                if aihot:
+                if aihot or desktop_delivery:
                     feed.next_fetch_at = next_backoff(
                         feed.fetch_failures, now, getattr(exc, "retry_after", None)
                     )
@@ -322,7 +329,8 @@ class NewsPipelineService:
             feed.etag = result.etag
             feed.last_success_at = result.checked_at
             feed.fetch_failures = 0
-            feed.next_fetch_at = now + interval if aihot else feed.next_fetch_at
+            if aihot or desktop_delivery:
+                feed.next_fetch_at = now + interval
             fetched += 0 if result.not_modified else len(result.entries)
             stats.update(
                 status="not_modified" if result.not_modified else "fetched",
@@ -341,6 +349,8 @@ class NewsPipelineService:
                     or result.checked_at,
                 ):
                     stored += 1
+            if desktop_delivery and feed.desktop_baseline_at is None:
+                feed.desktop_baseline_at = datetime.now(UTC)
             stats.update(stored=stored - stored_before, skipped_old=skipped_old - old_before)
         self._session.commit()
         return {
@@ -365,6 +375,7 @@ class NewsPipelineService:
         )
         digest = content_hash(entry.title, entry.summary, entry.url, entry.original_url)
         if existing is not None:
+            existing.desktop_key = desktop_news_key(entry.original_url or entry.url, existing.id)
             if existing.content_hash != digest:
                 existing.title = entry.title
                 existing.summary = entry.summary
@@ -377,6 +388,8 @@ class NewsPipelineService:
                 self._session.execute(
                     delete(NewsMatch).where(NewsMatch.news_item_id == existing.id)
                 )
+            elif (existing.raw or {}).get("category_labels") != entry.raw.get("category_labels"):
+                existing.raw = {**(existing.raw or {}), "category_labels": entry.raw.get("category_labels", [])}
             apply_ingested_notice(self._session, existing, content_fetched_at)
             return False
         try:
@@ -395,12 +408,16 @@ class NewsPipelineService:
                 )
                 self._session.add(item)
                 self._session.flush()
+                item.desktop_key = desktop_news_key(entry.original_url or entry.url, item.id)
                 apply_ingested_notice(self._session, item, content_fetched_at)
         except IntegrityError:
             return False
         return True
 
-    def prepare(self, job: JobRun, *, include_previous_day: bool = False) -> dict[str, object]:
+    def prepare(
+        self, job: JobRun, *, include_previous_day: bool = False,
+        only_items: list[int] | None = None,
+    ) -> dict[str, object]:
         self._active_job = job
         self._model_calls = 0
         self._analysis_failures = 0
@@ -419,7 +436,7 @@ class NewsPipelineService:
         start, end = content_day_bounds(content_date, chat.timezone)
         if include_previous_day:
             start, _ = content_day_bounds(content_date - timedelta(days=1), chat.timezone)
-        fetched = self._session.execute(
+        query = (
             select(NewsItem, NewsFeed)
             .join(NewsFeed, NewsFeed.id == NewsItem.feed_id)
             .where(
@@ -432,6 +449,9 @@ class NewsPipelineService:
             )
             .order_by(NewsItem.published_at.desc())
         )
+        if only_items is not None:
+            query = query.where(NewsItem.id.in_(only_items))
+        fetched = self._session.execute(query)
         all_day_rows: list[tuple[NewsItem, NewsFeed]] = [(item, feed) for item, feed in fetched]
         self._checkpoint("collecting", candidates=len(all_day_rows))
         profiles = profiles_for_chat(self._session, chat.chat_id)

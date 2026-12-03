@@ -2,7 +2,7 @@
 
 import hashlib
 import logging
-import textwrap
+import re
 from datetime import datetime, timedelta
 from uuid import uuid4
 
@@ -21,6 +21,30 @@ ABSTRACT_QUEUE_TIMEOUT = 900
 ABSTRACT_RUN_TIMEOUT = 900
 TEXT_LIMIT = 1400
 MODEL_ERROR = "中文翻译未完成。请检查模型连接后重试。"
+TRANSLATION_TOKENS = re.compile(
+    r"(?P<formula>\\\[[\s\S]*?\\\]|\\\([^\r\n]*?\\\)|\$\$[\s\S]*?\$\$|"
+    r"(?<!\\)\$[^$\r\n]+?\$)|\s+|\S+?(?=\s|\\[([]|\$|$)"
+)
+
+
+def translation_parts(source: str) -> list[str]:
+    parts: list[str] = []
+    part = ""
+    cursor = 0
+    for match in TRANSLATION_TOKENS.finditer(source):
+        token = source[cursor:match.end()]
+        if part.strip() and len(part) + len(token) > TEXT_LIMIT:
+            parts.append(part.strip())
+            part = ""
+        while match.lastgroup != "formula" and len(token) > TEXT_LIMIT:
+            parts.append(token[:TEXT_LIMIT].strip())
+            token = token[TEXT_LIMIT:]
+        part += token
+        cursor = match.end()
+    tail = (part + source[cursor:]).strip()
+    if tail:
+        parts.append(tail)
+    return parts
 
 
 def abstract_source(paper: Paper) -> str:
@@ -134,13 +158,7 @@ def run_translation(session: Session, settings: Settings, job_id: str, attempt: 
     translation = None
     try:
         model = LlmService(settings)
-        parts = textwrap.wrap(
-            source,
-            TEXT_LIMIT,
-            break_long_words=True,
-            break_on_hyphens=False,
-            replace_whitespace=False,
-        )
+        parts = translation_parts(source)
         translation = "\n\n".join(model.translate_abstract_part(part) for part in parts)
     except Exception as exc:
         logger.warning("Abstract translation failed job=%s error=%s", job_id, type(exc).__name__)

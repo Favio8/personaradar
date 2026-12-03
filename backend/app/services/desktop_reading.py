@@ -1,0 +1,167 @@
+"""Subscription items and reading state for the single-user workbench."""
+
+import hashlib
+import re
+import unicodedata
+from collections.abc import Generator
+from datetime import UTC, datetime
+
+from sqlalchemy import String, and_, cast, func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from app.db.models import DesktopNewsTopic, DesktopReadingState, NewsFeed, NewsItem
+from app.services.news_feeds import effective_feed_ids_for_open_id
+from app.services.single_user import LOCAL_SCHOLAR
+
+
+def topic_key(value: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())[:120]
+
+
+def topic_labels(item: NewsItem) -> dict[str, str]:
+    labels = (item.raw or {}).get("category_labels", [])
+    if not isinstance(labels, list):
+        return {}
+    return {
+        topic_key(tag): tag.strip()[:120]
+        for tag in labels[:20]
+        if isinstance(tag, str) and topic_key(tag)
+    }
+
+
+def matching_topic(item: NewsItem, key: str) -> bool:
+    if key in topic_labels(item):
+        return True
+    title = (
+        topic_key(item.title)
+        if len(item.title) <= 120
+        else unicodedata.normalize("NFKC", item.title).casefold()
+    )
+    # Match whole Latin words and explicit CJK phrases in a headline.
+    if re.search(r"[\u3400-\u9fff]", key):
+        return key in title
+    return bool(re.search(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", title))
+
+
+def get_news_topics(session: Session) -> list[DesktopNewsTopic]:
+    return list(session.scalars(select(DesktopNewsTopic).order_by(DesktopNewsTopic.label)))
+
+
+def news_identity(item: NewsItem) -> str:
+    return item.desktop_key or f"id:{item.id}"
+
+
+def save_reading_state(session: Session, kind: str, identity: str, **changes: object) -> None:
+    if not changes:
+        return
+    session.execute(
+        insert(DesktopReadingState)
+        .values(kind=kind, identity=identity, **changes)
+        .on_conflict_do_update(index_elements=["kind", "identity"], set_=changes)
+    )
+
+
+def subscribed_news(
+    session: Session,
+    *,
+    now: datetime,
+    published_since: datetime | None = None,
+    created_since: datetime | None = None,
+    item_id: int | None = None,
+    history: bool = False,
+) -> Generator[tuple[NewsItem, NewsFeed, DesktopReadingState | None], None, None]:
+    identity = func.coalesce(NewsItem.desktop_key, func.concat("id:", cast(NewsItem.id, String)))
+    base = (
+        select(
+            NewsItem.id,
+            func.row_number()
+            .over(
+                partition_by=identity, order_by=(NewsItem.published_at.desc(), NewsItem.id.desc())
+            )
+            .label("position"),
+        )
+        .join(NewsFeed, NewsFeed.id == NewsItem.feed_id)
+        .where(NewsFeed.source_kind != "lab_material", NewsItem.published_at <= now)
+    )
+    if item_id is not None:
+        base = base.where(NewsItem.id == item_id)
+    if not history:
+        base = base.where(
+            NewsFeed.enabled.is_(True),
+            NewsFeed.id.in_(effective_feed_ids_for_open_id(session, LOCAL_SCHOLAR)),
+        )
+    else:
+        base = base.where(
+            (NewsFeed.visibility == "official") | (NewsFeed.owner_open_id == LOCAL_SCHOLAR)
+        )
+    if published_since:
+        base = base.where(NewsItem.published_at >= published_since)
+    if created_since:
+        base = base.where(
+            NewsItem.created_at >= created_since, NewsItem.created_at > NewsFeed.desktop_baseline_at
+        )
+    ranked = base.subquery()
+    rows = session.execute(
+        select(NewsItem, NewsFeed, DesktopReadingState)
+        .join(ranked, ranked.c.id == NewsItem.id)
+        .join(NewsFeed, NewsFeed.id == NewsItem.feed_id)
+        .outerjoin(
+            DesktopReadingState,
+            and_(DesktopReadingState.kind == "news", DesktopReadingState.identity == identity),
+        )
+        .where(ranked.c.position == 1)
+        .order_by(NewsItem.published_at.desc(), NewsItem.id.desc())
+        .execution_options(yield_per=100)
+    )
+    try:
+        yield from rows.tuples()
+    finally:
+        rows.close()
+
+
+def visible_news(
+    item: NewsItem,
+    state: DesktopReadingState | None,
+    topics: list[DesktopNewsTopic],
+    *,
+    followed_only: bool = False,
+) -> bool:
+    if state and state.feedback == "hidden":
+        return False
+    matches = {topic.preference for topic in topics if matching_topic(item, topic.key)}
+    return "blocked" not in matches and (not followed_only or "followed" in matches)
+
+
+def news_payload(
+    item: NewsItem, feed: NewsFeed, state: DesktopReadingState | None = None
+) -> dict[str, object]:
+    from app.services.safe_http import safe_article_url
+
+    return {
+        "id": item.id,
+        "title": item.title,
+        "source": feed.name,
+        "summary": item.summary,
+        "ai_summary": (item.raw or {}).get("desktop_summary"),
+        "can_summarize": bool(item.summary.strip()),
+        "url": safe_article_url(item.original_url or item.url),
+        "published_at": item.published_at,
+        "read_at": state.read_at if state else None,
+        "feedback": state.feedback if state else None,
+        "topics": list(topic_labels(item).values()),
+    }
+
+
+def summary_key(item: NewsItem) -> str:
+    digest = hashlib.sha256(f"{item.title}\n{item.summary}".encode()).hexdigest()
+    return f"desktop-news-summary:{item.id}:{digest}"
+
+
+def recent_paper_cutoff(days: int, timezone: str, now: datetime | None = None) -> datetime:
+    from datetime import time, timedelta
+    from zoneinfo import ZoneInfo
+
+    zone = ZoneInfo(timezone)
+    local = (now or datetime.now(UTC)).astimezone(zone)
+    return datetime.combine(local.date() - timedelta(days=days - 1), time.min, zone)

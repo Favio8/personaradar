@@ -75,7 +75,10 @@ def test_zotero_metadata():
 
 def test_zotero_migration_head():
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
-    assert ScriptDirectory.from_config(config).get_heads() == ["6b3f0a7c12e9"]
+    script = ScriptDirectory.from_config(config)
+    assert script.get_heads() == ["52ad3107bf6c"]
+    assert script.get_revision("52ad3107bf6c").down_revision == "7c4e19d8a2b5"
+    assert script.get_revision("7c4e19d8a2b5").down_revision == "6b3f0a7c12e9"
 
 
 def test_manual_save_updates_inferred_once_per_member_and_paper():

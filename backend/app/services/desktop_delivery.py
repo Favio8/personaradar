@@ -1,0 +1,139 @@
+"""Personal desktop delivery preferences and a durable local inbox."""
+
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.db.models import DesktopNotice, NewsFeed
+
+logger = logging.getLogger(__name__)
+SECTION = "desktop_delivery"
+DAILY_FEED = "https://aidaily.fyi/zh/feed.xml"
+PRESET_FEEDS = {"https://aihot.news/feed.xml", DAILY_FEED}
+
+
+class ArchiveRule(BaseModel):
+    direction_id: int = Field(gt=0)
+    collection_key: str = Field(min_length=1, max_length=64)
+    library_id: str = Field(min_length=1, max_length=64)
+    mode: Literal["local", "web"]
+
+
+class DeliveryInput(BaseModel):
+    news_enabled: bool = False
+    news_time: str = Field(default="10:00", pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    realtime: bool = False
+    audience: Literal["profile", "subscriptions", "followed_topics"] = "subscriptions"
+    paper_desktop: bool = False
+    news_desktop: bool = False
+    reminder_style: Literal["system", "overlay"] = "overlay"
+    paper_directions: list[int] = Field(default_factory=list, max_length=20)
+    paper_history_days: Literal[0, 3, 7, 14, 30] = 7
+    archive_rule: ArchiveRule | None = None
+
+
+class DeliveryPreferences(DeliveryInput):
+    news_enabled_since: AwareDatetime | None = None
+    realtime_since: AwareDatetime | None = None
+
+
+def read_delivery(settings: Settings) -> DeliveryPreferences:
+    try:
+        saved = (settings.workspace_settings_dir / f"{SECTION}.json").read_text(encoding="utf-8")
+        return DeliveryPreferences.model_validate_json(saved)
+    except FileNotFoundError:
+        from app.services.daily_scan import read_preferences
+
+        legacy = read_preferences(settings)
+        return DeliveryPreferences(news_enabled=legacy.enabled and legacy.include_news)
+    except (OSError, ValidationError):
+        logger.warning("Desktop delivery preferences could not be read")
+        return DeliveryPreferences()
+
+
+def ensure_daily_feed(session: Session) -> None:
+    session.execute(
+        insert(NewsFeed)
+        .values(
+            url=DAILY_FEED,
+            name="AI 日报",
+            homepage="https://aidaily.fyi/zh",
+            source_kind="official_rss",
+            visibility="official",
+            enabled=True,
+        )
+        .on_conflict_do_nothing(index_elements=[NewsFeed.url])
+    )
+
+
+def record_notice(
+    session: Session,
+    key: str,
+    kind: str,
+    title: str,
+    body: str,
+    items: list[dict[str, object]],
+    *,
+    desktop: bool,
+) -> None:
+    session.execute(
+        insert(DesktopNotice)
+        .values(
+            dedupe_key=key,
+            kind=kind,
+            title=title[:160],
+            body=body[:360],
+            items=items[:20],
+            desktop_claimed_at=None if desktop else datetime.now(UTC),
+        )
+        .on_conflict_do_nothing(index_elements=[DesktopNotice.dedupe_key])
+    )
+
+
+def notice_payload(row: DesktopNotice) -> dict[str, object]:
+    return {
+        "id": row.id,
+        "kind": row.kind,
+        "title": row.title,
+        "body": row.body,
+        "items": row.items,
+        "created_at": row.created_at,
+        "read_at": row.read_at,
+    }
+
+
+def claim_notices(session: Session, prefs: DeliveryPreferences) -> list[dict[str, object]]:
+    kinds = ["test"]
+    if prefs.paper_desktop:
+        kinds.append("papers")
+    if prefs.news_desktop:
+        if prefs.news_enabled:
+            kinds.append("news")
+        if prefs.realtime:
+            kinds.append("realtime")
+    now = datetime.now(UTC)
+    rows = list(
+        session.scalars(
+            select(DesktopNotice)
+            .where(
+                DesktopNotice.kind.in_(kinds),
+                DesktopNotice.desktop_claimed_at.is_(None),
+                DesktopNotice.read_at.is_(None),
+                DesktopNotice.created_at >= now - timedelta(hours=1),
+            )
+            .order_by(DesktopNotice.id)
+        .limit(100)
+            .with_for_update(skip_locked=True)
+        )
+    )
+    result = [{**notice_payload(row), "reminder_style": prefs.reminder_style} for row in rows]
+    for row in rows:
+        row.desktop_claimed_at = now
+    session.commit()
+    return result

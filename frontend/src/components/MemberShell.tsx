@@ -58,6 +58,7 @@ export function SingleUserShell({ embeddingAvailable, children }: { embeddingAva
   const scrollTimer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(scrollTimer.current), [])
   function showScrolling(element: HTMLDivElement) {
+    element.toggleAttribute('data-scrolled', element.scrollTop > 1)
     element.dataset.scrolling = 'true'
     window.clearTimeout(scrollTimer.current)
     scrollTimer.current = window.setTimeout(() => { delete element.dataset.scrolling }, 700)
@@ -78,6 +79,7 @@ export function SingleUserShell({ embeddingAvailable, children }: { embeddingAva
         </nav>
       </aside>
       <div className="radar-body" key={pathname} onScroll={event => showScrolling(event.currentTarget)}>
+        <div className="radar-top-fade" aria-hidden="true" />
         <main className="radar-workspace">{children ?? <Outlet context={embeddingAvailable} />}</main>
         <footer className="radar-footer">PersonaRadar</footer>
       </div>

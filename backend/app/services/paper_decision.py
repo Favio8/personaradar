@@ -1,5 +1,7 @@
 """Evidence-backed decisions for personal paper scans."""
 
+import re
+import unicodedata
 from collections.abc import Callable
 from typing import Any
 
@@ -13,7 +15,7 @@ from app.services import paper_documents
 from app.services.llm_service import LlmConfigurationError, LlmService, LlmUnavailableError
 from app.services.profile_learning import build_context_keywords
 
-DECISION_POLICY_VERSION = "minicpm-decision-v1"
+DECISION_POLICY_VERSION = "minicpm-decision-v2"
 MUST_READ_THRESHOLD = 80
 DAILY_DIGEST_THRESHOLD = 65
 
@@ -27,6 +29,28 @@ class VisualInspection(BaseModel):
 class CriticResult(BaseModel):
     critic_passed: StrictBool
     critic_reason: str
+
+
+def _evidence_tokens(value: str) -> list[str]:
+    return re.findall(r"\w+", unicodedata.normalize("NFKC", value).casefold())
+
+
+def _confirmed_cell(item: EvidenceItem, text: str) -> bool:
+    row, separator, cell = item.observed.partition(" · ")
+    metric, equals, value = cell.rpartition(" = ")
+    number = re.match(r"[+−-]?\d[\d.,]*", value)
+    row_tokens = _evidence_tokens(row)
+    if not separator or not equals or not number or not row_tokens:
+        return False
+    page_tokens = set(_evidence_tokens(text))
+    if not set(_evidence_tokens(metric) + _evidence_tokens(item.locator)) <= page_tokens:
+        return False
+    row_name = r"\b" + r"\s+".join(map(re.escape, row_tokens)) + r"\b"
+    value_pattern = re.compile(r"(?<![\w.,])" + re.escape(number[0]) + r"(?![\w.,])")
+    return any(
+        re.search(row_name, " ".join(_evidence_tokens(line))) and value_pattern.search(line)
+        for line in unicodedata.normalize("NFKC", text).splitlines()
+    )
 
 
 def inspect_visual_evidence(
@@ -53,7 +77,17 @@ def inspect_visual_evidence(
         item for item in result.evidence if item.source_id == source_id and item.page in selected
     ]
     model = llm.last_call_metadata.get("model") or llm.model_in_use(vision=True)
-    return items if result.sufficient else [], result.reason, model
+    if not items or not result.sufficient:
+        return [], result.reason, model
+    text = paper_documents.visible_page_text(pdf_bytes, selected)
+    confirmed = [
+        item for item in items if item.page and _confirmed_cell(item, text.get(item.page, ""))
+    ]
+    return (
+        confirmed,
+        "已核对图表行与数值" if confirmed else "读数未能与可见页面的文字层交叉核对",
+        model,
+    )
 
 
 def _negative_match(keywords: list[str], corpus: str) -> bool:
@@ -127,8 +161,10 @@ def evaluate_paper_decision(
     withdrawn: bool = False,
     duplicate: bool = False,
     actual_profile_version: str | None = None,
+    expected_constraints_version: str | None = None,
     load_pdf: Callable[[], tuple[PaperDocument, bytes]] | None = None,
     confirmed_directions: list[dict[str, Any]] | None = None,
+    allow_deep: bool = True,
 ) -> dict[str, Any]:
     direction, keywords, negatives = build_context_keywords(profile)
     context = {
@@ -177,9 +213,18 @@ def evaluate_paper_decision(
     allowed: dict[str, int | None] = {"abstract": None}
     downgrade_reason = vision_model = critic_model = None
     document_id = None
+    vision_retryable = False
+    abstract_evidence = list(base.evidence)
+    checked_results: list[str] = []
+    if tier == "must_read" and threshold <= base.raw_relevance < MUST_READ_THRESHOLD:
+        tier = "daily_digest"
+        downgrade_reason = "相关性达到速览门槛，未达到精读门槛"
+    if tier == "must_read" and not allow_deep:
+        tier = "daily_digest" if base.evidence else "discard"
+        downgrade_reason = "本轮优先核查更相关的论文，当前仅使用摘要证据"
     if (
         tier == "must_read"
-        and base.raw_relevance >= threshold
+        and base.raw_relevance >= max(threshold, MUST_READ_THRESHOLD)
         and not _negative_match(negatives, corpus)
     ):
         failure = None
@@ -194,20 +239,22 @@ def evaluate_paper_decision(
         pages = visual_pages or []
         try:
             items, note, vision_model = inspect_visual_evidence(llm, paper, pdf_bytes, pages)
-        except (LlmConfigurationError, LlmUnavailableError, ValueError):
-            items, note = [], "视觉模型暂时不能完成核查"
+        except LlmUnavailableError:
+            items, note = [], "视觉服务暂不可用，可重新扫描"
+            vision_retryable = True
+        except (LlmConfigurationError, ValueError):
+            items, note = [], "当前视觉模型未能完成核查"
         note = failure or note
         if items:
             allowed["document-1"] = max_pdf_pages if max_pdf_pages is not None else max(pages)
             base.evidence.extend(items)
-            if base.key_results:
-                base.key_results = [item.observed for item in items]
+            checked_results = [item.observed for item in items]
         else:
             tier = "daily_digest" if base.evidence else "discard"
             outcome = "降级为每日速览" if tier == "daily_digest" else "缺少摘要依据，已丢弃"
             downgrade_reason = f"PDF 图表证据不足，{outcome}。{note}"
-    verdict = CriticResult(critic_passed=False, critic_reason="草案未进入质检")
-    if tier != "discard":
+    def review(tier: str) -> CriticResult:
+        nonlocal critic_model
         verdict = CriticResult.model_validate(
             llm.critic_paper_decision(
                 {
@@ -220,15 +267,30 @@ def evaluate_paper_decision(
             )
         )
         critic_model = llm.last_call_metadata.get("model") or llm.model_in_use()
+        return verdict
+
+    verdict = (
+        review(tier) if tier != "discard"
+        else CriticResult(critic_passed=False, critic_reason="草案未进入质检")
+    )
     if tier == "must_read" and not (
         verdict.critic_passed
         and base.must_read_reason.strip()
         and base.topic_fit
-        and base.key_results
-        and base.evidence
+        and checked_results
     ):
-        tier = "discard"
-        downgrade_reason = "精读独立质检未通过或必填依据缺失"
+        tier = "daily_digest" if abstract_evidence else "discard"
+        downgrade_reason = "精读质检未通过或必填依据缺失，重新核查摘要"
+        base.evidence = abstract_evidence
+        base.key_results = []
+        base.core_method = ""
+        base.must_read_reason = ""
+        if tier == "daily_digest":
+            verdict = review(tier)
+            if not verdict.critic_passed:
+                tier = "discard"
+    elif tier == "must_read":
+        base.key_results = checked_results
     decision = PaperDecision.model_validate(
         {**base.model_dump(), "tier": tier, **verdict.model_dump()}
     )
@@ -238,11 +300,14 @@ def evaluate_paper_decision(
         raw_threshold=threshold,
         negative_keywords=negatives,
         corpus=corpus,
-        expected_profile_version=profile_version,
+        expected_profile_version=expected_constraints_version or profile_version,
         actual_profile_version=actual_profile_version,
         withdrawn=withdrawn,
         duplicate=duplicate,
     )
+    if vision_retryable:
+        reasons.append("vision_temporarily_unavailable")
+        deliverable = False
     return {
         "schema_version": 1,
         "policy_version": DECISION_POLICY_VERSION,
@@ -253,6 +318,7 @@ def evaluate_paper_decision(
         "critic_model": critic_model,
         "proposed_tier": proposed,
         "downgrade_reason": downgrade_reason,
+        "vision_retryable": vision_retryable,
         "deliverable": deliverable,
         "gate_reasons": reasons,
         "decision": decision.model_dump(),

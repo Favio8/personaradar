@@ -1,12 +1,16 @@
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::Manager;
 
 const RELEASES: &str = "https://api.github.com/repos/Favio8/personaradar/releases/latest";
 const RELEASE_PAGE: &str = "https://github.com/Favio8/personaradar/releases/latest";
 const DOWNLOADS: &str = "https://github.com/Favio8/personaradar/releases/download";
 const MAX_CHECKSUM_BYTES: usize = 16 * 1024;
+const MAX_INSTALLER_BYTES: usize = 512 * 1024 * 1024;
 static API_PAUSE_UNTIL: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Deserialize)]
@@ -152,9 +156,9 @@ fn asset_redirect_allowed(url: &Url) -> bool {
         )
 }
 
-async fn public_digest(tag: &str, filename: &str) -> Option<String> {
-    let asset_client = Client::builder()
-        .timeout(Duration::from_secs(8))
+fn asset_client(timeout: Duration) -> reqwest::Result<Client> {
+    Client::builder()
+        .timeout(timeout)
         .user_agent("PersonaRadar Desktop")
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() < 4 && asset_redirect_allowed(attempt.url()) {
@@ -164,7 +168,10 @@ async fn public_digest(tag: &str, filename: &str) -> Option<String> {
             }
         }))
         .build()
-        .ok()?;
+}
+
+async fn public_digest(tag: &str, filename: &str) -> Option<String> {
+    let asset_client = asset_client(Duration::from_secs(8)).ok()?;
     let mut response = asset_client
         .get(format!("{DOWNLOADS}/{tag}/SHA256SUMS.txt"))
         .send()
@@ -315,13 +322,63 @@ pub fn desktop_open_release_page() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn desktop_open_update(tag: &str) -> Result<(), String> {
-    let version = stable_version(tag).ok_or("发布版本格式无效")?;
-    tauri_plugin_opener::open_url(
-        format!("{DOWNLOADS}/{tag}/{}", installer_name(version)),
-        None::<&str>,
-    )
-    .map_err(|_| "无法打开安装包下载地址".into())
+pub async fn desktop_open_update(app: tauri::AppHandle, tag: String) -> Result<(), String> {
+    let version = stable_version(&tag).ok_or("发布版本格式无效")?;
+    let release = desktop_check_update(app.clone()).await?;
+    if release.tag.as_deref() != Some(tag.as_str()) {
+        return Err("发布版本已变化，请重新检查更新。".into());
+    }
+    let filename = installer_name(version);
+    let expected = match release.sha256 {
+        Some(digest) => digest,
+        None => public_digest(&tag, &filename)
+            .await
+            .ok_or("无法取得安装包校验值")?,
+    };
+    let client = asset_client(Duration::from_secs(600)).map_err(|_| "无法建立下载连接")?;
+    let mut response = client
+        .get(format!("{DOWNLOADS}/{tag}/{filename}"))
+        .send()
+        .await
+        .map_err(|_| "安装包下载失败，请重试")?
+        .error_for_status()
+        .map_err(|_| "安装包暂不可下载")?;
+    if response
+        .content_length()
+        .is_some_and(|size| size > MAX_INSTALLER_BYTES as u64)
+    {
+        return Err("安装包大小异常".into());
+    }
+    let download_dir = app
+        .path()
+        .download_dir()
+        .map_err(|_| "无法找到系统下载目录")?;
+    let folder = tempfile::Builder::new()
+        .prefix("PersonaRadar-")
+        .tempdir_in(download_dir)
+        .map_err(|_| "无法在下载目录创建文件夹")?;
+    let pending = folder.path().join("installer.part");
+    let mut file = std::fs::File::create(&pending).map_err(|_| "无法写入安装包")?;
+    let mut digest = Sha256::new();
+    let mut size = 0;
+    while let Some(chunk) = response.chunk().await.map_err(|_| "安装包下载中断")? {
+        size += chunk.len();
+        if size > MAX_INSTALLER_BYTES {
+            return Err("安装包大小异常".into());
+        }
+        digest.update(&chunk);
+        file.write_all(&chunk).map_err(|_| "安装包写入失败")?;
+    }
+    file.sync_all().map_err(|_| "安装包保存失败")?;
+    drop(file);
+    if !format!("{:x}", digest.finalize()).eq_ignore_ascii_case(&expected) {
+        return Err("安装包 SHA-256 校验失败，请重新下载。".into());
+    }
+    std::fs::rename(pending, folder.path().join(&filename))
+        .map_err(|_| "无法保存已验证的安装包")?;
+    let folder = folder.keep();
+    tauri_plugin_opener::reveal_item_in_dir(folder.join(&filename))
+        .map_err(|_| "安装包已通过校验，请在下载目录中查看".into())
 }
 
 #[cfg(test)]

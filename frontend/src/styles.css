@@ -77,3 +77,12 @@ button, input, textarea, select { font: inherit; }
 .desktop-controls button:focus-visible { outline: 2px solid #315e80; outline-offset: -2px; }
 .desktop-startup { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px; background: #f6f7f8; }
 .desktop-startup [role="status"] { text-align: center; color: #52606c; }
+.delivery-popup {
+  min-height: 100vh; display: grid; grid-template-columns: 22px minmax(0, 1fr) 24px;
+  gap: 10px; padding: 12px 10px 8px 14px; color: #1b1d22; background: #fffdf8;
+  border: 1px solid #e4dccb; border-inline-start: 4px solid #c8372d;
+}
+.delivery-popup p { margin: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
+.delivery-popup div > button {
+  padding: 0; border: 0; background: none; color: #1f3a5f; cursor: pointer; font-weight: 600;
+}

@@ -8,7 +8,14 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.db.models import FeishuChat, MemberAccount, MemberChatSubscription, MemberProfile
+from app.db.models import (
+    FeishuChat,
+    MemberAccount,
+    MemberChatSubscription,
+    MemberNewsFeedPref,
+    MemberProfile,
+    NewsFeed,
+)
 from app.services.profile_learning import sync_explicit_layer
 
 LOCAL_SCHOLAR = "local_scholar"
@@ -34,6 +41,10 @@ def delivery_chats(
 
 
 def initialize_local_scholar(session: Session, settings: Settings) -> None:
+    if settings.desktop_managed:
+        from app.services.desktop_delivery import ensure_daily_feed
+
+        ensure_daily_feed(session)
     session.execute(
         insert(FeishuChat)
         .values(
@@ -76,6 +87,15 @@ def initialize_local_scholar(session: Session, settings: Settings) -> None:
         if settings.desktop_managed:
             seed.research_direction = ""
             seed.keywords = []
+            from app.services.desktop_delivery import PRESET_FEEDS
+
+            defaults = select(NewsFeed.id).where(NewsFeed.url.in_(PRESET_FEEDS))
+            for feed_id in session.scalars(defaults):
+                session.execute(
+                    insert(MemberNewsFeedPref)
+                    .values(open_id=LOCAL_SCHOLAR, feed_id=feed_id, enabled=True)
+                    .on_conflict_do_nothing(constraint="uq_member_news_feed_pref")
+                )
         sync_explicit_layer(seed)
         session.execute(
             insert(MemberProfile)

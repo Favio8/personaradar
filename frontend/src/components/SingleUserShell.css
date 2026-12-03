@@ -92,8 +92,36 @@
 }
 
 /* ---------- Workspace ---------- */
-.radar-body { display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; }
+.radar-body {
+  --radar-top-fade-height: 48px;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block-start: var(--radar-top-fade-height);
+}
 .radar-shell :is(.radar-body, .radar-sidebar) { scrollbar-gutter: stable; }
+
+.radar-top-fade {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 4;
+  flex: 0 0 var(--radar-top-fade-height);
+  margin-block-end: calc(-1 * var(--radar-top-fade-height));
+  visibility: hidden;
+  pointer-events: none;
+  background: linear-gradient(var(--ink-paper), transparent);
+}
+.radar-body[data-scrolled] > .radar-top-fade { visibility: visible; }
+@supports (backdrop-filter: blur(1px)) and (mask-image: linear-gradient(black, transparent)) {
+  .radar-top-fade {
+    background: color-mix(in srgb, var(--ink-paper) 88%, transparent);
+    backdrop-filter: blur(10px);
+    mask-image: linear-gradient(black 12%, rgb(0 0 0 / 65%) 46%, transparent);
+  }
+}
 
 .radar-workspace {
   width: min(100%, 1120px);
@@ -105,6 +133,12 @@
 .radar-workspace .page-title h2.ant-typography { font-family: var(--ink-serif); font-weight: 600; }
 .radar-footer { padding: 14px 24px 22px; text-align: center; color: var(--ink-muted); font-family: var(--ink-serif); letter-spacing: 1px; }
 .radar-panel { display: grid; gap: 16px; min-width: 0; }
+.radar-body .desktop-reading-card[data-read].ant-card {
+  background: color-mix(in srgb, var(--ink-paper) 75%, var(--ink-surface));
+  border-color: var(--ink-line);
+}
+.desktop-reading-card[data-read] :is(.subscription-title, .ink-paper-title) { color: var(--ink-muted); }
+.subscription-title.ant-btn { padding-inline: 0; height: auto; white-space: normal; text-align: left; }
 .radar-settings { max-width: 780px; margin: 0 auto; }
 .radar-settings-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .radar-settings h2.ant-typography { font-family: var(--ink-serif); margin: 0; }
@@ -615,6 +649,9 @@ html[data-radar-shell] ::-webkit-scrollbar-thumb:hover, html[data-radar-shell] :
 .abstract-columns .abstract-text > :last-child { margin-block-end: 0; }
 .abstract-columns .abstract-text :is(pre, .katex-display) { max-inline-size: 100%; overflow-x: auto; }
 .abstract-columns .katex-display { padding-block: 0.2em; }
+.delivery-schedule-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.delivery-feed-row { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.delivery-notice-item { overflow-wrap: anywhere; }
 .abstract-columns :not(.katex-display) > .katex {
   display: inline-block;
   max-inline-size: 100%;
@@ -680,5 +717,6 @@ html[data-radar-motion='reduced'] *, html[data-radar-motion='reduced'] *::before
 }
 html[data-radar-motion='reduced'] .ink-scan-sweep { width: 100%; opacity: .6; transform: none; }
 @media (forced-colors: active) {
+  .radar-top-fade { display: none; }
   html[data-radar-shell] ::-webkit-scrollbar-thumb { background-color: ButtonText; }
 }

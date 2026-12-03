@@ -76,15 +76,25 @@ def child(role):
     else:
         from app.workers.celery_app import celery_app
 
+        interactive = role == "interactive"
+        news = role == "news"
+        queues = "desktop_news" if news else (
+            "desktop_interactive" if interactive else "core,llm,topic_research"
+        )
+        node = os.environ["PERSONARADAR_WORKER"]
+        if interactive:
+            node = "interactive-" + node
+        if news:
+            node = "news-" + node
         celery_app.worker_main(
             [
                 "worker",
                 "--pool=solo",
                 "--loglevel=WARNING",
-                "--queues=core,llm,topic_research",
+                "--queues=" + queues,
                 "--without-gossip",
                 "--without-mingle",
-                "--hostname=" + os.environ["PERSONARADAR_WORKER"],
+                "--hostname=" + node,
             ]
         )
 
@@ -216,7 +226,7 @@ def choose_ollama(data, text_model, vision_model, *, host):
     return private_storage
 
 
-def supervise(data, state, parent):
+def supervise(data, state, parent, restore_backup=None):
     os.chdir(data)
     stopping = process_tree(parent)
     sys.path.insert(0, str(BACKEND))
@@ -290,8 +300,8 @@ def supervise(data, state, parent):
     def stage(label):
         atomic_json(state, {"phase": "starting", "detail": label})
 
-    def run_step(name, args, limit):
-        proc = start(name, args)
+    def run_step(name, args, limit, extra=None):
+        proc = start(name, args, extra=extra)
         deadline = time.monotonic() + limit
         while proc.poll() is None and time.monotonic() < deadline and not stopping():
             time.sleep(0.25)
@@ -363,6 +373,17 @@ def supervise(data, state, parent):
                          "-c", "timezone=UTC"]
         )
         wait_for(pg_ready, pg, stopping)
+        if restore_backup is not None:
+            stage("正在将备份恢复到新资料目录")
+            run_step(
+                "restore",
+                [PG / "pg_restore.exe", "--no-owner", "--no-privileges", "--exit-on-error",
+                 "--single-transaction", "-h", "127.0.0.1", "-p", str(pg_port),
+                 "-U", "radar", "-d", "postgres", restore_backup],
+                300, extra={"PGPASSWORD": creds["db"]},
+            )
+            atomic_json(state, {"phase": "restored", "detail": "备份恢复成功"})
+            return
         stage("正在启动任务队列")
         (broker / "redis.conf").write_text(
             f"bind 127.0.0.1\nport {broker_port}\nprotected-mode yes\n"
@@ -394,11 +415,16 @@ def supervise(data, state, parent):
                 if exists
                 else None
             )
+            database_bytes = connection.execute(
+                "SELECT pg_database_size(current_database())"
+            ).fetchone()[0]
         head = ScriptDirectory(str(BACKEND / "alembic")).get_current_head()
         if revision and revision != head:
             stage("更新前正在备份个人资料库")
             backups = data / "backups"
             backups.mkdir(exist_ok=True)
+            if shutil.disk_usage(backups).free < database_bytes + 32 * 1024**2:
+                raise RuntimeError("备份磁盘空间不足，请清理空间后重新启动。")
             backup = backups / f"before-{revision}-{time.time_ns()}.dump"
             pending = backup.with_suffix(".tmp")
             try:
@@ -429,6 +455,10 @@ def supervise(data, state, parent):
                     check=True,
                 )
                 pending.replace(backup)
+            except (OSError, subprocess.SubprocessError) as exc:
+                detail = getattr(exc, "stderr", b"") or b""
+                LOG.error("Pre-upgrade backup failed: %s", detail.decode(errors="replace")[:4096])
+                raise RuntimeError("升级前备份未完成，请查看启动日志后重试。") from exc
             finally:
                 pending.unlink(missing_ok=True)
         if revision != head:
@@ -452,6 +482,8 @@ def supervise(data, state, parent):
                     "OLLAMA_HOST": managed,
                     "OLLAMA_MODELS": str(storage),
                     "OLLAMA_NOPRUNE": "true",
+                    "OLLAMA_MAX_LOADED_MODELS": "1",
+                    "OLLAMA_NUM_PARALLEL": "1",
                 },
             )
             wait_for(lambda: url_ok(managed + "/api/version"), ollama, stopping)
@@ -467,6 +499,7 @@ def supervise(data, state, parent):
         from app.db.session import SessionLocal
         from app.services.jobs import mark_job_failed
         from app.services.single_user import LOCAL_CHAT
+        from app.services.zotero_export import mark_export_interrupted
 
         # The exclusive workspace lock is held and there are no workers yet.
         with SessionLocal.begin() as session:
@@ -476,6 +509,7 @@ def supervise(data, state, parent):
                         JobRun.kind == "radar_scan",
                         JobRun.chat_id == LOCAL_CHAT,
                         JobRun.status == JobStatus.RUNNING,
+                        JobRun.result["papers"]["status"].as_string().is_distinct_from("prepared"),
                     )
                 )
             )
@@ -505,16 +539,24 @@ def supervise(data, state, parent):
             )
             for job in translations:
                 mark_job_failed(job, "上次退出工作台时翻译中断，请重试。")
+            interrupted_news = session.scalars(select(JobRun).where(
+                JobRun.kind.in_(("desktop_news_digest", "desktop_news_realtime")),
+                JobRun.status == JobStatus.RUNNING,
+                JobRun.result["desktop_stage"].as_string().is_distinct_from("prepared"),
+            ))
+            for job in interrupted_news:
+                mark_job_failed(job, "上次退出时资讯处理中断，将按计划重试。")
             for export in session.scalars(select(ZoteroExport).where(
-                ZoteroExport.note_context.is_not(None), ZoteroExport.status == "running"
+                ZoteroExport.status == "running"
             )):
-                export.status = "partial" if export.item_key else "failed"
-                export.retryable = True
-                export.error_code = "worker_interrupted"
-                export.error_message = "上次退出时 Zotero 入库中断，重试可继续补写。"
+                mark_export_interrupted(
+                    export, "worker_interrupted", "上次退出时 Zotero 入库中断，重试可继续补写。"
+                )
         stage("正在连接论文工作台")
         api = start("api", [*python, "api"])
         worker = start("worker", [*python, "worker"])
+        interactive_worker = start("interactive", [*python, "interactive"])
+        news_worker = start("news", [*python, "news"])
         wait_for(lambda: url_ok(base + "/ready"), api, stopping, 150)
         from app.workers.celery_app import celery_app
 
@@ -526,6 +568,18 @@ def supervise(data, state, parent):
             worker,
             stopping,
             150,
+        )
+        interactive_target = "interactive-" + target
+        wait_for(
+            lambda: (celery_app.control.inspect(destination=[interactive_target], timeout=1)
+                     .ping() or {}).get(interactive_target),
+            interactive_worker, stopping, 150,
+        )
+        news_target = "news-" + target
+        wait_for(
+            lambda: (celery_app.control.inspect(destination=[news_target], timeout=1)
+                     .ping() or {}).get(news_target),
+            news_worker, stopping, 150,
         )
         start("beat", [*python, "beat"])
         atomic_json(
@@ -539,7 +593,7 @@ def supervise(data, state, parent):
             },
         )
         while not stopping():
-            for name in ("postgres", "redis", "api", "worker", "beat", "ollama"):
+            for name in ("postgres", "redis", "api", "worker", "interactive", "news", "beat", "ollama"):
                 if name in handles and handles[name].poll() is not None:
                     raise RuntimeError(f"{name} 已停止，请重新启动工作台")
             time.sleep(0.6)
@@ -552,10 +606,14 @@ def supervise(data, state, parent):
                 from app.workers.celery_app import celery_app
 
                 celery_app.control.broadcast(
-                    "shutdown", destination=[os.environ["PERSONARADAR_WORKER"]]
+                    "shutdown", destination=[
+                        os.environ["PERSONARADAR_WORKER"],
+                        "interactive-" + os.environ["PERSONARADAR_WORKER"],
+                        "news-" + os.environ["PERSONARADAR_WORKER"],
+                    ]
                 )
                 handles["worker"].wait(timeout=10)
-        for name in ("api", "worker", "ollama"):
+        for name in ("api", "worker", "interactive", "news", "ollama"):
             p = handles.get(name)
             if p and p.poll() is None:
                 p.terminate()
@@ -575,14 +633,23 @@ def supervise(data, state, parent):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 2 and sys.argv[1] in {"migrate", "api", "worker", "beat"}:
+    if len(sys.argv) == 2 and sys.argv[1] in {"migrate", "api", "worker", "interactive", "news", "beat"}:
         child(sys.argv[1])
     else:
         parser = argparse.ArgumentParser()
         parser.add_argument("--data", required=True, type=Path)
         parser.add_argument("--state", required=True, type=Path)
         parser.add_argument("--parent", required=True, type=int)
+        parser.add_argument("--restore-backup", type=Path)
         args = parser.parse_args()
+        if args.restore_backup is not None:
+            args.restore_backup = args.restore_backup.resolve(strict=True)
+            if not args.restore_backup.is_file() or (
+                args.data.exists() and any(args.data.iterdir())
+            ):
+                parser.error("恢复需要一个备份文件和空的资料目录")
+            if args.state.resolve().parent != args.data.resolve():
+                parser.error("恢复状态文件必须位于新资料目录内")
         args.data.mkdir(parents=True, exist_ok=True)
         (args.data/"logs").mkdir(exist_ok=True)
         logging.basicConfig(
@@ -601,7 +668,9 @@ if __name__ == "__main__":
                         if attempt == 79:
                             raise RuntimeError("此资料库仍被另一个工作台使用")
                         time.sleep(0.5)
-                supervise(args.data.resolve(), args.state.resolve(), args.parent)
+                supervise(
+                    args.data.resolve(), args.state.resolve(), args.parent, args.restore_backup,
+                )
         except Exception as exc:
             LOG.exception("Workspace stopped")
             atomic_json(

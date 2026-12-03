@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select, update
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 ALLOWED_ACTIONS = frozenset({"interested", "not_relevant", "read_later", "deep_dive"})
 PROFILE_LEARNING_ACTIONS = frozenset({"interested", "deep_dive", "not_relevant"})
+INTEREST_ACTIONS = ("interested", "not_relevant")
 
 REPLY_TEXT = {
     "interested": "已记录：感兴趣。系统会据此加强相关方向推荐。",
@@ -97,7 +99,20 @@ def handle_feedback(
                 MemberFeedback.action == action_type,
             )
         )
-        if existing is not None:
+        correcting = False
+        if existing is not None and learn_locally and action_type in INTEREST_ACTIONS:
+            latest = session.scalar(
+                select(MemberFeedback)
+                .where(
+                    MemberFeedback.member_profile_id == member.id,
+                    MemberFeedback.paper_id == paper.id,
+                    MemberFeedback.action.in_(INTEREST_ACTIONS),
+                )
+                .order_by(MemberFeedback.created_at.desc(), MemberFeedback.id.desc())
+                .limit(1)
+            )
+            correcting = latest is not None and latest.action != action_type
+        if existing is not None and not correcting:
             if action_type == "read_later":
                 session.commit()
             _maybe_reply(card_message_id, action_type)
@@ -117,7 +132,7 @@ def handle_feedback(
             .order_by(MemberRecommendation.recommended_at.desc())
         )
         source_job_id = rec.job_id if rec is not None else None
-        feedback = MemberFeedback(
+        feedback = existing if correcting else MemberFeedback(
             member_profile_id=member.id,
             chat_id=rec.chat_id if rec is not None else None,
             paper_id=paper.id,
@@ -126,6 +141,9 @@ def handle_feedback(
             card_message_id=card_message_id,
             payload={"open_id": open_id},
         )
+        assert feedback is not None
+        if correcting:
+            feedback.created_at = datetime.now(UTC)
         session.add(feedback)
         session.execute(
             update(MemberRecommendation)

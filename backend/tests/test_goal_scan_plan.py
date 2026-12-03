@@ -113,6 +113,9 @@ def test_snapshot_versions(monkeypatch):
         {"id": 5, "type": "search", "topics": ["PET"], "created_at": now.isoformat()}
     ]
     assert len({x["input_version"] for x in (empty, initial, updated, recent)}) == 4
+    assert len({x["constraints_version"] for x in (initial, updated, recent)}) == 1
+    profile.negative_keywords = ["different exclusion"]
+    assert snapshot()["constraints_version"] != recent["constraints_version"]
 
 
 def test_plan_goal_search_schema_and_sources():
@@ -224,7 +227,8 @@ def test_crossref_goal_query():
     [
         ("", "medical imaging", ["pubmed"], ["pubmed"]),
         ("imaging", "medical imaging", ["pubmed"], ["pubmed"]),
-        ("", "agent memory", ["pubmed", "semantic_scholar"], ["arxiv", "crossref"]),
+        ("tau PET tracers", "tau PET tracers", ["pubmed"], ["pubmed"]),
+        ("agent memory", "agent memory", ["arxiv"], ["arxiv", "arxiv_rss", "crossref"]),
     ],
 )
 def test_execute_scan_persists_plan(monkeypatch, goal, query, proposed, executed):
@@ -249,9 +253,10 @@ def test_execute_scan_persists_plan(monkeypatch, goal, query, proposed, executed
     radar_scan.execute_scan(session, Settings(_env_file=None, single_user_mode=True), scan.id)
     llm.plan_goal_search.assert_called_once_with(goal, snapshot)
     pipeline.prepare.assert_called_once_with(
-        papers, goal_plan=plan, evaluate_decisions=True, profile_version="v1"
+        papers, goal_plan=plan, evaluate_decisions=True, profile_version="v1",
+        constraints_version="",
     )
-    assert plan.sources == executed
+    assert plan.sources == proposed
     result = radar_scan.scan_payload(scan)
     assert result["status"] == "completed"
     assert result["input_version"] == "v1"
@@ -264,3 +269,67 @@ def test_execute_scan_persists_plan(monkeypatch, goal, query, proposed, executed
         "executed_sources": executed,
     }
     assert result["phases"]["papers"]["executed_sources"] == executed
+
+
+def test_scheduled_papers_prepare_without_pushing_until_the_slot(tmp_path, monkeypatch):
+    from app.services.daily_scan import DailyScanInput, save_preferences
+
+    now = datetime(2026, 12, 2, 0, 45, tzinfo=UTC)
+    slot = datetime(2026, 12, 2, 1, 0, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz is None else now.astimezone(tz)
+
+    settings = Settings(
+        _env_file=None, desktop_managed=True, single_user_mode=True,
+        workspace_settings_dir=tmp_path, schedule_timezone="Asia/Shanghai",
+    )
+    db = Mock()
+    db.execute.return_value = []
+    save_preferences(db, settings, DailyScanInput(enabled=True), now - timedelta(hours=2))
+    monkeypatch.setattr(radar_scan, "datetime", Clock)
+    monkeypatch.setattr(radar_scan, "get_redis", Mock())
+    model = Mock(last_call_metadata={"model": "fixture"})
+    model.plan_goal_search.return_value = plan_for("arxiv")
+    monkeypatch.setattr(radar_scan, "LlmService", Mock(return_value=model))
+    prepared = {"candidate_source": "goal_plan:arxiv", "candidates": 2}
+    runner = Mock()
+    runner.prepare.return_value = prepared
+    runner.push.return_value = {"push": {radar_scan.LOCAL_CHAT: {"count": 1}}}
+    monkeypatch.setattr(radar_scan, "PipelineService", Mock(return_value=runner))
+    notice = Mock()
+    monkeypatch.setattr(radar_scan, "_record_paper_delivery", notice)
+    scan = pending_job(profile_snapshot={"input_version": "v1"})
+    scan.scheduled_for = slot
+    job = JobRun(id="prepared-job", parameters={}, result=prepared)
+    early = radar_scan._scan_papers(db, settings, job, scan=scan)
+    assert early["status"] == "prepared"
+    assert early["prepared_job_id"] == job.id
+    runner.push.assert_not_called()
+    notice.assert_not_called()
+    now = slot
+    due = radar_scan._scan_papers(db, settings, job, scan=scan, prepared_before=True)
+    assert due["published"] == 1
+    runner.push.assert_called_once_with(job, prepared)
+    notice.assert_called_once_with(db, settings, job, scan)
+
+
+def test_desktop_keeps_legacy_news_requests_off_the_paper_scan(monkeypatch):
+    from app.workers.radar_tasks import run_desktop_news
+
+    scan = pending_job(include_news=True)
+    session = Mock()
+    session.scalar.return_value = scan
+    monkeypatch.setattr(radar_scan, "create_job", Mock(return_value=JobRun(id="papers")))
+    monkeypatch.setattr(run_desktop_news, "apply_async", Mock())
+    paper = Mock(return_value={"status": "completed", "published": 1})
+    previous = Mock(side_effect=AssertionError("News must not hold the paper worker"))
+    monkeypatch.setattr(radar_scan, "_scan_papers", paper)
+    monkeypatch.setattr(radar_scan, "_scan_news", previous)
+    radar_scan.execute_scan(session, Settings(_env_file=None, single_user_mode=True, desktop_managed=True), scan.id)
+    assert scan.result["papers"]["published"] == 1
+    assert scan.result["news"]["status"] == "skipped"
+    run_desktop_news.apply_async.assert_called_once()
+    previous.assert_not_called()
