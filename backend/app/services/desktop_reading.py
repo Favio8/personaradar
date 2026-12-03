@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import DesktopNewsTopic, DesktopReadingState, NewsFeed, NewsItem
 from app.services.news_feeds import effective_feed_ids_for_open_id
+from app.services.safe_http import assert_public_http_shape, fetch_public_http
 from app.services.single_user import LOCAL_SCHOLAR
 
 
@@ -156,6 +157,23 @@ def news_payload(
 def summary_key(item: NewsItem) -> str:
     digest = hashlib.sha256(f"{item.title}\n{item.summary}".encode()).hexdigest()
     return f"desktop-news-summary:{item.id}:{digest}"
+
+
+def fetch_news_introduction(url: str, user_agent: str) -> str | None:
+    """Read the publisher's HTML description on demand."""
+    from app.services.lab_ingestion import parse_html
+
+    response = fetch_public_http(
+        assert_public_http_shape(url),
+        headers={"User-Agent": user_agent, "Accept": "text/html,application/xhtml+xml"},
+        timeout=5,
+        validate_url=assert_public_http_shape,
+    )
+    content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type and content_type not in ("text/html", "application/xhtml+xml"):
+        return None
+    description = parse_html(response.text).get("description")
+    return (description.strip() or None) if isinstance(description, str) else None
 
 
 def recent_paper_cutoff(days: int, timezone: str, now: datetime | None = None) -> datetime:

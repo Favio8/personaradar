@@ -5,6 +5,7 @@ from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from kombu.exceptions import OperationalError  # type: ignore[import-untyped]
 from pydantic import BaseModel, Field
@@ -39,6 +40,7 @@ from app.services.desktop_delivery import (
     record_notice,
 )
 from app.services.desktop_reading import (
+    fetch_news_introduction,
     get_news_topics,
     news_identity,
     news_payload,
@@ -382,6 +384,19 @@ def news_summary(item_id: int, request: Request, _: Local, session: Db) -> dict[
         session.commit()
         raise HTTPException(503, "资讯摘要任务未能排队") from exc
     return {"status": "pending"}
+
+
+@router.post("/news/{item_id}/introduction")
+def news_introduction(item_id: int, _: Local, session: Db) -> dict[str, str | None]:
+    item, _feed, _state = _news_row(session, item_id)
+    url = item.original_url or item.url
+    if item.summary.strip() or not url:
+        return {"introduction": None}
+    try:
+        introduction = fetch_news_introduction(url, get_settings().news_user_agent)
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+        raise HTTPException(502, "暂时无法读取原文简介，可以打开原文查看。") from exc
+    return {"introduction": introduction}
 
 
 @router.put("/papers/{recommendation_id}/reading")

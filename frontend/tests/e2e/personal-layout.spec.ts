@@ -75,7 +75,8 @@ test('workspace content fades only when it scrolls under the window edge', async
 test('subscription news opens without a model and supports reading and topic feedback', async ({ page }) => {
   await setup(page)
   const base = '**/api/member/radar/delivery'
-  const item = { id: 7, title: 'Open model release', source: 'AIHOT 精选', summary: '来源提供的资讯摘要。',
+  const ending = '这是完整摘要的最后一句。'
+  const item = { id: 7, title: 'Open model release', source: 'AIHOT 精选', summary: '来源提供的资讯摘要。'.repeat(60) + ending,
     url: 'https://example.org/news', published_at: '2026-12-03T02:00:00Z', read_at: null as string | null,
     feedback: null, topics: ['模型发布'], ai_summary: null, can_summarize: false }
   let blocked = false
@@ -93,8 +94,9 @@ test('subscription news opens without a model and supports reading and topic fee
     await route.fulfill({ json: { status: 'saved' } })
   })
   await page.goto('/?tab=news')
-  await page.getByRole('button', { name: 'Open model release' }).click()
-  await expect(page.getByRole('dialog')).toContainText('来源提供的资讯摘要。')
+  await page.getByRole('button', { name: '查看完整摘要' }).click()
+  await expect(page.getByRole('dialog')).toContainText(ending)
+  await expect(page.getByRole('button', { name: '读取原文简介', exact: true })).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(page.getByText('已读', { exact: true })).toBeVisible()
   await expect(page.getByText('推荐理由', { exact: true })).toHaveCount(0)
@@ -103,6 +105,35 @@ test('subscription news opens without a model and supports reading and topic fee
   await expect(page.getByRole('button', { name: 'Open model release' })).toHaveCount(0)
   await page.getByText('历史', { exact: true }).click()
   await expect(page.getByRole('button', { name: 'Open model release' })).toBeVisible()
+})
+
+test('news without a feed summary fetches the introduction only on request', async ({ page }) => {
+  const base = '/api/member/radar/delivery/news'
+  const item = { id: 8, title: 'Publisher blog', source: '博客', summary: '',
+    url: 'https://example.org/post', published_at: '2026-12-03T02:00:00Z', read_at: null,
+    feedback: null, topics: [], ai_summary: null, can_summarize: false }
+  await setup(page, '', { [base]: { items: [item], has_more: false, topics: [] } })
+  let requests = 0
+  await page.route(`**${base}/8/introduction`, route => {
+    requests += 1
+    return requests === 1
+      ? route.fulfill({ status: 502, json: { detail: '暂时无法读取原文简介，可以打开原文查看。' } })
+      : route.fulfill({ json: { introduction: '这是发布方提供的原文简介。' } })
+  })
+
+  await page.goto('/?tab=news')
+  await page.getByRole('button', { name: '查看详情' }).click()
+  const drawer = page.getByRole('dialog')
+  await expect(drawer).toContainText('订阅源未提供摘要。')
+  expect(requests).toBe(0)
+  await drawer.getByRole('button', { name: '读取原文简介', exact: true }).click()
+  await expect(drawer.getByRole('alert')).toContainText('暂时无法读取原文简介')
+  await expect(drawer.getByRole('link', { name: '打开原文' })).toHaveAttribute('href', item.url)
+  await drawer.getByRole('button', { name: '重新读取原文简介' }).click()
+  await expect(drawer).toContainText('这是发布方提供的原文简介。')
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: '查看详情' })).toBeFocused()
+  expect(requests).toBe(2)
 })
 
 test('paper history skips the homepage cutoff', async ({ page }) => {

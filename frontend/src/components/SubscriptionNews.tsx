@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, App, Button, Card, Drawer, Dropdown, Empty, Input, List, Segmented, Space, Tag, Typography } from 'antd'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -28,17 +28,37 @@ function StoryDetail({ item, close }: { item: Story; close: () => void }) {
     refetchInterval: query => query.state.data?.status === 'pending' ? 2500 : false })
   const start = useMutation({ mutationFn: () => api<Summary>(route, { method: 'POST' }),
     onSuccess: result => client.setQueryData(key, result) })
+  const introduction = useMutation({ mutationFn: () => api<{ introduction: string | null }>(
+    `${root}/news/${item.id}/introduction`, { method: 'POST' },
+  ) })
   const value = summary.data?.summary ?? item.ai_summary
+  const sourceSummary = item.summary.trim()
+  const readingText = sourceSummary || introduction.data?.introduction
   useEffect(() => { if (summary.data?.summary) void client.invalidateQueries({ queryKey }) }, [summary.data?.summary, client])
   return <Drawer title={item.title} open onClose={close} size="min(700px, 100vw)">
-    <Space wrap><Tag>{item.source}</Tag>{new Date(item.published_at).toLocaleString('zh-CN')}
-      {item.url && <Button href={item.url} target="_blank" rel="noreferrer">打开原文</Button>}
+    <Space orientation="vertical" size="middle" style={{ display: 'flex' }}>
+      <Space wrap><Tag>{item.source}</Tag>{new Date(item.published_at).toLocaleString('zh-CN')}
+        {item.url && <Button href={item.url} target="_blank" rel="noreferrer">打开原文</Button>}
+      </Space>
+      {readingText ? <div>
+        <Typography.Text strong>{sourceSummary ? '完整摘要' : '原文简介'}</Typography.Text>
+        <Typography.Paragraph style={{ marginBlock: '6px 0', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+          {readingText}
+        </Typography.Paragraph>
+      </div> : <Space orientation="vertical">
+        <Typography.Text type="secondary">
+          {introduction.isSuccess ? '原文页面没有提供可读取的简介。' : '订阅源未提供摘要。'}
+        </Typography.Text>
+        {item.url && <Button loading={introduction.isPending} onClick={() => introduction.mutate()}>
+          {introduction.isError || introduction.isSuccess ? '重新读取原文简介' : '读取原文简介'}
+        </Button>}
+        {introduction.error && <Alert type="warning" title={introduction.error.message} />}
+      </Space>}
+      {value && <Typography.Paragraph><b>AI 简摘</b>{' '}{value}</Typography.Paragraph>}
+      {!value && item.can_summarize && <Button loading={start.isPending || summary.data?.status === 'pending'}
+        onClick={() => start.mutate()}>{summary.data?.status === 'failed' ? '重试 AI 简摘' : '生成 AI 简摘'}</Button>}
+      {start.error && <Alert type="warning" title={start.error.message} />}
     </Space>
-    {value && <Typography.Paragraph><b>AI 简摘</b>　{value}</Typography.Paragraph>}
-    {item.summary && <Typography.Paragraph><b>来源摘要</b>　{item.summary}</Typography.Paragraph>}
-    {!value && item.can_summarize && <Button loading={start.isPending || summary.data?.status === 'pending'}
-      onClick={() => start.mutate()}>{summary.data?.status === 'failed' ? '重试 AI 简摘' : '生成 AI 简摘'}</Button>}
-    {start.error && <Alert type="warning" title={start.error.message} />}
   </Drawer>
 }
 
@@ -49,6 +69,7 @@ export default function SubscriptionNews() {
   const [q, setQ] = useState('')
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<Story | null>(null)
+  const trigger = useRef<HTMLElement | null>(null)
   const [showRules, setShowRules] = useState(false)
   const client = useQueryClient()
   const { message } = App.useApp()
@@ -70,9 +91,19 @@ export default function SubscriptionNews() {
   const refresh = useMutation({ mutationFn: () => api(`${root}/refresh`, { method: 'POST' }),
     onSuccess: () => void message.success('正在检查订阅源，有更新时列表会自动刷新'), onError: error => void message.error(error.message) })
   const active = selected ?? detail.data?.items[0]
+  const openStory = (item: Story, opener: HTMLElement) => {
+    trigger.current = opener
+    setSelected(item)
+    if (!item.read_at) reading.mutate({ id: item.id, read: true })
+  }
   const close = () => {
     setSelected(null)
     if (linked > 0) setParams({ tab: 'news' }, { replace: true })
+    const opener = trigger.current
+    trigger.current = null
+    if (opener) requestAnimationFrame(() => {
+      if (opener.isConnected) opener.focus({ preventScroll: true })
+    })
   }
   return <div className="radar-panel">
     <Space wrap>
@@ -91,7 +122,7 @@ export default function SubscriptionNews() {
         renderItem={item => <List.Item>
           <Card className="ink-card desktop-reading-card" data-read={Boolean(item.read_at) || undefined} style={{ width: '100%' }}>
             <Space orientation="vertical">
-              <Button type="link" className="subscription-title" onClick={() => { setSelected(item); if (!item.read_at) reading.mutate({ id: item.id, read: true }) }}>{item.title}</Button>
+              <Button type="link" className="subscription-title" onClick={event => openStory(item, event.currentTarget)}>{item.title}</Button>
               <Space wrap><Tag>{item.source}</Tag><Typography.Text type="secondary">{new Date(item.published_at).toLocaleString('zh-CN')}</Typography.Text>
                 {item.read_at ? <Tag>已读</Tag> : <Tag color="blue">未读</Tag>}
                 {item.feedback === 'hidden' && <Tag>已隐藏</Tag>}
@@ -99,6 +130,9 @@ export default function SubscriptionNews() {
               </Space>
               {item.summary && <Typography.Paragraph ellipsis={{ rows: 2 }}>{item.summary}</Typography.Paragraph>}
               <Space wrap>
+                <Button size="small" onClick={event => openStory(item, event.currentTarget)}>
+                  {item.summary.trim() ? '查看完整摘要' : '查看详情'}
+                </Button>
                 <Dropdown menu={{ items: [
                   { key: 'item', label: item.feedback === 'interested' ? '取消感兴趣' : '仅标记这条资讯' },
                   ...item.topics.map(label => ({ key: 'topic:' + label, label: `关注主题 · ${label}` })),
