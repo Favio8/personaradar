@@ -1,5 +1,7 @@
 # PersonaRadar 参赛演示复现
 
+[当前验收记录](spark-s2-acceptance.zh.md)
+
 
 ## 首次体验
 
@@ -75,14 +77,24 @@ FEISHU_NOTIFICATION_MODE=off
 
 在 Zotero 的「设置 → 高级」中允许本机上的其他应用与 Zotero 通信。打开工作台「设置 → 连接 → Zotero」，选择本地桌面端，点击「重新检测」查看可读文件夹。Zotero 9 支持本地读取。需要写入时，可在此页显式选择 Web 模式并配置个人库 ID 与写入密钥，或在支持本地写入的 Zotero 10+ 上点击「授权本地写入」。在「设置 → 通用 → 精读归档位置」选择可写分类或子分类，后续精读自动入库。也可在论文页手动归档，检查父条目和子笔记，并在画像中查看归档事件。
 
-独立 live 脚本从 `backend/.env` 的 `ZOTERO_DEFAULT_COLLECTION_KEY` 读取演示文件夹的 key。可从工作台设置接口 `GET /api/member/zotero/settings` 的 `default_collection_key` 取得。脚本使用该目录写入合成论文与笔记，并检查父条目所属目录及笔记所属父条目。
+live 模式默认执行本地模型与模拟入库检查。需要真实回读时，可在 Zotero 新建专用验证目录，传入 `--zotero-test-collection <collection-key>`。该选项会保存一条合成论文和子笔记。验收后可在专用目录清理这条合成记录。
 
 ```powershell
 # 在 backend/ 执行，保持本机 Ollama、Redis、Zotero 在线
 .venv/Scripts/python.exe scripts/run_demo_repro.py --mode live --output live-evidence.json
 ```
 
-`live_model` 记录本机模型决策，检索需要访问文献源。`desktop_readback` 表示桌面端实际回读成功。`unit_mock` 用于可重复的故障注入、画像事件与飞书投递演练。检查退出码和各阶段的 `passed` 字段。服务离线或决策未达到验收条件时，修复报告中对应项再重跑。
+`live_model` 记录本机模型决策。检索阶段调用外部文献源，图表对照使用固定候选分数以单独检验视觉取证。`desktop_readback` 表示桌面端实际回读成功。`unit_mock` 覆盖固定规划替身、故障注入、画像事件与飞书模拟投递。检查退出码和各阶段的 `passed` 字段。内存统计只覆盖脚本进程。
+
+进阶挑战的模型资格以[主办方页面](https://openbmb.cn/spark-program)及赛道确认结果为准。记录各阶段实际模型标签。可在独立验收配置中将文本和视觉分别设置为获准的模型标签，再复跑完整任务链。
+
+如果要核对只使用 MiniCPM-V 4.7 的路径，可在验收终端设置以下环境变量。它们适用于 live 脚本和公开论文对照脚本。
+
+```powershell
+$env:LLM_PROVIDER = 'ollama'
+$env:MINICPM_TEXT_MODEL = 'openbmb/minicpm-v4.7:1b'
+$env:MINICPM_VISION_MODEL = 'openbmb/minicpm-v4.7:1b'
+```
 
 ## 单人飞书通知
 

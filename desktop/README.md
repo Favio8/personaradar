@@ -9,6 +9,6 @@ Windows 需要 Rust、MSVC 构建工具、WebView2 和 Tauri v2 CLI（`cargo ins
 - 在 `frontend/` 安装项目依赖，运行 `pnpm dev --host 127.0.0.1 --strictPort`。
 - 在 `desktop/src-tauri/` 运行 `cargo tauri dev` 打开开发窗口。
 - 构建时先在 `frontend/` 运行 `pnpm build`，再在 `desktop/src-tauri/` 运行 `cargo test` 和 `cargo build`。
-- Windows 调试程序位于 `target/debug/personaradar-desktop.exe`。制作安装包运行 `cargo tauri build`。
+- Windows 调试程序位于 `target/debug/personaradar-desktop.exe`。在仓库根目录运行 `python desktop/distribution/package_windows.py` 可构建包含本地运行环境的独立安装包。
 - 桌面 WebView 优先读取本地存储 `personaradar_api_base`，其次读取构建变量 `VITE_API_BASE_URL`。托盘扫描使用默认本地后端。
 - 关闭窗口后程序留在托盘。左键恢复窗口，右键打开状态面板，可查看最近扫描、模型和 Zotero，或发起扫描、检查更新和退出。

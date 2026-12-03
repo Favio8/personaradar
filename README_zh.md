@@ -48,7 +48,8 @@ flowchart LR
 
 - **本地模型推理**。使用 Ollama 和 MiniCPM 规划检索、整理科研画像、翻译摘要和核查论文证据。[^minicpm][^ollama]
 - **科研画像检索**。结合已确认的研究方向、方法和排除项检索已有论文库或联网查找。结果展示匹配理由，也可切换至严格关键词模式。
-- **定时扫描与双语摘要**。设置每日扫描时间，可同时扫描科研资讯。论文条目支持展开完整的原文摘要与中文译文。
+- **论文定时推送与双语摘要**。设置论文推送时间，扫描中可查看候选及核查进度。论文支持展开完整原文摘要和中文译文，首页展示近期推荐，旧条目可在推送历史检索。
+- **独立资讯订阅**。从 AIHOT、AI 日报和自定义 RSS 获取最新资讯，可按主题关注或屏蔽，选择即时或定时提醒。本地模型关闭时，资讯仍可刷新和阅读。
 - **Zotero 归档**。选择分类或子分类后保存论文，随条目附上结构化阅读笔记、推荐理由和可取得的 PDF。已入库的条目也可补存缺失的 PDF。
 - **可选飞书通知**。个人工作台免登录，可按需配置飞书汇总或论文推荐卡片。
 
@@ -62,6 +63,7 @@ flowchart LR
 
 ```bash
 ollama pull openbmb/minicpm5-2b:2b
+ollama pull openbmb/minicpm-v4.7:1b
 ollama run openbmb/minicpm5-2b:2b --think=false "Reply with LOCAL_OK."
 ```
 
@@ -81,22 +83,22 @@ ollama run openbmb/minicpm5-2b:2b --think=false "Reply with LOCAL_OK."
 Copy-Item backend/.env.example backend/.env
 ```
 
-示例指向 Docker 宿主机上的 Ollama 兼容地址。若使用其他已验证的端点，请同步更新地址、凭据和模型标签。
+示例连接 Docker 宿主机上的 Ollama 原生 API，并使用 MiniCPM-V 核查论文图表。
 
 ```dotenv
 SINGLE_USER_MODE=true
-OPENAI_BASE_URL=http://host.docker.internal:11434/v1
-OPENAI_MODEL=openbmb/minicpm5-2b:2b
-OPENAI_API_KEY=ollama
-LLM_JSON_MODE=true
-LLM_DISABLE_THINKING=false
+LLM_PROVIDER=ollama
+OLLAMA_BASE_URL=http://host.docker.internal:11434
+MINICPM_TEXT_MODEL=openbmb/minicpm5-2b:2b
+MINICPM_VISION_MODEL=openbmb/minicpm-v4.7:1b
 LLM_ENDPOINT_MAX_CONCURRENCY=1
 ```
 
 | 参数或集成 | 说明 |
 | --- | --- |
 | `SINGLE_USER_MODE` | 默认 `true`。启动时初始化本地学者和画像。免登录工作台保持在回环地址。 |
-| `OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_API_KEY` | 填写带 `/v1` 的基址、服务端模型标签和凭据。三者齐全才能提交扫描。Ollama 本地接口可用占位值 `ollama`。本机直接跑后端可用 `http://127.0.0.1:11434/v1`。[^ollama] |
+| `OLLAMA_BASE_URL`、`MINICPM_TEXT_MODEL`、`MINICPM_VISION_MODEL` | Ollama 服务地址与已安装的模型标签。在本机直接运行后端时可用 `http://127.0.0.1:11434`。[^ollama] |
+| `OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_API_KEY` | 可选的 OpenAI 兼容文本服务，使用 `LLM_PROVIDER=openai`。个人精读的图表核查使用 Ollama 原生接口。 |
 | `LLM_JSON_MODE`、`LLM_DISABLE_THINKING` | 前者控制 `response_format`，端点拒绝 JSON 模式时可关闭。后者控制服务商特定的思考参数，Ollama 示例设为 `false`。 |
 | `LLM_ENDPOINT_MAX_CONCURRENCY` | 笔记本建议从 `1` 起步，仓库模板为 `6`。 |
 | `TOPIC_EMBEDDING_BASE_URL`、`TOPIC_EMBEDDING_MODEL` | 轻量关键词检索可保持为空。深度检索另有来源服务要求。 |

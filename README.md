@@ -48,7 +48,8 @@ The workspace records which sources it searched and why it recommended each pape
 
 - **Local inference.** PersonaRadar uses Ollama and MiniCPM to plan searches, organize your research profile, translate abstracts and examine paper evidence.[^minicpm][^ollama]
 - **Profile-aware search.** Search your library or online sources using confirmed directions, methods and exclusions. Results show why they match. A strict keyword mode is also available.
-- **Scheduled scans and bilingual abstracts.** Set a daily scan time and choose whether to include research news. Open a recommendation to read the original abstract and its Chinese translation side by side.
+- **Scheduled papers and bilingual abstracts.** Set a daily paper delivery time, preview candidates while checks are running, and read original abstracts alongside Chinese translations. The home feed shows recent recommendations, and delivery history keeps earlier papers searchable.
+- **Independent news subscriptions.** Browse the latest items from AIHOT, AI Daily and your own RSS sources. Follow or mute topics and choose instant or scheduled reminders. The news feed works with local inference turned off.
 - **Zotero archiving.** Choose a collection or subcollection to save the paper. PersonaRadar adds a structured reading note, a separate recommendation note and the PDF when available. Saving an existing item can add a missing PDF.
 - **Optional Feishu delivery.** Open the personal workspace without signing in and connect Feishu if you want to receive digest or recommendation cards.
 
@@ -62,6 +63,7 @@ Install [Ollama](https://ollama.com/download) on the host and pull the pinned te
 
 ```bash
 ollama pull openbmb/minicpm5-2b:2b
+ollama pull openbmb/minicpm-v4.7:1b
 ollama run openbmb/minicpm5-2b:2b --think=false "Reply with LOCAL_OK."
 ```
 
@@ -81,22 +83,22 @@ Copy [`backend/.env.example`](backend/.env.example) to `backend/.env`. Run the c
 Copy-Item backend/.env.example backend/.env
 ```
 
-Set these entries in `backend/.env`. The example targets an Ollama-compatible endpoint on the Docker host. Change the URL, key, and model together if you use a different verified endpoint.
+Set these entries in `backend/.env` to connect to the native Ollama API on the Docker host. This configuration uses MiniCPM-V for paper figures and tables.
 
 ```dotenv
 SINGLE_USER_MODE=true
-OPENAI_BASE_URL=http://host.docker.internal:11434/v1
-OPENAI_MODEL=openbmb/minicpm5-2b:2b
-OPENAI_API_KEY=ollama
-LLM_JSON_MODE=true
-LLM_DISABLE_THINKING=false
+LLM_PROVIDER=ollama
+OLLAMA_BASE_URL=http://host.docker.internal:11434
+MINICPM_TEXT_MODEL=openbmb/minicpm5-2b:2b
+MINICPM_VISION_MODEL=openbmb/minicpm-v4.7:1b
 LLM_ENDPOINT_MAX_CONCURRENCY=1
 ```
 
 | Key or integration | Meaning |
 | --- | --- |
 | `SINGLE_USER_MODE` | Defaults to `true`. Startup seeds a local scholar and profile. Keep the sign-in-free workspace on loopback. |
-| `OPENAI_BASE_URL`, `OPENAI_MODEL`, `OPENAI_API_KEY` | Base URL with `/v1`, exact served model ID, and endpoint credential. The app needs all three to enqueue a scan. `ollama` is the local Ollama placeholder. A native backend can use `http://127.0.0.1:11434/v1`.[^ollama] |
+| `OLLAMA_BASE_URL`, `MINICPM_TEXT_MODEL`, `MINICPM_VISION_MODEL` | Ollama server address and exact installed model tags. On a directly installed backend, use `http://127.0.0.1:11434`.[^ollama] |
+| `OPENAI_BASE_URL`, `OPENAI_MODEL`, `OPENAI_API_KEY` | Optional OpenAI-compatible text endpoint with `LLM_PROVIDER=openai`. The personal paper figure check uses native Ollama. |
 | `LLM_JSON_MODE`, `LLM_DISABLE_THINKING` | The first controls `response_format`. Set it to `false` for servers that reject JSON mode. The second controls a provider-specific thinking parameter. Keep it `false` for the Ollama example. |
 | `LLM_ENDPOINT_MAX_CONCURRENCY` | Start at `1` on a laptop. The repository template uses `6`. |
 | `TOPIC_EMBEDDING_BASE_URL`, `TOPIC_EMBEDDING_MODEL` | Both may stay empty for lightweight keyword search. Deep retrieval has additional provider requirements. |

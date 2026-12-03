@@ -2,7 +2,7 @@
 
 | 项目 | 约定 |
 | --- | --- |
-| 状态 | 工程规格草案，待确认。本文件中的拟新增字段、接口、配置和数据表均属迭代范围。 |
+| 状态 | 实施与验收规格。已交付功能以对应版本的代码和验收记录为准。 |
 | 目标 | MiniCPM 火种计划 S2 进阶赛道，交付可复现、可核查的端侧 Agent 演示。[^spark] |
 | 默认用户 | 在自己电脑上使用的科研工作者，单人免登录。 |
 | 优先级 | P0 为推荐、精读、画像与 Zotero 闭环。P1 为飞书交付和演示联调。 |
@@ -115,7 +115,7 @@ PersonaRadar 是面向科研工作者的**本地化自适应学术情报与精�
 
 本地路径不依赖 Zotero 云 API。若 Zotero 桌面端自己启用了同步，其同步仍由 Zotero 设置控制。容器内 `127.0.0.1` 的作用域是容器。桌面发现和授权应在受控宿主机桥接层完成，或使用经过连通与权限验证的本机访问方式。保持 Zotero 监听端口在工作站边界内。Web API 模式启用前明确显示会外发的论文元数据和选定笔记。[^zotlocal]
 
-**拟新增接口。** 以下接口当前不存在。所有请求约束在当前工作台主体及可见论文范围。
+**Zotero 接口。** 以下接口已实现。所有请求约束在当前工作台主体及可见论文范围。
 
 | 接口 | 请求和结果 |
 | --- | --- |
@@ -124,7 +124,7 @@ PersonaRadar 是面向科研工作者的**本地化自适应学术情报与精�
 | `POST /api/member/papers/{paper_id}/zotero` | 请求含可选 `collection_key` 和 `Idempotency-Key` 请求头。无覆盖时用已保存默认目标。返回 HTTP 202 和 `export_id`、`status`、目标摘要，供前端轮询。未配置目标或目标无效返回 422。因授权、冲突或离线失败时返回可诊断的结果。 |
 | `GET /api/member/zotero/exports/{export_id}` | 返回 `status`、`mode`、`collection_key`、`item_key`、`note_key`、`retryable` 和清洗后的 `error_code`。状态覆盖 `queued`、`running`、`succeeded`、`partial`、`failed`。 |
 
-**拟新增 `backend/.env.example` 配置。** 本表是实现验收约定。
+**`backend/.env.example` 配置。** 本表是工作台配置与验收约定。
 
 | Key | 建议值与作用 |
 | --- | --- |
@@ -135,7 +135,7 @@ PersonaRadar 是面向科研工作者的**本地化自适应学术情报与精�
 | `ZOTERO_DEFAULT_COLLECTION_KEY` | 部署提供的初始默认目录。用户在设置中保存可写目标后采用用户配置。 |
 | `ZOTERO_AUTO_EXPORT_MUST_READ` | 默认 `false`。开启前须确认目标可写以及模式允许的外发范围。 |
 
-- **字段映射。** 选用 Zotero item type 支持的字段写入标题、作者、DOI、arXiv URL、日期、摘要与标签。遇到当前条目类型未暴露的 DOI 字段，按 Zotero 支持的方式存于 `extra` 并保留规范链接。子笔记包含中文精读摘要、核心贡献、课题结合点、证据页码与模型版本。HTML 笔记仅由受控模板将已转义的数据生成。
+- **字段映射。** 选用 Zotero item type 支持的字段写入标题、作者、DOI、arXiv URL、日期、摘要与标签。需要时在 `extra` 中保留标识符。保存结构化阅读笔记、单独的推荐理由和可核验的 PDF。技术执行记录留在工作台。
 - **去重与恢复。** 规范化 DOI、arXiv ID 和来源标识。相同库中已有父条目时复用并补齐选定目录。相同论文、目标和笔记版本的请求复用回执。父条目成功但笔记失败时保留 item key，续跑只补笔记。遇到网络中断先回读对账，再决定是否重发。Web 模式使用官方提供的写入幂等和版本条件。[^zotweb]
 - **存储与反馈。** 通过 Alembic 添加持久化导出回执与去重索引。回读父条目、Collection membership 与 Child Note 全部确认后，才在一次本地事务内更新回执并为主动保存写入 `zotero_saved`。日志和 API 不暴露密钥或私有全文。
 

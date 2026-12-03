@@ -7,7 +7,11 @@
 3. 在「论文推送」输入研究目标并开始扫描。本地模型参与规划、筛选与精读证据核查。打开精读笔记或点击证据定位至 PDF。外部论文源暂不可用时，可以查看任务结果后重试。
 4. 在论文卡片点击「存入 Zotero」，选择分类或子分类并确认。使用 Zotero 10 本地写入时，在「设置 → 连接」发起授权，并在 Zotero 确认窗口选择「始终允许」。自动归档位置在「设置 → 通用」配置。
 
-在「设置 → 通用 → 定时扫描」可选择每天的执行时间和资讯范围。工作台留在托盘时会执行，到时未运行的当日计划会在工作台恢复后补跑一次。点击论文卡片的「查看中英文摘要」可以阅读来源摘要和按需生成的中文译文。
+在「设置 → 推送与资讯源」分别设置论文和资讯的时间。论文预填 09:00，资讯预填 10:00。两条通路可独立启停。工作台留在托盘时仍会执行，恢复后只补做当天的计划。论文可提前准备，满足推送时间后交付。点击论文卡片的「查看中英文摘要」可以阅读来源摘要和按需生成的中文译文。
+
+「研究资讯」独立刷新已启用的来源。AIHOT 精选按来源节奏检查，AI 日报以新一期为一条更新。首次采集建立提醒基线，已有资讯可直接阅读。可选的「AI 简摘」在后台生成。打开资讯后会标为已读，单条反馈和主题规则可撤销。「推送与资讯源」可停用单个源、添加 RSS / Atom，并分别启用即时提醒和定时汇总。提醒范围可选所有订阅或已关注主题。默认使用 PersonaRadar 右下角提醒，也可切换为 Windows 系统通知。主界面和托盘的「消息记录」保留推送记录。
+
+论文在检索后展示候选，再逐步更新匹配与核查进度。通过原有证据质检的论文才能进入精读。默认首页显示最近七天的推送，可在「推送与资讯源」调整天数。「推送历史」保留更早的论文、阅读材料和归档记录，也可按方向、日期和标题查找。阅读产生的已读状态保存在工作台。
 
 「主题检索与探索」默认结合已确认的研究方向、方法和排除项。填写本次要查的关键词，结果会显示可核对的画像匹配理由。也可以切换到「严格关键词」。
 
@@ -16,6 +20,8 @@ Zotero 新归档包含「阅读笔记」和「推荐理由」两份子笔记。�
 早期版本只保存了一份合并笔记。再次保存到原分类时会补齐两份笔记。原合并笔记有手动修改时会保留。
 
 取得可核验全文时，同一 Zotero 条目还会保存 PDF 附件。已有完整附件时会复用它。公开 PDF 暂不可用时，卡片会说明文件状态，已入库的条目和笔记仍可查看。
+
+可在推送设置中授权一个已确认的科研方向自动归档到可写的 Zotero 分类。符合该方向且经过精读质检的论文会使用此规则；启用方向规则时它优先于旧有的全局自动归档。更换 Zotero 库或失去目标权限时需要重选目录。
 
 ## 数据与退出
 
@@ -26,6 +32,26 @@ Zotero 新归档包含「阅读笔记」和「推荐理由」两份子笔记。�
 上传 PDF 后请核对标题、作者、年份和摘要。旧条目可以在方向草稿中点击「重新识别 PDF」，核对后再确认方向。原文件超过保留期时需重新添加。
 
 关闭窗口可保留托盘和后台任务。右键托盘查看扫描、模型和 Zotero 状态，也可直接打开主窗口、发起扫描、检查更新或退出。设置页也提供「检查更新」。更新详情来自项目的 GitHub Releases，选择下载后可获取 Windows 安装包。更新时先退出，再运行新版安装程序。有数据库结构变更时会先在资料目录的 `backups` 下生成并检查备份。成功的备份由用户保管，建议定期归档至其他磁盘。卸载保留个人资料。移动整套个人资料前请先从托盘退出，确认后台服务停止后复制上述目录。
+
+## 从升级前备份恢复
+
+安装程序保留上一版程序在 `app.previous`。退出工作台后，可以将可信的升级前数据库备份恢复到一个新的空目录，再用上一版程序打开恢复目录。
+
+```powershell
+$install = Join-Path $env:LOCALAPPDATA 'Programs/PersonaRadar Studio'
+$runtime = Join-Path $install 'app/runtime'
+$original = Join-Path $env:LOCALAPPDATA 'cn.personaradar.standalone/workspace'
+$recovered = Join-Path $env:LOCALAPPDATA 'PersonaRadar-Recovered'
+$dump = 'C:/path/to/verified-before-upgrade.dump'
+& "$runtime/python/python.exe" -I -B -X utf8 "$runtime/supervisor.py" --data $recovered --state "$recovered/restore.json" --parent $PID --restore-backup $dump
+if ($LASTEXITCODE -ne 0) { throw '备份恢复失败' }
+Copy-Item -LiteralPath "$original/data" -Destination "$recovered/data" -Recurse
+$env:PERSONARADAR_WORKSPACE = $recovered
+& "$install/app.previous/PersonaRadar.exe"
+Remove-Item Env:PERSONARADAR_WORKSPACE
+```
+
+数据库备份包含论文、画像和回执。PDF 与设置来自相应的资料目录副本。恢复完成后核对 `restore.json` 中的 `phase: restored`，再打开上一版程序。下载更新时工作台会核对 SHA-256，并在核验通过后显示安装包所在位置。
 
 ## 构建与验收
 
