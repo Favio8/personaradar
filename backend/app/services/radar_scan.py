@@ -28,6 +28,7 @@ from app.services.jobs import (
 from app.services.llm_service import LlmService
 from app.services.member_chats import profile_for_open_id
 from app.services.paper_budgets import fingerprint as cache_fingerprint
+from app.services.paper_decision import uses_visual_followup
 from app.services.profile_learning import empty_profile_data
 from app.services.single_user import LOCAL_CHAT, LOCAL_SCHOLAR
 
@@ -424,7 +425,10 @@ def _scan_papers(
                     )
                 except ValueError:
                     cached = None
-            plan = cached if isinstance(cached, GoalPlan) else llm.plan_goal_search(goal, snapshot)
+            adaptive = uses_visual_followup(settings) and not scan.parameters.get("retry_sources")
+            plan = cached if isinstance(cached, GoalPlan) else llm.plan_goal_search(
+                goal, snapshot, **({"single_source": True} if adaptive else {}),
+            )
             plan_record = {
                 **plan.model_dump(),
                 "goal": goal,
@@ -469,13 +473,18 @@ def _scan_papers(
                 **({"workspace_progress": show_progress} if settings.desktop_managed else {}),
                 **({"retry_sources": scan.parameters["retry_sources"]}
                    if scan.parameters.get("retry_sources") else {}),
+                **({"goal": goal} if adaptive and goal else {}),
             )
             source = str(prepared.get("candidate_source", ""))
             if source.startswith("goal_plan:"):
                 executed_sources = source.removeprefix("goal_plan:").split(",")
             scan.result = {
                 **scan.result,
-                "plan": {**plan_record, "executed_sources": executed_sources},
+                "plan": {
+                    **plan_record, "executed_sources": executed_sources,
+                    **({"search_steps": prepared["search_steps"]} if prepared.get("search_steps")
+                       else {}),
+                },
             }
             session.commit()
         else:

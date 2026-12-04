@@ -94,7 +94,12 @@ from app.services.jobs import (
     mark_job_failed,
     mark_job_running,
 )
-from app.services.llm_service import LlmService, PaperScreeningOutcome
+from app.services.llm_service import (
+    LlmConfigurationError,
+    LlmService,
+    LlmUnavailableError,
+    PaperScreeningOutcome,
+)
 from app.services.member_chats import open_ids_for_chat, profiles_for_chat
 from app.services.night_queue import (
     PUSH_MODE_DIRECT,
@@ -105,7 +110,7 @@ from app.services.night_queue import (
     realtime_enabled_for_chat,
 )
 from app.services.paper_budgets import fingerprint as cache_fingerprint
-from app.services.paper_decision import evaluate_paper_decision
+from app.services.paper_decision import evaluate_paper_decision, uses_visual_followup
 from app.services.paper_documents import personal_pdf
 from app.services.paper_reviews import card_evidence, paper_input_hash
 from app.services.profile_learning import build_context_keywords
@@ -139,6 +144,7 @@ class CandidateDiscovery:
     errors: tuple[str, ...] = ()
     failed_sources: tuple[str, ...] = ()
     screen_scores: dict[str, dict[int, int]] = field(default_factory=dict)
+    search_steps: list[dict[str, object]] = field(default_factory=list)
 
 
 def scan_direction_context(context: MemberContext, direction_ids: set[int] | None) -> MemberContext:
@@ -893,11 +899,126 @@ class PipelineService:
             current.progress = max(current.progress, min(value, 99))
             self._session.commit()
 
+    def _goal_source(self, name: str) -> PaperSource:
+        if name not in self._sources:
+            if name == "pubmed":
+                self._sources[name] = PubMedSource()
+            elif name == "semantic_scholar":
+                self._sources[name] = SemanticScholarSource(
+                    api_key=self._settings.semantic_scholar_api_key.get_secret_value()
+                )
+            else:
+                self._sources[name] = CrossrefSource(mailto=self._settings.crossref_mailto)
+        return self._sources[name]
+
+    def _adaptive_goal_discovery(
+        self,
+        goal: str,
+        plan: GoalPlan,
+        contexts: list[MemberContext],
+        limit: int,
+        on_progress: Callable[[int], None] | None,
+    ) -> CandidateDiscovery:
+        cutoff = datetime.now(UTC) - timedelta(days=plan.lookback_days)
+        match = re.search(r"\barxiv\s*:\s*(\d{4}\.\d{4,5})(?:v\d+)?\b", goal, re.I)
+        reference = match[1] if match else None
+        steps: list[dict[str, object]] = []
+        failed: list[str] = []
+        errors: list[str] = []
+        sources: list[str] = []
+        terms = list(plan.queries)
+
+        def execute(source: str, query: str, *, exact: bool = False) -> list[PaperCandidate]:
+            self._check_cancelled()
+            sources.append(source)
+            try:
+                if exact:
+                    paper = self._arxiv.lookup(query)
+                    return [from_arxiv_paper(paper)] if paper else []
+                if source == "arxiv":
+                    return [from_arxiv_paper(paper) for paper in self._arxiv.search(
+                        [query], limit, lookback_days=plan.lookback_days,
+                    )]
+                return self._goal_source(source).search_window(query, cutoff, max_results=limit)
+            except (httpx.HTTPError, OSError, RuntimeError, TimeoutError) as exc:
+                failed.append(source)
+                errors.append(f"{source}: {type(exc).__name__}")
+                return []
+
+        def screen(hits: list[PaperCandidate]):
+            if reference:
+                exact_items = [p for p in hits if p.source == "arxiv" and
+                               p.external_id.split("v", 1)[0] == reference]
+                # The user's exact reference remains in scope regardless of publication date.
+                return exact_items[:1], {}, [], len(hits)
+            pool = dedupe_by_doi(
+                [p for p in hits if p.published_at is None or p.published_at >= cutoff]
+            )
+            return self._shortlist_and_screen(
+                pool, contexts, limit, lite=len(pool) <= limit, allow_rescue=False,
+                on_progress=on_progress,
+            )
+
+        primary, query = plan.sources[0], plan.queries[0]
+        hits = execute(primary, query)
+        selected, scores, screen_errors, count = screen(hits)
+        first = {"source": primary, "query": query, "received": len(hits),
+                 "admitted": len(selected), "failed": primary in failed}
+        steps.append({"stage": "initial", "action": "search", **first})
+        if not selected:
+            self._check_cancelled()
+            try:
+                revision = self._llm.revise_goal_search({
+                    "goal": goal,
+                    "exact_arxiv_reference": reference,
+                    "first_result": first,
+                    "available_sources": ALLOWED_PLAN_SOURCES,
+                })
+            except (LlmConfigurationError, LlmUnavailableError, ValueError) as exc:
+                errors.append(f"search_revision: {type(exc).__name__}")
+                steps.append({"stage": "followup", "action": "stop", "reason": "补查计划无效"})
+            else:
+                step: dict[str, object] = {
+                    "stage": "followup", "action": revision.action, "reason": revision.reason,
+                    "model": self._llm.last_call_metadata.get("model") or self._llm.model_in_use(),
+                }
+                steps.append(step)
+                if revision.action == "lookup_reference" and reference:
+                    hits = execute("arxiv", reference, exact=True)
+                    step.update(source="arxiv", query=reference)
+                elif (
+                    revision.action == "search" and revision.source and revision.query
+                    and not re.search(r"https?://", revision.query, flags=re.I)
+                    and (revision.source, revision.query.casefold()) != (primary, query.casefold())
+                ):
+                    hits = execute(revision.source, revision.query)
+                    terms.append(revision.query)
+                    step.update(source=revision.source, query=revision.query)
+                else:
+                    hits = []
+                    if revision.action != "stop":
+                        step["outcome"] = "rejected"
+                selected, scores, extra_errors, extra_count = screen(hits)
+                screen_errors.extend(extra_errors)
+                count += extra_count
+                step.update(received=len(hits), admitted=len(selected))
+        return CandidateDiscovery(
+            candidates=selected, source="goal_plan:" + ",".join(dict.fromkeys(sources)),
+            terms=list(dict.fromkeys(terms)), categories=[], screened_count=count,
+            screen_scores=scores, errors=tuple(errors + screen_errors),
+            failed_sources=tuple(dict.fromkeys(failed)), search_steps=steps,
+        )
+
     def _discover_from_goal_plan(
         self, goal_plan: GoalPlan, contexts: list[MemberContext], candidate_limit: int,
         on_progress: Callable[[int], None] | None = None,
         retry_sources: list[str] | None = None,
+        goal: str = "",
     ) -> CandidateDiscovery:
+        if retry_sources is None and uses_visual_followup(self._settings):
+            return self._adaptive_goal_discovery(
+                goal, goal_plan, contexts, candidate_limit, on_progress,
+            )
         cutoff = datetime.now(UTC) - timedelta(days=goal_plan.lookback_days)
         per_query_limit = max(1, math.ceil(candidate_limit / len(goal_plan.queries)))
         hits: list[PaperCandidate] = []
@@ -958,20 +1079,12 @@ class PipelineService:
                         errors.append(f"arxiv_rss: {exc}")
                         failed_sources.add("arxiv_rss")
                 continue
-            if name not in self._sources:
-                if name == "pubmed":
-                    self._sources[name] = PubMedSource()
-                elif name == "semantic_scholar":
-                    self._sources[name] = SemanticScholarSource(
-                        api_key=self._settings.semantic_scholar_api_key.get_secret_value()
-                    )
-                else:
-                    self._sources[name] = CrossrefSource(mailto=self._settings.crossref_mailto)
+            provider = self._goal_source(name)
             for query in goal_plan.queries:
                 self._check_cancelled()
                 try:
                     hits.extend(
-                        self._sources[name].search_window(
+                        provider.search_window(
                             query, cutoff, max_results=per_query_limit
                         )
                     )
@@ -1021,10 +1134,11 @@ class PipelineService:
         chat_id: str | None = None,
         goal_plan: GoalPlan | None = None,
         retry_sources: list[str] | None = None,
+        goal: str = "",
     ) -> CandidateDiscovery:
         if goal_plan is not None:
             return self._discover_from_goal_plan(
-                goal_plan, contexts, candidate_limit, on_progress, retry_sources,
+                goal_plan, contexts, candidate_limit, on_progress, retry_sources, goal,
             )
         config = normalize_direction_config(direction_config)
         if query:
@@ -1370,6 +1484,7 @@ class PipelineService:
         decision_outcomes: dict[str, int] | None = None,
         allow_deep: bool = True,
         delivery_direction_ids: set[int] | None = None,
+        evidence_goal: str = "",
     ) -> list[int]:
         analysis_model = (
             self._settings.minicpm_text_model if self._settings.llm_provider == "ollama"
@@ -1579,6 +1694,7 @@ class PipelineService:
                     if constraints_version
                     else None
                 )
+                wanted_table = re.search(r"(?:\btable\s*|表\s*)(\d{1,3})\b", evidence_goal, re.I)
                 snapshot = evaluate_paper_decision(
                     self._llm,
                     paper=paper,
@@ -1595,6 +1711,10 @@ class PipelineService:
                     load_pdf=partial(personal_pdf, self._session, paper, self._settings),
                     confirmed_directions=[d.model_dump() for d in context.directions],
                     allow_deep=allow_deep,
+                    **({
+                        "requested_table": wanted_table[1],
+                        "evidence_focus": evidence_goal[wanted_table.start():].strip()[:280],
+                    } if wanted_table else {}),
                     withdrawn=bool((paper.raw or {}).get("withdrawn")),
                     duplicate=bool(
                         self._session.scalar(
@@ -2869,6 +2989,7 @@ class PipelineService:
         delivery_direction_ids: set[int] | None = None,
         workspace_progress: Callable[[dict[str, Any]], None] | None = None,
         retry_sources: list[str] | None = None,
+        goal: str = "",
     ) -> dict[str, object]:
         self._check_cancelled()
         retry_errors_value = job.result.get("retry_errors", [])
@@ -2890,6 +3011,7 @@ class PipelineService:
         errors: list[str] = []
         candidate_sources: set[str] = set()
         failed_sources: set[str] = set()
+        search_steps: list[dict[str, object]] = []
         selected_categories: list[str] = []
         total_rss_raw = 0
         total_screened = 0
@@ -2968,7 +3090,9 @@ class PipelineService:
                     chat_id=chat.chat_id,
                     goal_plan=goal_plan,
                     **({"retry_sources": retry_sources} if retry_sources else {}),
+                    **({"goal": goal} if goal else {}),
                 )
+                search_steps.extend(discovery.search_steps)
                 failed_sources.update(discovery.failed_sources)
                 if failed_sources:
                     progress("discovering", failed_sources=sorted(failed_sources))
@@ -3178,6 +3302,7 @@ class PipelineService:
                             constraints_version=constraints_version,
                             decision_outcomes=decision_outcomes,
                             **({"allow_deep": paper.id in deep_ids} if workspace_progress else {}),
+                            **({"evidence_goal": goal} if goal else {}),
                             **(
                                 {"delivery_direction_ids": delivery_direction_ids}
                                 if delivery_direction_ids
@@ -3284,6 +3409,7 @@ class PipelineService:
                 "screened_count": total_screened,
                 "fallback_reason": "; ".join(fallback_reasons) or None,
                 "failed_sources": sorted(failed_sources),
+                **({"search_steps": search_steps} if search_steps else {}),
                 "errors": errors[:20],
                 "paper_errors": paper_errors[:20],
                 "analysis_failures": analysis_failures,

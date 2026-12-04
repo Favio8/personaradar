@@ -106,6 +106,15 @@ function ScanTaskBar({ scan, history, actions }: { scan: Scan; history?: boolean
       body: plan ? <>
         {tagGroup('选用来源', sourceNames(plan.sources))}
         {plan.executed_sources && tagGroup('实际执行来源', sourceNames(plan.executed_sources))}
+        {!!plan.search_steps?.length && <ol className="radar-detail-list">
+          {plan.search_steps.map(step => <li key={step.stage}>
+            <strong>{step.stage === 'initial' ? '首轮检索' : '模型补查'}</strong>
+            {step.source && <> · {sourceNames([step.source])[0]}</>}
+            {step.query && <> · {step.query}</>}
+            {step.admitted != null && <> · {step.admitted} 篇符合范围</>}
+            {step.reason && <p>{step.reason}</p>}
+          </li>)}
+        </ol>}
         {tagGroup('检索短语', plan.queries)}
         {plan.rationale && <details className="ink-scan-rationale">
           <summary>计划理由</summary>

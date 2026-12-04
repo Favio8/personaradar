@@ -561,6 +561,15 @@ export interface RadarScanPlan {
   model: string
   input_version?: string | null
   executed_sources?: string[]
+  search_steps?: {
+    stage: 'initial' | 'followup'
+    action: 'search' | 'lookup_reference' | 'stop'
+    source?: string
+    query?: string
+    received?: number
+    admitted?: number
+    reason?: string
+  }[]
 }
 
 export interface PaperDecisionEvidence {

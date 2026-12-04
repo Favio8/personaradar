@@ -172,6 +172,9 @@ def delivery_allowed(
             or not isinstance(decision, dict)
             or decision.get("critic_passed") is not True
             or decision.get("tier") == "discard"
+            or (decision.get("tier") == "must_read" and snapshot.get("policy_version") in {
+                "minicpm-decision-v2", "minicpm-decision-v3",
+            })
         ):
             return False
 

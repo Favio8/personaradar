@@ -61,6 +61,14 @@ test('cached titles are plain text and stay visible until the live feed responds
 test('scan history can send a source-only retry from an older scan', async ({ page }) => {
   const failed = {
     id: 'old-scan', status: 'partial', goal: '复查论文来源', retryable: true,
+    plan: {
+      sources: ['crossref'], model: 'test-model', lookback_days: 30, queries: ['evaluation'],
+      search_steps: [
+        { stage: 'initial', action: 'search', source: 'crossref', query: 'evaluation', admitted: 0 },
+        { stage: 'followup', action: 'lookup_reference', source: 'arxiv', query: '1706.03762',
+          admitted: 1, reason: '首轮未找到指定论文' },
+      ],
+    },
     phases: { papers: { status: 'partial', failed_sources: ['crossref'] }, news: { status: 'skipped' } },
   }
   let latest = failed
@@ -76,6 +84,9 @@ test('scan history can send a source-only retry from an older scan', async ({ pa
   await page.getByRole('button', { name: '扫描记录' }).click()
   const history = page.getByRole('dialog', { name: '扫描记录' })
   await history.getByRole('button', { name: '查看详情' }).click()
+  await history.getByRole('button', { name: '查看过程' }).click()
+  await expect(history.getByText('模型补查', { exact: true })).toBeVisible()
+  await expect(history.getByText('首轮未找到指定论文', { exact: true })).toBeVisible()
   await history.getByRole('button', { name: '重试失败来源' }).click()
   await retried
   await expect(history).toBeHidden()

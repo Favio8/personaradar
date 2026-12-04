@@ -27,7 +27,7 @@ from redis.exceptions import RedisError
 from app.core.config import Settings, get_settings
 from app.db.models import MemberProfile, Paper
 from app.services.llm_service import LlmService, LlmUnavailableError, probe_ollama_readiness
-from app.services.paper_decision import evaluate_paper_decision
+from app.services.paper_decision import evaluate_paper_decision, uses_visual_followup
 from app.services.pipeline import PipelineService
 from app.services.zotero_client import ZoteroClient, ZoteroClientError
 
@@ -80,7 +80,8 @@ def goal_routes(settings, live):
         llm._json_completion.side_effect = response
     records = []
     for goal, expected in GOALS.items():
-        plan = LlmService.plan_goal_search(llm, goal, {})
+        adaptive = live and uses_visual_followup(settings)
+        plan = LlmService.plan_goal_search(llm, goal, {}, single_source=adaptive)
         model = llm.last_call_metadata.get("model") if live else None
         service = PipelineService(Mock(), settings, llm_service=llm)
         if not live:
@@ -98,17 +99,21 @@ def goal_routes(settings, live):
             "_shortlist_and_screen",
             side_effect=lambda pool, *a, **kw: (pool, {}, [], len(pool)),
         ):
-            discovery = service._discover_from_goal_plan(plan, [], 3)
+            discovery = service._discover_from_goal_plan(plan, [], 3, goal=goal)
         called = (
             discovery.source.removeprefix("goal_plan:").split(",")
             if live
-            else [name for name, connector in connectors.items() if connector.search.called or connector.search_window.called]
+            else [
+                name for name, connector in connectors.items()
+                if connector.search.called or connector.search_window.called
+            ]
         )
         failed_sources = sorted({error.split(":", 1)[0] for error in discovery.errors})
         records.append(dict(
             goal=goal, plan=plan.model_dump(), executed_sources=called, model=model,
             expected_source=expected, candidates=len(discovery.candidates),
             failed_sources=failed_sources,
+            search_steps=discovery.search_steps,
             confirmed=expected in called and expected not in failed_sources,
         ))
     if set(records[0]["executed_sources"]) == set(records[1]["executed_sources"]):
@@ -149,9 +154,9 @@ def demo_pdf(full):
         content = DecodedStreamObject()
         content.set_data(
             b"BT /F1 16 Tf 30 215 Td (Table 2. Reconstruction Latency) Tj "
-            b"0 -30 Td (Method       Latency) Tj "
-            b"0 -30 Td (Baseline     16 ms) Tj "
-            b"0 -30 Td (Proposed      8 ms) Tj ET"
+            b"1 0 0 1 30 185 Tm (Method) Tj 1 0 0 1 225 185 Tm (Latency) Tj "
+            b"1 0 0 1 30 155 Tm (Baseline) Tj 1 0 0 1 225 155 Tm (16 ms) Tj "
+            b"1 0 0 1 30 125 Tm (Proposed) Tj 1 0 0 1 225 125 Tm (8 ms) Tj ET"
         )
         page.replace_contents(content)
     stream = io.BytesIO()
@@ -298,7 +303,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("mock", "live"), default="mock")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--zotero-test-collection", help="Opt in to writes in a dedicated Zotero collection")
+    parser.add_argument(
+        "--zotero-test-collection", help="Opt in to writes in a dedicated Zotero collection",
+    )
     args = parser.parse_args()
     started = time.perf_counter()
     live = args.mode == "live"

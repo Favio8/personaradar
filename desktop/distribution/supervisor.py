@@ -16,6 +16,7 @@ import sys
 import time
 from ctypes import wintypes
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
 BACKEND = ROOT / "backend"
@@ -343,6 +344,25 @@ def supervise(data, state, parent, restore_backup=None):
 
     for key in Settings.model_fields:
         os.environ.pop(key.upper(), None)
+    public_proxy = os.environ.get("PERSONARADAR_PUBLIC_PROXY", "").strip()
+    if public_proxy:
+        try:
+            parsed = urlsplit(public_proxy)
+            proxy_port = parsed.port
+        except ValueError:
+            raise RuntimeError("公开来源代理须为带端口且不含凭据的本机 HTTP 地址。") from None
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname not in {"127.0.0.1", "::1", "localhost"}
+            or not proxy_port
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise RuntimeError("公开来源代理须为带端口且不含凭据的本机 HTTP 地址。")
+        os.environ["TOPIC_SEARCH_PROXY"] = public_proxy
     os.environ.update(
         DATABASE_URL=f"postgresql+psycopg://radar:{creds['db']}@127.0.0.1:{pg_port}/postgres",
         REDIS_URL=redis_base + "/0",

@@ -13,8 +13,9 @@ from app.api.security import MemberPrincipal, require_member
 from app.core.config import Settings
 from app.db.models import JobRun, JobStatus, MemberProfile, ProfileEvent
 from app.db.session import get_db
-from app.schemas.llm import GoalPlan
+from app.schemas.llm import GoalPlan, SearchRevision
 from app.services import radar_scan
+from app.services.arxiv_service import ArxivPaper
 from app.services.llm_service import LlmService
 from app.services.pipeline import PipelineService
 from app.services.single_user import LOCAL_CHAT
@@ -184,6 +185,34 @@ def test_goal_retry_uses_only_the_failed_source():
     assert discovery.failed_sources == ("arxiv",)
     service._arxiv_rss.fetch.assert_not_called()
     service._sources["crossref"].search_window.assert_not_called()
+
+
+def test_v47_uses_empty_search_result_to_resolve_only_the_requested_reference():
+    tag = "openbmb/minicpm-v4.7:1b"
+    settings = Settings(
+        _env_file=None, llm_provider="ollama", ollama_base_url="http://127.0.0.1:11434",
+        minicpm_text_model=tag, minicpm_vision_model=tag,
+    )
+    arxiv, llm = Mock(), Mock()
+    arxiv.search.return_value = []
+    arxiv.lookup.return_value = ArxivPaper(
+        external_id="1706.03762", title="Attention Is All You Need", abstract="Reference",
+        authors=[], url="https://arxiv.org/abs/1706.03762", pdf_url=None,
+        categories=[], published_at=datetime(2017, 6, 12, tzinfo=UTC), raw={},
+    )
+    llm.revise_goal_search.return_value = SearchRevision(
+        action="lookup_reference", source=None, query="untrusted identifier",
+        reason="首轮结果未找到用户指定论文",
+    )
+    service = PipelineService(Mock(), settings, arxiv_service=arxiv, llm_service=llm)
+    result = service._discover_from_goal_plan(
+        plan_for("arxiv"), [], 5, goal="Check Table 2 of arXiv:1706.03762",
+    )
+    assert [p.external_id for p in result.candidates] == ["1706.03762"]
+    assert llm.revise_goal_search.call_args.args[0]["first_result"]["admitted"] == 0
+    assert result.search_steps[1]["action"] == "lookup_reference"
+    arxiv.search.assert_called_once()
+    arxiv.lookup.assert_called_once_with("1706.03762")
 
 
 def test_legacy_retry_identifies_only_provider_errors_from_the_child_receipt():

@@ -13,6 +13,7 @@ from app.schemas.llm import MatchAssessment, PaperAnalysis, PaperDecision
 from app.services.direction_evidence import delivery_allowed
 from app.services.llm_service import LlmService, LlmUnavailableError
 from app.services.paper_decision import evaluate_paper_decision, validate_decision_gates
+from app.services.pdf_table_evidence import Cell, bind_cell
 from app.services.pipeline import CandidateDiscovery, PipelineService
 from app.services.sources.base import PaperCandidate
 from tests.test_member_portal import (
@@ -44,6 +45,18 @@ def table():
 
 @pytest.fixture
 def llm(monkeypatch):
+    rows = [
+        [Cell("Table 2: Latency comparison", 10, 150)],
+        [Cell("Method", 10, 40), Cell("Latency", 170, 210)],
+        [Cell("Method A", 10, 58), Cell("8 ms", 178, 202)],
+    ]
+    monkeypatch.setattr(
+        "app.services.paper_decision.corroborate_table_cells",
+        lambda _body, items: [
+            item.model_copy(update={"observed": observed})
+            for item in items if (observed := bind_cell(item, rows))
+        ],
+    )
     monkeypatch.setattr(
         "app.services.paper_documents.visible_page_text",
         lambda *_args: {8: "Table 2: Latency comparison\nMethod A  8 ms"},
@@ -80,7 +93,11 @@ def evaluate(service, **kwargs):
         service,
         paper=paper,
         profile=make_profile(1, "group"),
-        settings=kwargs.pop("settings", Settings(_env_file=None)),
+        settings=kwargs.pop("settings", Settings(
+            _env_file=None, llm_provider="ollama",
+            minicpm_text_model="openbmb/minicpm5-2b:2b",
+            minicpm_vision_model="openbmb/minicpm-v4.7:1b",
+        )),
         profile_version="v1",
         raw_relevance=88,
         summary_zh="摘要",

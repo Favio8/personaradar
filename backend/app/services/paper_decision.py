@@ -14,9 +14,10 @@ from app.db.models_paper_insights import PaperDocument
 from app.schemas.llm import EvidenceItem, PaperDecision
 from app.services import paper_documents
 from app.services.llm_service import LlmConfigurationError, LlmService, LlmUnavailableError
+from app.services.pdf_table_evidence import corroborate_table_cells, table_crop
 from app.services.profile_learning import build_context_keywords
 
-DECISION_POLICY_VERSION = "minicpm-decision-v3"
+DECISION_POLICY_VERSION = "minicpm-decision-v4"
 MUST_READ_THRESHOLD = 80
 DAILY_DIGEST_THRESHOLD = 65
 
@@ -49,28 +50,6 @@ class CriticResult(BaseModel):
     critic_reason: str
 
 
-def _evidence_tokens(value: str) -> list[str]:
-    return re.findall(r"\w+", unicodedata.normalize("NFKC", value).casefold())
-
-
-def _confirmed_cell(item: EvidenceItem, text: str) -> bool:
-    row, separator, cell = item.observed.partition(" · ")
-    metric, equals, value = cell.rpartition(" = ")
-    number = re.match(r"[+−-]?\d[\d.,]*", value)
-    row_tokens = _evidence_tokens(row)
-    if not separator or not equals or not number or not row_tokens:
-        return False
-    page_tokens = set(_evidence_tokens(text))
-    if not set(_evidence_tokens(metric) + _evidence_tokens(item.locator)) <= page_tokens:
-        return False
-    row_name = r"\b" + r"\s+".join(map(re.escape, row_tokens)) + r"\b"
-    value_pattern = re.compile(r"(?<![\w.,])" + re.escape(number[0]) + r"(?![\w.,])")
-    return any(
-        re.search(row_name, " ".join(_evidence_tokens(line))) and value_pattern.search(line)
-        for line in unicodedata.normalize("NFKC", text).splitlines()
-    )
-
-
 def inspect_visual_evidence(
     llm: LlmService,
     paper: Paper,
@@ -78,17 +57,21 @@ def inspect_visual_evidence(
     pages: list[int],
     *,
     source_id: str = "document-1",
+    requested_table: str | None = None,
+    focus: str = "",
 ) -> tuple[list[EvidenceItem], str, str | None]:
     selected = list(dict.fromkeys(p for p in pages if p >= 1))[:3]
     if pdf_bytes is None or not selected:
         return [], "未提供可核查的 PDF 图表页。", None
-    images = paper_documents.page_images(pdf_bytes, selected)
+    crop = table_crop(pdf_bytes, selected[0], requested_table) if requested_table else None
+    images = paper_documents.page_images(pdf_bytes, selected, **({"crop": crop} if crop else {}))
     result = VisualInspection.model_validate(
         llm.inspect_paper_visuals(
             paper_title=paper.title,
             source_id=source_id,
             pages=selected,
             images=images,
+            **({"focus": focus} if focus else {}),
         )
     )
     items = [
@@ -97,13 +80,10 @@ def inspect_visual_evidence(
     model = llm.last_call_metadata.get("model") or llm.model_in_use(vision=True)
     if not items or not result.sufficient:
         return [], result.reason, model
-    text = paper_documents.visible_page_text(pdf_bytes, selected)
-    confirmed = [
-        item for item in items if item.page and _confirmed_cell(item, text.get(item.page, ""))
-    ]
+    confirmed = corroborate_table_cells(pdf_bytes, items)
     return (
         confirmed,
-        "已核对图表行与数值" if confirmed else "读数未能与可见页面的文字层交叉核对",
+        "已核对表格行、列与数值" if confirmed else "可见表格中缺少可确认的行、列或对应读数",
         model,
     )
 
@@ -115,6 +95,8 @@ def inspect_with_followup(
     pages: list[int],
     page_limit: int | None,
     trace: list[dict[str, Any]],
+    requested_table: str | None = None,
+    focus: str = "",
 ) -> tuple[list[EvidenceItem], str, str | None]:
     selected = list(dict.fromkeys(
         page for page in pages if page >= 1 and (page_limit is None or page <= page_limit)
@@ -139,7 +121,14 @@ def inspect_with_followup(
     overview["target_page"] = plan.page
     followup: dict[str, Any] = {"stage": "followup", "pages": [plan.page]}
     trace.append(followup)
-    items, reason, inspection_model = inspect_visual_evidence(llm, paper, pdf_bytes, [plan.page])
+    items, reason, inspection_model = inspect_visual_evidence(
+        llm, paper, pdf_bytes, [plan.page], requested_table=requested_table, focus=focus,
+    )
+    if requested_table:
+        label = re.compile(rf"(?:table\s*|表\s*){re.escape(requested_table)}\b", re.I)
+        items = [item for item in items if label.match(item.locator)]
+        if not items:
+            reason = "没有核对到研究目标指定表格的读数"
     followup.update(
         model=inspection_model, outcome="confirmed" if items else "insufficient", reason=reason,
     )
@@ -234,6 +223,8 @@ def evaluate_paper_decision(
     load_pdf: Callable[[], tuple[PaperDocument, bytes]] | None = None,
     confirmed_directions: list[dict[str, Any]] | None = None,
     allow_deep: bool = True,
+    requested_table: str | None = None,
+    evidence_focus: str = "",
 ) -> dict[str, Any]:
     direction, keywords, negatives = build_context_keywords(profile)
     context = {
@@ -313,6 +304,15 @@ def evaluate_paper_decision(
                 document_id = document.id
                 visual_pages = document.coverage.get("visual_pages", [])
                 max_pdf_pages = document.coverage.get("pages")
+                if followup_enabled and requested_table:
+                    caption = re.compile(
+                        rf"^\s*(?:table\s*|表\s*){re.escape(requested_table)}\s*[:.：]",
+                        re.I | re.M,
+                    )
+                    visual_pages = [
+                        segment["page"] for segment in document.segments
+                        if caption.search(segment["text"])
+                    ]
             except paper_documents.FulltextUnavailable as exc:
                 failure = str(exc)
         pages = visual_pages or []
@@ -320,6 +320,7 @@ def evaluate_paper_decision(
             if followup_enabled:
                 items, note, vision_model = inspect_with_followup(
                     llm, paper, pdf_bytes, pages, max_pdf_pages, visual_review,
+                    requested_table, evidence_focus,
                 )
             else:
                 items, note, vision_model = inspect_visual_evidence(llm, paper, pdf_bytes, pages)

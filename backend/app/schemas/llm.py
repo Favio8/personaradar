@@ -189,6 +189,14 @@ class GoalPlan(BaseModel):
         return value
 
 
+class SearchRevision(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    action: Literal["search", "lookup_reference", "stop"]
+    source: Literal["arxiv", "semantic_scholar", "pubmed", "crossref"] | None
+    query: str | None = Field(max_length=120)
+    reason: str = Field(min_length=1, max_length=280)
+
+
 class EvidenceItem(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
