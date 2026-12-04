@@ -4,6 +4,7 @@ import { Alert, Button, Spin } from 'antd'
 import { createBrowserRouter, createRoutesFromElements, Navigate, Outlet, Route, RouterProvider, useLocation, useNavigate } from 'react-router-dom'
 import { api } from './api'
 import { isTauriDesktop } from './desktopBridge'
+import { finishStartupPreview } from './startupPreview'
 import DesktopControls from './components/DesktopControls'
 import type { PortalMe } from './types'
 
@@ -63,6 +64,9 @@ function WorkspaceGate({ personal }: { personal: boolean }) {
     queryFn: () => api<{ single_user_mode: boolean; embedding_available?: boolean }>('/api/workspace'),
     retry: false,
   })
+  useEffect(() => {
+    if (mode.isError) finishStartupPreview()
+  }, [mode.isError])
   if (mode.isPending) return <div className="boot-screen"><Spin size="large" /></div>
   if (mode.isError) {
     const retry = <Alert type="error" title="暂时无法连接 PersonaRadar" action={<Button onClick={() => void mode.refetch()}>重试</Button>} />

@@ -1,11 +1,16 @@
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::{
     fs,
+    io::Read,
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
 };
 use tauri::Manager;
 
@@ -14,6 +19,7 @@ pub struct Runtime {
     data: PathBuf,
     files: PathBuf,
     child: Mutex<Option<Child>>,
+    launching: AtomicBool,
 }
 
 impl Runtime {
@@ -31,10 +37,17 @@ impl Runtime {
             data,
             files,
             child: Mutex::new(None),
+            launching: AtomicBool::new(true),
         })
     }
 
     pub fn start(&self) -> Result<(), String> {
+        let result = self.spawn_workspace();
+        self.launching.store(false, Ordering::Release);
+        result
+    }
+
+    fn spawn_workspace(&self) -> Result<(), String> {
         if !cfg!(feature = "standalone") {
             return Ok(());
         }
@@ -79,6 +92,9 @@ impl Runtime {
         if !cfg!(feature = "standalone") {
             return json!({"phase":"external"});
         }
+        if self.launching.load(Ordering::Acquire) {
+            return json!({"phase":"starting","detail":"正在启动个人论文工作台"});
+        }
         let record = fs::read(&self.state)
             .ok()
             .and_then(|v| serde_json::from_slice::<Value>(&v).ok());
@@ -105,14 +121,68 @@ impl Runtime {
     }
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+struct PreviewEntry {
+    title: String,
+    excerpt: String,
+    source: String,
+    date: Option<String>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct StartupPreview {
+    #[serde(skip_serializing)]
+    workspace: String,
+    saved_at: String,
+    papers: Vec<PreviewEntry>,
+    news: Vec<PreviewEntry>,
+}
+
+fn read_limited(path: PathBuf, limit: u64) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+#[tauri::command]
+pub async fn desktop_startup_preview(window: tauri::WebviewWindow) -> Option<StartupPreview> {
+    if !cfg!(feature = "standalone") || window.label() != "main" {
+        return None;
+    }
+    let data = window.state::<Runtime>().data.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !data.join("postgres/PG_VERSION").is_file() {
+            return None;
+        }
+        let credentials = read_limited(data.join("credentials.json"), 16 * 1024)?;
+        let snapshot = read_limited(data.join("startup-preview.json"), 64 * 1024)?;
+        let mut preview: StartupPreview = serde_json::from_slice(&snapshot).ok()?;
+        if preview.workspace != format!("{:x}", Sha256::digest(credentials)) {
+            return None;
+        }
+        preview.papers.truncate(6);
+        preview.news.truncate(6);
+        Some(preview)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 #[tauri::command]
 pub fn desktop_runtime(runtime: tauri::State<'_, Runtime>) -> Value {
     runtime.status()
 }
 
 #[tauri::command]
-pub fn restart_workspace(runtime: tauri::State<'_, Runtime>) -> Result<(), String> {
-    runtime.start()
+pub async fn restart_workspace(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Runtime>().start())
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

@@ -36,6 +36,7 @@ import {
 import type { Dayjs } from 'dayjs'
 import { api } from '../api'
 import { resolveApiUrl, serviceWaitText } from '../desktopBridge'
+import { finishStartupPreview } from '../startupPreview'
 import { useWorkspaceRuntime } from '../components/workspaceRuntime'
 import { PageTitle, RefreshButton, StatusTag, sentimentTags } from '../components/Common'
 import PaperAbstractDrawer from '../components/PaperAbstractDrawer'
@@ -171,9 +172,10 @@ function PaperCommentSection({
   )
 }
 
-export default function PortalPapersPage({ embedded = false, emptyHint, recentDays, directions }: {
+export default function PortalPapersPage({ embedded = false, emptyHint, recentDays, directions, initialFeed }: {
   embedded?: boolean; emptyHint?: string; recentDays?: number
   directions?: { direction_id: number; name: string }[]
+  initialFeed?: boolean
 }) {
   const [searchParams, setSearchParams] = useSearchParams()
   const [libraryPaper, setLibraryPaper] = useState<number | null>(null)
@@ -257,6 +259,9 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
     queryKey: ['portal-recommendations', params.toString()],
     queryFn: () => api<PageResult<PortalRecommendation>>(`/api/member/recommendations?${params.toString()}`),
   })
+  useEffect(() => {
+    if (initialFeed && !listQuery.isPending) finishStartupPreview()
+  }, [initialFeed, listQuery.isPending])
   const readingState = useMutation({ mutationFn: ({ id, read }: { id: number; read: boolean }) =>
     api(`/api/member/radar/delivery/papers/${id}/reading`, { method: 'PUT', body: JSON.stringify({ read }) }),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] }),

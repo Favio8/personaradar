@@ -301,6 +301,45 @@ def list_subscription_news(
     }
 
 
+@router.get("/startup-preview")
+def startup_preview(principal: Local, session: Db) -> dict[str, object]:
+    from app.api.routes.member_portal import list_recommendations
+
+    settings = get_settings()
+    if not settings.desktop_managed:
+        raise HTTPException(404)
+    items = cast(list[dict[str, Any]], list_recommendations(
+        principal, session, q=None, status="pushed", recommendation_id=None,
+        recent_days=read_delivery(settings).paper_history_days or None,
+        direction_id=None, page=1, page_size=6,
+    )["items"])
+    news = cast(list[dict[str, Any]], list_subscription_news(principal, session)["items"])
+
+    def preview(title: str, summary: str, source: str, date: object) -> dict[str, object]:
+        return {
+            "title": title[:400],
+            "excerpt": summary[:600],
+            "source": source[:100],
+            "date": date,
+        }
+
+    papers = []
+    for item in items:
+        paper = item["paper"]
+        papers.append(preview(
+            paper["title"], paper["summary_zh"] or paper["abstract"] or "",
+            paper["source"], item["pushed_at"] or item["recommended_at"],
+        ))
+    return {
+        "saved_at": datetime.now(UTC),
+        "papers": papers,
+        "news": [
+            preview(item["title"], item["summary"] or "", item["source"], item["published_at"])
+            for item in news[:6]
+        ],
+    }
+
+
 def _news_row(session: Session, item_id: int):
     with closing(
         subscribed_news(session, now=datetime.now(UTC), history=True, item_id=item_id)

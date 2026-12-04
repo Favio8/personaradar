@@ -425,6 +425,21 @@ def supervise(data, state, parent, restore_backup=None):
         except httpx.RequestError:
             return False
 
+    preview_path = data / "startup-preview.json"
+    workspace_fingerprint = hashlib.sha256(config_path.read_bytes()).hexdigest()
+
+    def refresh_startup_preview():
+        try:
+            response = http.get(base + "/api/member/radar/delivery/startup-preview")
+            if not response.is_success:
+                LOG.warning("Startup preview unavailable (HTTP %s)", response.status_code)
+                return
+            snapshot = response.json()
+            snapshot["workspace"] = workspace_fingerprint
+            atomic_json(preview_path, snapshot)
+        except (httpx.RequestError, OSError, ValueError):
+            LOG.warning("Could not refresh the startup preview")
+
     cluster = data / "postgres"
     broker = data / "broker"
     broker.mkdir(exist_ok=True)
@@ -640,6 +655,8 @@ def supervise(data, state, parent, restore_backup=None):
                 start_background(role)
         publish()
 
+        # Give the first live read priority over the optional snapshot.
+        next_preview_refresh = time.monotonic() + 2
         while not stopping():
             for name in ("postgres", "redis", "api"):
                 if handles[name].poll() is not None:
@@ -671,6 +688,9 @@ def supervise(data, state, parent, restore_backup=None):
                 if "starting" not in services.values() and "background_settled" not in timings:
                     checkpoint("background_settled")
                 publish()
+            if time.monotonic() >= next_preview_refresh:
+                refresh_startup_preview()
+                next_preview_refresh = time.monotonic() + 60
             time.sleep(0.6)
     finally:
         if "beat" in handles and handles["beat"].poll() is None:

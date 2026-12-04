@@ -282,6 +282,7 @@ export default function RadarFeedPage() {
       {scan.data && <ScanTaskBar key={scan.data.id} scan={scan.data} />}</>}
       <Tabs activeKey={tab} onChange={key => setParams(key === 'papers' ? {} : { tab: key })} items={[
         { key: 'papers', label: '论文推荐', children: <PortalPapersPage embedded
+          initialFeed={managed && tab === 'papers' && !prefs.isPending}
           recentDays={managed ? prefs.data?.preferences?.paper_history_days ?? 7 : undefined} emptyHint={
           scan.data?.phases.papers.published === 0 ? (
             scan.data.phases.papers.candidates

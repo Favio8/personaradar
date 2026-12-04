@@ -1,11 +1,15 @@
 import { expect, test, type Page } from '@playwright/test'
 
 // Local, synthetic responses keep these checks independent of anyone's research library.
-async function setup(page: Page, legacy = '', responses: Record<string, unknown> = {}, runtime = {}) {
-  await page.addInitScript((runtime) => {
-    window.__TAURI_INTERNALS__ = { invoke: async <T,>(cmd: string) =>
-      (cmd === 'desktop_runtime' ? { phase: 'ready', base: location.origin, ...runtime } : false) as T }
-  }, runtime)
+async function setup(page: Page, legacy = '', responses: Record<string, unknown> = {}, runtime = {}, preview?: object) {
+  await page.addInitScript(({ runtime, preview }) => {
+    window.__TAURI_INTERNALS__ = { invoke: async <T,>(cmd: string) => {
+      if (cmd === 'desktop_startup_preview') return (preview ?? null) as T
+      if (cmd !== 'desktop_runtime') return false as T
+      const phase = preview && !document.documentElement.dataset.live ? 'starting' : 'ready'
+      return { phase, base: location.origin, ...runtime } as T
+    } }
+  }, { runtime, preview })
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
     const data: Record<string, unknown> = {
@@ -26,6 +30,33 @@ async function setup(page: Page, legacy = '', responses: Record<string, unknown>
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify(path in data ? data[path] : {}) })
   })
 }
+
+test('cached titles are plain text and stay visible until the live feed responds', async ({ page }) => {
+  await setup(page, '', {}, {}, {
+    saved_at: new Date().toISOString(),
+    papers: [{ title: '<b>缓存论文</b>', source: 'arXiv', date: null, excerpt: '已保存的摘要片段' }],
+    news: [{ title: '缓存资讯', source: '订阅源', date: null, excerpt: '' }],
+  })
+  let deliverLive!: () => void
+  const responseAllowed = new Promise<void>(resolve => { deliverLive = resolve })
+  const liveRequested = page.waitForRequest('**/api/member/recommendations?*')
+  await page.route('**/api/member/recommendations?*', async route => {
+    await responseAllowed
+    await route.fulfill({ json: { total: 0, page: 1, page_size: 20, items: [] } })
+  })
+  await page.goto('/')
+  const preview = page.getByRole('main', { name: '本地资料预览' })
+  await expect(preview.getByRole('heading', { name: '<b>缓存论文</b>' })).toBeVisible()
+  await expect(preview.getByText('已保存的摘要片段')).toBeVisible()
+  await expect(preview.getByText('缓存资讯')).toBeVisible()
+  await page.evaluate(() => { document.documentElement.dataset.live = '1' })
+
+  await liveRequested
+  await expect(preview).toBeVisible()
+  deliverLive()
+  await expect(preview).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: '论文推送' })).toBeVisible()
+})
 
 test('empty profile fills the workspace, with one direction entry and a single scroller', async ({ page }) => {
   await setup(page)

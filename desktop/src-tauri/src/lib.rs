@@ -87,6 +87,7 @@ pub fn run() -> tauri::Result<()> {
         ))
         .invoke_handler(tauri::generate_handler![
             runtime::desktop_runtime,
+            runtime::desktop_startup_preview,
             runtime::restart_workspace,
             runtime::open_workspace_logs,
             desktop_window_action,
@@ -101,8 +102,13 @@ pub fn run() -> tauri::Result<()> {
         ])
         .setup(|app| {
             let runtime = runtime::Runtime::new(app)?;
-            let _ = runtime.start();
             app.manage(runtime);
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(error) = handle.state::<runtime::Runtime>().start() {
+                    eprintln!("{error}");
+                }
+            });
             app.manage(delivery::PopupState::default());
             delivery::start(app.handle());
             if let Some(window) = app.get_webview_window("main") {

@@ -1,9 +1,10 @@
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Alert, App, Button, Space, Spin, Typography } from 'antd'
 import { isTauriDesktop, readRuntimeStatus, openWorkspaceLogs } from '../desktopBridge'
 import DesktopControls from './DesktopControls'
 import { WorkspaceRuntime } from './workspaceRuntime'
+import { finishStartupPreview } from '../startupPreview'
 
 export default function WorkspaceStartup({ children }: { children: ReactNode }) {
   const desktop = isTauriDesktop()
@@ -17,10 +18,19 @@ export default function WorkspaceStartup({ children }: { children: ReactNode }) 
     mutationFn: () => window.__TAURI_INTERNALS__!.invoke('restart_workspace'),
     onSettled: () => runtime.refetch(),
   })
-  if (!desktop || runtime.data?.phase === 'ready' || runtime.data?.phase === 'external') {
+  const phase = runtime.data?.phase
+  const failed = phase === 'failed' || runtime.isError
+  useEffect(() => {
+    if (failed || phase === 'external') finishStartupPreview()
+    if (phase === 'ready') {
+      // Release the live UI even if its first request fails or navigation changes.
+      const fallback = window.setTimeout(finishStartupPreview, 5_000)
+      return () => window.clearTimeout(fallback)
+    }
+  }, [failed, phase])
+  if (!desktop || phase === 'ready' || phase === 'external') {
     return <WorkspaceRuntime.Provider value={runtime.data}>{children}</WorkspaceRuntime.Provider>
   }
-  const failed = runtime.data?.phase === 'failed' || runtime.isError
   return <><DesktopControls /><main className="desktop-startup">
     <Typography.Title level={2}>PersonaRadar</Typography.Title>
     {failed ? <Alert type="error" showIcon title="本地工作台未能启动"
