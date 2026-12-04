@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, App, Button, Card, Drawer, Dropdown, Empty, Input, List, Segmented, Space, Tag, Typography } from 'antd'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
+import { serviceWaitText } from '../desktopBridge'
+import { useWorkspaceRuntime } from './workspaceRuntime'
 
 const root = '/api/member/radar/delivery'
 const queryKey = ['subscription-news']
@@ -21,6 +23,7 @@ export function markNewsRead(id: number) {
 
 function StoryDetail({ item, close }: { item: Story; close: () => void }) {
   const client = useQueryClient()
+  const summaryWait = serviceWaitText(useWorkspaceRuntime(), 'interactive')
   const route = `${root}/news/${item.id}/summary`
   const key = ['subscription-summary', item.id]
   const summary = useQuery({ queryKey: key, queryFn: () => api<Summary>(route),
@@ -55,7 +58,8 @@ function StoryDetail({ item, close }: { item: Story; close: () => void }) {
         {introduction.error && <Alert type="warning" title={introduction.error.message} />}
       </Space>}
       {value && <Typography.Paragraph><b>AI 简摘</b>{' '}{value}</Typography.Paragraph>}
-      {!value && item.can_summarize && <Button loading={start.isPending || summary.data?.status === 'pending'}
+      {!value && item.can_summarize && <Button disabled={Boolean(summaryWait)} title={summaryWait}
+        loading={start.isPending || summary.data?.status === 'pending'}
         onClick={() => start.mutate()}>{summary.data?.status === 'failed' ? '重试 AI 简摘' : '生成 AI 简摘'}</Button>}
       {start.error && <Alert type="warning" title={start.error.message} />}
     </Space>
@@ -63,6 +67,7 @@ function StoryDetail({ item, close }: { item: Story; close: () => void }) {
 }
 
 export default function SubscriptionNews() {
+  const refreshWait = serviceWaitText(useWorkspaceRuntime(), 'news')
   const [params, setParams] = useSearchParams()
   const [view, setView] = useState<View>('latest')
   const [search, setSearch] = useState('')
@@ -112,7 +117,8 @@ export default function SubscriptionNews() {
         onChange={value => { setView(value); setPage(1) }} />
       <Input.Search allowClear aria-label="搜索资讯" placeholder="搜索资讯" value={search}
         onChange={event => setSearch(event.target.value)} onSearch={value => { setQ(value.trim()); setPage(1) }} />
-      <Button onClick={() => refresh.mutate()} loading={refresh.isPending}>立即检查</Button>
+      <Button onClick={() => refresh.mutate()} loading={refresh.isPending}
+        disabled={Boolean(refreshWait)} title={refreshWait}>立即检查</Button>
       <Button onClick={() => setShowRules(true)}>主题设置</Button>
       <Link to="/settings?tab=delivery">管理订阅源</Link>
     </Space>

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api'
 import { isManagedWorkspace } from '../desktopBridge'
+import { useWorkspaceRuntime } from './workspaceRuntime'
 
 /** Shape of GET /api/member/workspace-settings/local-models (desktop-managed workspaces only). */
 export interface LocalModelStatus {
@@ -143,8 +144,9 @@ export function deriveModelReadiness({ managed, status, statusError, settings, c
 export function useModelReadiness() {
   const client = useQueryClient()
   const managed = isManagedWorkspace()
+  const modelStarting = useWorkspaceRuntime()?.services?.model === 'starting'
   const status = useQuery({
-    queryKey: LOCAL_MODELS_KEY, enabled: managed, retry: false,
+    queryKey: LOCAL_MODELS_KEY, enabled: managed && !modelStarting, retry: false,
     queryFn: () => api<LocalModelStatus>(LOCAL_MODELS_PATH),
     refetchInterval: query => query.state.data?.phase === 'downloading' ? 1200 : 20_000,
   })

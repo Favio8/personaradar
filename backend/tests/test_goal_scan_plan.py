@@ -249,7 +249,7 @@ def test_execute_scan_persists_plan(monkeypatch, goal, query, proposed, executed
     pipeline = Mock()
     pipeline.prepare.return_value = {"candidate_source": "goal_plan:" + ",".join(executed)}
     pipeline.push.return_value = {"candidates": 3}
-    monkeypatch.setattr(radar_scan, "PipelineService", Mock(return_value=pipeline))
+    monkeypatch.setattr("app.services.pipeline.PipelineService", Mock(return_value=pipeline))
     radar_scan.execute_scan(session, Settings(_env_file=None, single_user_mode=True), scan.id)
     llm.plan_goal_search.assert_called_once_with(goal, snapshot)
     pipeline.prepare.assert_called_once_with(
@@ -298,7 +298,7 @@ def test_scheduled_papers_prepare_without_pushing_until_the_slot(tmp_path, monke
     runner = Mock()
     runner.prepare.return_value = prepared
     runner.push.return_value = {"push": {radar_scan.LOCAL_CHAT: {"count": 1}}}
-    monkeypatch.setattr(radar_scan, "PipelineService", Mock(return_value=runner))
+    monkeypatch.setattr("app.services.pipeline.PipelineService", Mock(return_value=runner))
     notice = Mock()
     monkeypatch.setattr(radar_scan, "_record_paper_delivery", notice)
     scan = pending_job(profile_snapshot={"input_version": "v1"})
@@ -328,7 +328,8 @@ def test_desktop_keeps_legacy_news_requests_off_the_paper_scan(monkeypatch):
     previous = Mock(side_effect=AssertionError("News must not hold the paper worker"))
     monkeypatch.setattr(radar_scan, "_scan_papers", paper)
     monkeypatch.setattr(radar_scan, "_scan_news", previous)
-    radar_scan.execute_scan(session, Settings(_env_file=None, single_user_mode=True, desktop_managed=True), scan.id)
+    settings = Settings(_env_file=None, single_user_mode=True, desktop_managed=True)
+    radar_scan.execute_scan(session, settings, scan.id)
     assert scan.result["papers"]["published"] == 1
     assert scan.result["news"]["status"] == "skipped"
     run_desktop_news.apply_async.assert_called_once()

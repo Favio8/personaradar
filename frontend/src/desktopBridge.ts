@@ -26,7 +26,22 @@ export function resolveApiUrl(path: string): string {
 }
 
 let managedApiBase = ''
-export interface RuntimeStatus { phase: 'starting' | 'ready' | 'failed' | 'external'; detail?: string; base?: string; logs?: string }
+export type DesktopService = 'worker' | 'interactive' | 'news' | 'model' | 'beat'
+export type ServiceStartup = 'starting' | 'ready' | 'failed'
+export interface RuntimeStatus {
+  phase: 'starting' | 'ready' | 'failed' | 'external'
+  detail?: string
+  base?: string
+  logs?: string
+  services?: Partial<Record<DesktopService, ServiceStartup>>
+  background_status?: 'starting' | 'ready' | 'degraded'
+}
+
+export function serviceWaitText(runtime: RuntimeStatus | undefined, service: DesktopService): string | undefined {
+  const status = runtime?.services?.[service]
+  if (status === 'starting') return '后台服务正在启动'
+  if (status === 'failed') return '后台服务暂不可用'
+}
 
 export async function readRuntimeStatus(): Promise<RuntimeStatus> {
   if (!window.__TAURI_INTERNALS__) return { phase: 'external' }

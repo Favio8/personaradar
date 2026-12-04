@@ -65,7 +65,6 @@ from app.services.news_feeds import (
     save_member_feed_prefs,
 )
 from app.services.profile_learning import record_admin_update
-from app.workers.tasks import enqueue_process_comment
 
 router = APIRouter(prefix="/api/member", tags=["member-portal"])
 organization_router = APIRouter(prefix="/api/member", tags=["member-portal"])
@@ -799,7 +798,9 @@ def list_recommendations(
         cutoff = recent_paper_cutoff(recent_days, get_settings().schedule_timezone)
         conditions.append(delivery_date >= cutoff)
     if desktop and direction_id is not None:
-        conditions.append(MemberRecommendation.direction_evidence.contains([{"direction_id": direction_id}]))
+        conditions.append(
+            MemberRecommendation.direction_evidence.contains([{"direction_id": direction_id}])
+        )
     if date_from:
         conditions.append(delivery_date >= date_from)
     if date_to:
@@ -871,10 +872,11 @@ def list_recommendations(
     if desktop and rows:
         from app.db.models import DesktopReadingState
 
-        read_times = dict(session.execute(select(DesktopReadingState.identity, DesktopReadingState.read_at).where(
+        read_query = select(DesktopReadingState.identity, DesktopReadingState.read_at).where(
             DesktopReadingState.kind == "papers", DesktopReadingState.read_at.is_not(None),
             DesktopReadingState.identity.in_([str(rec.id) for rec, *_ in rows]),
-        )).all())
+        )
+        read_times = dict(session.execute(read_query).all())
     items = [
         {
             "id": rec.id,
@@ -987,6 +989,8 @@ def submit_comment(
     session.commit()
     session.refresh(comment)
     # Analysis and profile learning run async; failures never block the submit.
+    from app.workers.tasks import enqueue_process_comment
+
     enqueue_process_comment(comment.id)
     return {
         "ok": True,

@@ -19,13 +19,9 @@ from app.schemas.llm import GoalPlan
 from app.services.jobs import create_job, mark_job_completed, mark_job_failed, mark_job_running
 from app.services.llm_service import LlmService
 from app.services.member_chats import profile_for_open_id
-from app.services.news_pipeline import NewsPipelineService
 from app.services.paper_budgets import fingerprint as cache_fingerprint
-from app.services.pipeline import PipelineService
 from app.services.profile_learning import empty_profile_data
 from app.services.single_user import LOCAL_CHAT, LOCAL_SCHOLAR
-from app.services.single_user_feishu import notify_single_user_scan_results
-from app.services.zotero_export import enqueue_auto_must_read_exports, mark_export_queue_failed
 
 logger = logging.getLogger(__name__)
 SCAN_KIND = "radar_scan"
@@ -225,6 +221,9 @@ def _scan_papers(
     prepared_before: bool = False,
 ) -> dict[str, object]:
     from app.services.desktop_delivery import read_delivery
+    from app.services.pipeline import PipelineService
+    from app.services.single_user_feishu import notify_single_user_scan_results
+    from app.services.zotero_export import enqueue_auto_must_read_exports, mark_export_queue_failed
     from app.workers.radar_tasks import run_zotero_export
     from app.workers.tasks import personalized_lock_key
 
@@ -464,6 +463,8 @@ def _record_paper_delivery(session: Session, settings: Settings, job: JobRun, sc
 
 
 def _scan_news(session: Session, settings: Settings, job: JobRun) -> dict[str, object]:
+    from app.services.news_pipeline import NewsPipelineService
+
     service = NewsPipelineService(session, settings=settings)
     ingest = service.ingest(open_id=LOCAL_SCHOLAR)
     result = service.run(job, include_previous_day=True)

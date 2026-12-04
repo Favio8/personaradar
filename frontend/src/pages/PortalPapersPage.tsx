@@ -35,7 +35,8 @@ import {
 } from '@ant-design/icons'
 import type { Dayjs } from 'dayjs'
 import { api } from '../api'
-import { resolveApiUrl } from '../desktopBridge'
+import { resolveApiUrl, serviceWaitText } from '../desktopBridge'
+import { useWorkspaceRuntime } from '../components/workspaceRuntime'
 import { PageTitle, RefreshButton, StatusTag, sentimentTags } from '../components/Common'
 import PaperAbstractDrawer from '../components/PaperAbstractDrawer'
 import { AddPaperToDirectionModal, PaperReviewDrawer } from '../components/PaperInsight'
@@ -210,7 +211,8 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
   const folders = library?.items ?? []
   const destinationKey = collectionKey ?? zoteroPaper?.retryKey ?? library?.default_collection_key
   const selectedFolder = folders.find(folder => folder.key === destinationKey && folder.can_write)
-  const canSaveToZotero = Boolean(library?.can_write && selectedFolder && !collections.isFetching && !collections.isError)
+  const archiveWait = serviceWaitText(useWorkspaceRuntime(), 'interactive')
+  const canSaveToZotero = Boolean(!archiveWait && library?.can_write && selectedFolder && !collections.isFetching && !collections.isError)
   const connectionIssue = collections.error?.message
     ?? zoteroReasonText(library?.reason_code, library?.error_message)
     ?? '当前资料库没有可写权限。'
@@ -328,7 +330,7 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
       {zoteroPaper && <Modal title="存入 Zotero" open
         okText="保存到所选分类" cancelText="取消"
         confirmLoading={storePaper.isPending}
-        okButtonProps={{ disabled: !canSaveToZotero }}
+        okButtonProps={{ disabled: !canSaveToZotero, title: archiveWait }}
         cancelButtonProps={{ disabled: storePaper.isPending }}
         closable={!storePaper.isPending}
         maskClosable={!storePaper.isPending}

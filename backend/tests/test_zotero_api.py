@@ -316,7 +316,7 @@ def test_scan_dispatch_continues_after_broker_failure(db, settings, library, mon
         return {"candidates": 2}
 
     pipeline.push.side_effect = push
-    monkeypatch.setattr(radar_scan, "PipelineService", Mock(return_value=pipeline))
+    monkeypatch.setattr("app.services.pipeline.PipelineService", Mock(return_value=pipeline))
     monkeypatch.setattr(radar_scan, "get_redis", Mock())
     dispatch = Mock(side_effect=[OSError(), None])
     monkeypatch.setattr(run_zotero_export, "apply_async", dispatch)

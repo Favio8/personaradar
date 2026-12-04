@@ -51,7 +51,15 @@ async fn probe_local_services(
 
 #[tauri::command]
 async fn trigger_quick_scan(app: AppHandle) -> Result<String, String> {
-    let base = app.state::<runtime::Runtime>().api_base()?;
+    let runtime = app.state::<runtime::Runtime>();
+    if let Some(state) = runtime.status()["services"]["worker"].as_str() {
+        match state {
+            "starting" => return Err("论文扫描服务正在启动".into()),
+            "failed" => return Err("论文扫描服务暂不可用".into()),
+            _ => {}
+        }
+    }
+    let base = runtime.api_base()?;
     services::trigger_scan(&base).await
 }
 

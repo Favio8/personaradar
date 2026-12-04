@@ -10,11 +10,12 @@ import { PageTitle } from '../components/Common'
 import { buildRunScanInit, SOURCE_DISPLAY_NAMES } from '../components/paperDecisionDisplay'
 import type { RadarScanPlan } from '../types'
 import type { PortalProfileBundle } from '../types'
-import { isManagedWorkspace } from '../desktopBridge'
+import { isManagedWorkspace, serviceWaitText } from '../desktopBridge'
 import PortalNewsPage from './PortalNewsPage'
 import SubscriptionNews from '../components/SubscriptionNews'
 import { ModelReadinessBody } from '../components/LocalModelSetup'
 import { useModelReadiness } from '../components/modelReadiness'
+import { useWorkspaceRuntime } from '../components/workspaceRuntime'
 import PortalPapersPage from './PortalPapersPage'
 
 interface ScanPhase {
@@ -208,6 +209,7 @@ function FirstRunGuide({ setup, profileReady }: { setup: ReturnType<typeof useMo
 }
 
 export default function RadarFeedPage() {
+  const runtime = useWorkspaceRuntime()
   const client = useQueryClient()
   const managed = isManagedWorkspace()
   const [params, setParams] = useSearchParams()
@@ -248,7 +250,9 @@ export default function RadarFeedPage() {
 
   const modelState = setup.readiness.state
   const showGuide = managed && modelState !== 'checking' && (!setup.readiness.canRunModel || needsProfile)
+  const workerWait = serviceWaitText(runtime, 'worker')
   const blockedReason = active(scan.data?.status) ? '扫描进行中'
+    : workerWait ? workerWait
     : !setup.readiness.canRunModel ? (modelState === 'checking' ? '正在检测模型' : '模型尚未就绪')
       : needsProfile ? '请先填写科研画像' : ''
 
@@ -256,6 +260,8 @@ export default function RadarFeedPage() {
     <div className="radar-panel radar-feed">
       <PageTitle title="论文推送" description="按科研画像推荐。查看精读依据、阅读笔记与归档位置。"
         extra={managed && <DeliveryInbox />} />
+      {runtime?.background_status === 'starting' && <span role="status">资料已可阅读，后台服务正在启动。</span>}
+      {runtime?.background_status === 'degraded' && <Alert type="warning" showIcon title="部分后台服务暂不可用，已保存的资料仍可阅读。" />}
       {managed && <div className="delivery-schedule-summary">
         {paperSchedule.data?.next_run_at && <span>论文 · {deliveryTime(paperSchedule.data.next_run_at, paperSchedule.data.timezone)}</span>}
         {prefs.data?.news_schedule?.next_run_at && <span>资讯 · {deliveryTime(prefs.data.news_schedule.next_run_at, prefs.data.timezone)}</span>}

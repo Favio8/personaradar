@@ -3,7 +3,7 @@ import { ArrowLeftOutlined, BellOutlined, CloudDownloadOutlined, ExperimentOutli
 import { Alert, Button } from 'antd'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { api } from '../api'
-import { readRuntimeStatus, trayAction } from '../desktopBridge'
+import { readRuntimeStatus, serviceWaitText, trayAction } from '../desktopBridge'
 import type { ZoteroCollectionsResponse } from '../types'
 import { LOCAL_MODELS_PATH, type LocalModelStatus } from './modelReadiness'
 import DesktopUpdateDetails from './DesktopUpdateDetails'
@@ -35,9 +35,10 @@ export default function TrayPanel() {
   const [updates, setUpdates] = useState(false)
   const runtime = useQuery({
     queryKey: ['tray-runtime'], queryFn: readRuntimeStatus, enabled: focused, retry: false,
-    refetchInterval: query => query.state.data?.phase === 'ready' ? 8000 : 1200,
+    refetchInterval: query => query.state.data?.phase === 'ready' && query.state.data.background_status !== 'starting' ? 8000 : 1200,
   })
   const ready = runtime.data?.phase === 'ready' || runtime.data?.phase === 'external'
+  const scanWait = serviceWaitText(runtime.data, 'worker')
   const active = focused && ready
   const scan = useQuery({
     queryKey: ['tray-scan'], queryFn: () => api<RecentScan | null>('/api/member/radar/scans/latest'),
@@ -107,7 +108,8 @@ export default function TrayPanel() {
     </div>
     <footer className="tray-actions">
       <Button type="primary" icon={<ExportOutlined />} onClick={() => action.mutate('open')}>打开主窗口</Button>
-      <Button icon={<RadarChartOutlined />} disabled={!ready || scanning} loading={action.isPending && action.variables === 'scan'} onClick={() => action.mutate('scan')}>立即扫描</Button>
+      <Button icon={<RadarChartOutlined />} disabled={!ready || scanning || Boolean(scanWait)} title={scanWait}
+        loading={action.isPending && action.variables === 'scan'} onClick={() => action.mutate('scan')}>立即扫描</Button>
       <Button type="text" icon={<BellOutlined />} disabled={!ready} onClick={() => action.mutate('inbox')}>
         消息记录{inbox.data?.unread ? ` · ${inbox.data.unread} 未读` : ''}
       </Button>

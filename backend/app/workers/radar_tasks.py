@@ -2,10 +2,8 @@ from datetime import UTC, datetime
 
 from app.core.config import get_settings
 from app.db.session import SessionLocal
-from app.services.abstract_translation import ABSTRACT_RUN_TIMEOUT, run_translation
-from app.services.daily_scan import claim_due_scan
-from app.services.radar_scan import SCAN_TIMEOUT, execute_scan
-from app.services.zotero_export import execute_zotero_export
+from app.services.abstract_translation import ABSTRACT_RUN_TIMEOUT
+from app.services.radar_scan import SCAN_TIMEOUT
 from app.workers.celery_app import celery_app
 
 
@@ -15,6 +13,8 @@ from app.workers.celery_app import celery_app
     time_limit=SCAN_TIMEOUT,
 )
 def run_workspace_scan(scan_id: str) -> None:
+    from app.services.radar_scan import execute_scan
+
     with SessionLocal() as session:
         execute_scan(session, get_settings(), scan_id)
 
@@ -25,6 +25,9 @@ def run_workspace_scan(scan_id: str) -> None:
     time_limit=SCAN_TIMEOUT,
 )
 def run_scheduled_workspace_scan() -> None:
+    from app.services.daily_scan import claim_due_scan
+    from app.services.radar_scan import execute_scan
+
     settings = get_settings()
     with SessionLocal() as session:
         if job_id := claim_due_scan(session, settings, datetime.now(UTC)):
@@ -88,6 +91,8 @@ def run_subscription_news_summary(job_id: str, attempt: str) -> None:
     time_limit=ABSTRACT_RUN_TIMEOUT,
 )
 def run_paper_abstract_translation(job_id: str, attempt: str) -> None:
+    from app.services.abstract_translation import run_translation
+
     settings = get_settings()
     if settings.single_user_mode:
         with SessionLocal() as session:
@@ -100,5 +105,7 @@ def run_paper_abstract_translation(job_id: str, attempt: str) -> None:
     time_limit=330,
 )
 def run_zotero_export(export_id: str) -> None:
+    from app.services.zotero_export import execute_zotero_export
+
     with SessionLocal() as session:
         execute_zotero_export(session, get_settings(), export_id)

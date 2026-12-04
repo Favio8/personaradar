@@ -2,7 +2,9 @@ import { useEffect, useRef } from 'react'
 import { Alert, Button, Drawer, Spin } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api'
+import { serviceWaitText } from '../desktopBridge'
 import PaperAbstractText from './PaperAbstractText'
+import { useWorkspaceRuntime } from './workspaceRuntime'
 
 interface AbstractResult {
   original: string
@@ -19,6 +21,7 @@ export default function PaperAbstractDrawer({ recId, title, original, sourceUrl,
   const client = useQueryClient()
   const key = ['recommendation-abstract', recId] as const
   const automatic = useRef<string | null>(null)
+  const translationWait = serviceWaitText(useWorkspaceRuntime(), 'interactive')
   const query = useQuery({
     queryKey: key,
     queryFn: () => api<AbstractResult>(path),
@@ -34,11 +37,11 @@ export default function PaperAbstractDrawer({ recId, title, original, sourceUrl,
   const status = query.data?.status
   const translate = start.mutate
   useEffect(() => {
-    if (status === 'not_requested' && sourceVersion && automatic.current !== sourceVersion) {
+    if (!translationWait && status === 'not_requested' && sourceVersion && automatic.current !== sourceVersion) {
       automatic.current = sourceVersion
       translate()
     }
-  }, [status, sourceVersion, translate])
+  }, [status, sourceVersion, translate, translationWait])
 
   const source = query.data?.original ?? original
   const waiting = start.isPending || status === 'queued' || status === 'running'
@@ -54,10 +57,11 @@ export default function PaperAbstractDrawer({ recId, title, original, sourceUrl,
         {status === 'completed' && query.data?.translation && <PaperAbstractText text={query.data.translation} lang="zh-CN" />}
         {waiting && <p role="status"><Spin size="small" /> {status === 'queued' ? '等待模型处理…' : '正在翻译完整摘要…'}</p>}
         {query.isPending && !waiting && <p role="status">正在读取翻译状态…</p>}
+        {status === 'not_requested' && translationWait && <p role="status">{translationWait}</p>}
         {(query.error || start.error || status === 'failed') && <Alert
           type="warning" showIcon
           title={query.error?.message ?? start.error?.message ?? query.data?.error ?? '中文翻译未完成'}
-          action={<Button size="small" disabled={waiting} onClick={() => {
+          action={<Button size="small" disabled={waiting || (!query.isError && Boolean(translationWait))} onClick={() => {
             if (query.isError) void query.refetch()
             else translate()
           }}>重试</Button>}

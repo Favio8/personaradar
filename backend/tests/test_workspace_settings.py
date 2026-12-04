@@ -38,7 +38,7 @@ def test_saved_model_is_used_by_new_scans(workspace, monkeypatch):
     del data["api_key"]
     assert workspace.put(BASE + "/model", json=data).status_code == 200
     worker = Mock()
-    monkeypatch.setattr(radar_tasks, "execute_scan", worker)
+    monkeypatch.setattr("app.services.radar_scan.execute_scan", worker)
     radar_tasks.run_workspace_scan.run("scan")
     config = worker.call_args.args[1]
     assert config.openai_model == "scan-model"

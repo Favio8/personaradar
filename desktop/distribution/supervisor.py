@@ -31,6 +31,15 @@ def atomic_json(path, value):
     os.replace(temp, path)
 
 
+def signal_ready_file(signal):
+    ready_file = os.environ.get("PERSONARADAR_SERVICE_READY")
+    if ready_file:
+        def ready(**_kwargs):
+            Path(ready_file).touch()
+
+        signal.connect(ready, weak=False)
+
+
 def child(role):
     sys.path.insert(0, str(BACKEND))
     if role == "migrate":
@@ -41,10 +50,15 @@ def child(role):
         config.set_main_option("script_location", str(BACKEND / "alembic"))
         command.upgrade(config, "head")
     elif role == "api":
+        imported_at = time.monotonic()
         import uvicorn
         from fastapi import FastAPI
         from starlette.middleware.trustedhost import TrustedHostMiddleware
         from app.main import app
+
+        logging.getLogger("desktop.startup").info(
+            "API imports finished in %.3fs", time.monotonic() - imported_at
+        )
 
         # A fresh capability per launch also covers PDF iframe and upload requests.
         # Mount the actual application's lifespan explicitly.
@@ -68,16 +82,25 @@ def child(role):
             log_level="warning",
         )
     elif role == "beat":
+        from celery.signals import beat_init
+
         from app.workers.celery_app import celery_app
 
+        signal_ready_file(beat_init)
         celery_app.start(
             ["beat", "--loglevel=WARNING", "--schedule", str(Path.cwd() / "beat-schedule")]
         )
     else:
+        from celery.signals import worker_ready
+
         from app.workers.celery_app import celery_app
+
+        signal_ready_file(worker_ready)
 
         interactive = role == "interactive"
         news = role == "news"
+        if interactive or news:
+            celery_app.conf.include = ("app.workers.radar_tasks",)
         queues = "desktop_news" if news else (
             "desktop_interactive" if interactive else "core,llm,topic_research"
         )
@@ -226,7 +249,73 @@ def choose_ollama(data, text_model, vision_model, *, host):
     return private_storage
 
 
+def recover_workspace(redis):
+    from sqlalchemy import select
+    from app.db.models import JobRun, JobStatus
+    from app.db.models_zotero import ZoteroExport
+    from app.db.session import SessionLocal
+    from app.services.jobs import mark_job_failed
+    from app.services.single_user import LOCAL_CHAT
+
+    # The exclusive workspace lock is held and there are no workers yet.
+    with SessionLocal.begin() as session:
+        interrupted = list(
+            session.scalars(
+                select(JobRun).where(
+                    JobRun.kind == "radar_scan",
+                    JobRun.chat_id == LOCAL_CHAT,
+                    JobRun.status == JobStatus.RUNNING,
+                    JobRun.result["papers"]["status"].as_string().is_distinct_from("prepared"),
+                )
+            )
+        )
+        if interrupted:
+            children = session.scalars(
+                select(JobRun).where(
+                    JobRun.parameters["scan_id"]
+                    .as_string()
+                    .in_([job.id for job in interrupted]),
+                    JobRun.chat_id == LOCAL_CHAT,
+                    JobRun.status == JobStatus.RUNNING,
+                )
+            )
+            for job in [*interrupted, *children]:
+                mark_job_failed(
+                    job, "上次工作台退出时扫描中断。已保存的论文可继续阅读，可以重新扫描。"
+                )
+            from app.workers.tasks import personalized_lock_key
+
+            redis.delete(personalized_lock_key(LOCAL_CHAT))
+        translations = session.scalars(
+            select(JobRun).where(
+                JobRun.kind == "abstract_translation",
+                JobRun.chat_id == LOCAL_CHAT,
+                JobRun.status == JobStatus.RUNNING,
+            )
+        )
+        for job in translations:
+            mark_job_failed(job, "上次退出工作台时翻译中断，请重试。")
+        interrupted_news = session.scalars(select(JobRun).where(
+            JobRun.kind.in_(("desktop_news_digest", "desktop_news_realtime")),
+            JobRun.status == JobStatus.RUNNING,
+            JobRun.result["desktop_stage"].as_string().is_distinct_from("prepared"),
+        ))
+        for job in interrupted_news:
+            mark_job_failed(job, "上次退出时资讯处理中断，将按计划重试。")
+        exports = list(session.scalars(select(ZoteroExport).where(
+            ZoteroExport.status == "running"
+        )))
+        if exports:
+            from app.services.zotero_export import mark_export_interrupted
+
+            for export in exports:
+                mark_export_interrupted(
+                    export, "worker_interrupted", "上次退出时 Zotero 入库中断，重试可继续补写。"
+                )
+
+
 def supervise(data, state, parent, restore_backup=None):
+    started_at = time.monotonic()
     os.chdir(data)
     stopping = process_tree(parent)
     sys.path.insert(0, str(BACKEND))
@@ -278,6 +367,12 @@ def supervise(data, state, parent, restore_backup=None):
     log_dir.mkdir(exist_ok=True)
     handles = {}
     files = []
+    timings = {}
+    service_markers = {}
+
+    def checkpoint(name):
+        timings[name] = round(time.monotonic() - started_at, 3)
+        LOG.info("Startup %s: %.3fs", name, timings[name])
 
     def start(name, args, cwd=data, extra=None):
         path = log_dir / (name + ".log")
@@ -309,28 +404,24 @@ def supervise(data, state, parent, restore_backup=None):
             raise RuntimeError(name + " 未完成，请查看 " + str(log_dir / (name + ".log")))
 
     def pg_ready():
-        return (
-            subprocess.run(
-                [
-                    PG / "pg_isready.exe",
-                    "-h",
-                    "127.0.0.1",
-                    "-p",
-                    str(pg_port),
-                    "-U",
-                    "radar",
-                    "-d",
-                    "postgres",
-                ],
-                capture_output=True,
-                creationflags=HIDDEN,
-            ).returncode
-            == 0
-        )
+        import psycopg
+
+        try:
+            with psycopg.connect(
+                host="127.0.0.1", port=pg_port, dbname="postgres", user="radar",
+                password=creds["db"], connect_timeout=1,
+            ):
+                return True
+        except psycopg.OperationalError as exc:
+            if exc.sqlstate == "28P01":
+                raise
+            return False
+
+    http = httpx.Client(timeout=2, trust_env=False)
 
     def url_ok(url):
         try:
-            return httpx.get(url, timeout=2, trust_env=False).is_success
+            return http.get(url).is_success
         except httpx.RequestError:
             return False
 
@@ -372,8 +463,8 @@ def supervise(data, state, parent, restore_backup=None):
             "postgres", [PG / "postgres.exe", "-D", cluster, "-h", "127.0.0.1", "-p", str(pg_port),
                          "-c", "timezone=UTC"]
         )
-        wait_for(pg_ready, pg, stopping)
         if restore_backup is not None:
+            wait_for(pg_ready, pg, stopping)
             stage("正在将备份恢复到新资料目录")
             run_step(
                 "restore",
@@ -401,7 +492,9 @@ def supervise(data, state, parent, restore_backup=None):
             except (ConnectionError, TimeoutError):
                 return False
 
+        wait_for(pg_ready, pg, stopping)
         wait_for(redis_ready, redis, stopping)
+        checkpoint("storage_ready")
         stage("正在检查资料库版本")
         import psycopg
         from alembic.script import ScriptDirectory
@@ -463,6 +556,7 @@ def supervise(data, state, parent, restore_backup=None):
                 pending.unlink(missing_ok=True)
         if revision != head:
             run_step("migration", [*python, "migrate"], 240)
+        checkpoint("schema_ready")
         from app.core.config import get_settings
 
         model_config = get_settings()
@@ -474,128 +568,109 @@ def supervise(data, state, parent, restore_backup=None):
             port = ports(1)[0]
             managed = f"http://127.0.0.1:{port}"
             os.environ["OLLAMA_BASE_URL"] = managed
-            # Keep the model storage outside the install directory through upgrades.
-            ollama = start(
-                "ollama",
-                [ROOT / "ollama/ollama.exe", "serve"],
-                extra={
-                    "OLLAMA_HOST": managed,
-                    "OLLAMA_MODELS": str(storage),
-                    "OLLAMA_NOPRUNE": "true",
-                    "OLLAMA_MAX_LOADED_MODELS": "1",
-                    "OLLAMA_NUM_PARALLEL": "1",
-                },
-            )
-            wait_for(lambda: url_ok(managed + "/api/version"), ollama, stopping)
             os.environ["PERSONARADAR_MODEL_ENGINE"] = "bundled"
             os.environ["PERSONARADAR_MODEL_STORAGE"] = str(storage)
         else:
             os.environ["PERSONARADAR_MODEL_ENGINE"] = "system"
             os.environ.pop("PERSONARADAR_MODEL_STORAGE", None)
         os.environ["PERSONARADAR_MODEL_HOST"] = os.environ["OLLAMA_BASE_URL"]
-        from sqlalchemy import select
-        from app.db.models import JobRun, JobStatus
-        from app.db.models_zotero import ZoteroExport
-        from app.db.session import SessionLocal
-        from app.services.jobs import mark_job_failed
-        from app.services.single_user import LOCAL_CHAT
-        from app.services.zotero_export import mark_export_interrupted
-
-        # The exclusive workspace lock is held and there are no workers yet.
-        with SessionLocal.begin() as session:
-            interrupted = list(
-                session.scalars(
-                    select(JobRun).where(
-                        JobRun.kind == "radar_scan",
-                        JobRun.chat_id == LOCAL_CHAT,
-                        JobRun.status == JobStatus.RUNNING,
-                        JobRun.result["papers"]["status"].as_string().is_distinct_from("prepared"),
-                    )
-                )
-            )
-            if interrupted:
-                children = session.scalars(
-                    select(JobRun).where(
-                        JobRun.parameters["scan_id"]
-                        .as_string()
-                        .in_([job.id for job in interrupted]),
-                        JobRun.chat_id == LOCAL_CHAT,
-                        JobRun.status == JobStatus.RUNNING,
-                    )
-                )
-                for job in [*interrupted, *children]:
-                    mark_job_failed(
-                        job, "上次工作台退出时扫描中断。已保存的论文可继续阅读，可以重新扫描。"
-                    )
-                from app.workers.tasks import personalized_lock_key
-
-                r.delete(personalized_lock_key(LOCAL_CHAT))
-            translations = session.scalars(
-                select(JobRun).where(
-                    JobRun.kind == "abstract_translation",
-                    JobRun.chat_id == LOCAL_CHAT,
-                    JobRun.status == JobStatus.RUNNING,
-                )
-            )
-            for job in translations:
-                mark_job_failed(job, "上次退出工作台时翻译中断，请重试。")
-            interrupted_news = session.scalars(select(JobRun).where(
-                JobRun.kind.in_(("desktop_news_digest", "desktop_news_realtime")),
-                JobRun.status == JobStatus.RUNNING,
-                JobRun.result["desktop_stage"].as_string().is_distinct_from("prepared"),
-            ))
-            for job in interrupted_news:
-                mark_job_failed(job, "上次退出时资讯处理中断，将按计划重试。")
-            for export in session.scalars(select(ZoteroExport).where(
-                ZoteroExport.status == "running"
-            )):
-                mark_export_interrupted(
-                    export, "worker_interrupted", "上次退出时 Zotero 入库中断，重试可继续补写。"
-                )
         stage("正在连接论文工作台")
         api = start("api", [*python, "api"])
-        worker = start("worker", [*python, "worker"])
-        interactive_worker = start("interactive", [*python, "interactive"])
-        news_worker = start("news", [*python, "news"])
+        checkpoint("api_spawned")
         wait_for(lambda: url_ok(base + "/ready"), api, stopping, 150)
-        from app.workers.celery_app import celery_app
+        checkpoint("reading_ready")
 
-        target = os.environ["PERSONARADAR_WORKER"]
-        wait_for(
-            lambda: (celery_app.control.inspect(destination=[target], timeout=1).ping() or {}).get(
-                target
-            ),
-            worker,
-            stopping,
-            150,
-        )
-        interactive_target = "interactive-" + target
-        wait_for(
-            lambda: (celery_app.control.inspect(destination=[interactive_target], timeout=1)
-                     .ping() or {}).get(interactive_target),
-            interactive_worker, stopping, 150,
-        )
-        news_target = "news-" + target
-        wait_for(
-            lambda: (celery_app.control.inspect(destination=[news_target], timeout=1)
-                     .ping() or {}).get(news_target),
-            news_worker, stopping, 150,
-        )
-        start("beat", [*python, "beat"])
-        atomic_json(
-            state,
-            {
-                "phase": "ready",
-                "detail": "工作台已就绪",
-                "base": base,
+        roles = ("worker", "interactive", "news")
+        services = dict.fromkeys((*roles, "model", "beat"), "starting")
+        service_deadlines = {}
+
+        def start_background(role):
+            try:
+                marker = log_dir / f"ready-{api_port}-{role}.tmp"
+                marker.unlink(missing_ok=True)
+                service_markers[role] = marker
+                start(role, [*python, role], extra={"PERSONARADAR_SERVICE_READY": str(marker)})
+                service_deadlines[role] = time.monotonic() + 150
+            except OSError:
+                LOG.exception("Could not start %s", role)
+                services[role] = "failed"
+
+        def publish():
+            background = "starting" if "starting" in services.values() else (
+                "degraded" if "failed" in services.values() else "ready"
+            )
+            detail = {
+                "starting": "资料已可阅读，后台任务正在启动",
+                "degraded": "资料已可阅读，部分后台服务未就绪",
+                "ready": "工作台已就绪",
+            }[background]
+            atomic_json(state, {
+                "phase": "ready", "detail": detail, "base": base,
                 "model_host": os.environ["OLLAMA_BASE_URL"],
                 "engine": os.environ["PERSONARADAR_MODEL_ENGINE"],
-            },
-        )
+                "services": services, "background_status": background,
+                "startup_timings": timings,
+            })
+
+        publish()
+        if storage is None:
+            services["model"] = "ready"
+        else:
+            try:
+                start("ollama", [ROOT / "ollama/ollama.exe", "serve"], extra={
+                    "OLLAMA_HOST": managed, "OLLAMA_MODELS": str(storage), "OLLAMA_NOPRUNE": "true",
+                    "OLLAMA_MAX_LOADED_MODELS": "1", "OLLAMA_NUM_PARALLEL": "1",
+                })
+                service_deadlines["model"] = time.monotonic() + 150
+            except OSError:
+                LOG.exception("Could not start the bundled model service")
+                services["model"] = "failed"
+
+        recovered = False
+        try:
+            # Repair previous tasks before allowing any worker to claim new ones.
+            recover_workspace(r)
+            recovered = True
+        except Exception:
+            LOG.exception("Could not recover the desktop task queues")
+            services.update(dict.fromkeys((*roles, "beat"), "failed"))
+            publish()
+        if recovered and not stopping():
+            for role in roles:
+                start_background(role)
+        publish()
+
         while not stopping():
-            for name in ("postgres", "redis", "api", "worker", "interactive", "news", "beat", "ollama"):
-                if name in handles and handles[name].poll() is not None:
+            for name in ("postgres", "redis", "api"):
+                if handles[name].poll() is not None:
                     raise RuntimeError(f"{name} 已停止，请重新启动工作台")
+            previous = services.copy()
+            for service in (*roles, "model", "beat"):
+                proc = handles.get("ollama" if service == "model" else service)
+                if proc and proc.poll() is not None:
+                    services[service] = "failed"
+                elif proc and services[service] in ("starting", "failed"):
+                    if service == "model":
+                        available = url_ok(os.environ["OLLAMA_BASE_URL"] + "/api/version")
+                    else:
+                        marker = service_markers.get(service)
+                        available = marker is not None and marker.is_file()
+                    if available:
+                        services[service] = "ready"
+                        checkpoint(service + "_ready")
+                    elif time.monotonic() >= service_deadlines[service]:
+                        services[service] = "failed"
+
+            if ("beat" not in handles and services["beat"] == "starting"
+                and all(services[role] != "starting" for role in roles)):
+                if any(services[role] == "ready" for role in roles):
+                    start_background("beat")
+                else:
+                    services["beat"] = "failed"
+            if previous != services:
+                if "starting" not in services.values() and "background_settled" not in timings:
+                    checkpoint("background_settled")
+                publish()
             time.sleep(0.6)
     finally:
         if "beat" in handles and handles["beat"].poll() is None:
@@ -630,6 +705,9 @@ def supervise(data, state, parent, restore_backup=None):
             )
         for stream in files:
             stream.close()
+        http.close()
+        for marker in service_markers.values():
+            marker.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

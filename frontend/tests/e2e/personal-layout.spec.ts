@@ -1,11 +1,11 @@
 import { expect, test, type Page } from '@playwright/test'
 
 // Local, synthetic responses keep these checks independent of anyone's research library.
-async function setup(page: Page, legacy = '', responses: Record<string, unknown> = {}) {
-  await page.addInitScript(() => {
+async function setup(page: Page, legacy = '', responses: Record<string, unknown> = {}, runtime = {}) {
+  await page.addInitScript((runtime) => {
     window.__TAURI_INTERNALS__ = { invoke: async <T,>(cmd: string) =>
-      (cmd === 'desktop_runtime' ? { phase: 'ready', base: location.origin } : false) as T }
-  })
+      (cmd === 'desktop_runtime' ? { phase: 'ready', base: location.origin, ...runtime } : false) as T }
+  }, runtime)
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
     const data: Record<string, unknown> = {
@@ -134,6 +134,22 @@ test('news without a feed summary fetches the introduction only on request', asy
   await page.keyboard.press('Escape')
   await expect(page.getByRole('button', { name: '查看详情' })).toBeFocused()
   expect(requests).toBe(2)
+})
+
+test('saved news can be read while its background services are unavailable', async ({ page }) => {
+  const item = { id: 7, title: '已保存资讯', source: 'AIHOT 精选', summary: '可离线读取的来源摘要。',
+    url: 'https://example.org/news', published_at: '2026-12-03T02:00:00Z', read_at: null,
+    feedback: null, topics: [], ai_summary: null, can_summarize: true }
+  await setup(page, '', {
+    '/api/member/radar/delivery/news': { items: [item], has_more: false, topics: [] },
+    '/api/member/radar/delivery/news/7/summary': { status: 'idle' },
+  }, { background_status: 'degraded', services: { news: 'failed', interactive: 'failed' } })
+  await page.goto('/?tab=news')
+  await expect(page.getByRole('button', { name: '立即检查' })).toBeDisabled()
+  await page.getByRole('button', { name: '查看完整摘要' }).click()
+  const detail = page.getByRole('dialog')
+  await expect(detail).toContainText(item.summary)
+  await expect(detail.getByRole('button', { name: '生成 AI 简摘' })).toBeDisabled()
 })
 
 test('paper history skips the homepage cutoff', async ({ page }) => {

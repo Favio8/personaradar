@@ -49,7 +49,7 @@ def make_comment(**overrides: Any) -> PaperComment:
 
 def test_submit_comment_requires_own_recommendation() -> None:
     session = portal_session(scalar_results=[make_profile(11, "chat_a"), None])
-    with patch("app.api.routes.member_portal.enqueue_process_comment") as enqueue:
+    with patch("app.workers.tasks.enqueue_process_comment") as enqueue:
         response = run_request(
             session,
             "POST",
@@ -86,7 +86,7 @@ def test_submit_comment_rejects_duplicate_content() -> None:
     session = portal_session(
         scalar_results=[make_profile(11, "chat_a"), rec, 5],
     )
-    with patch("app.api.routes.member_portal.enqueue_process_comment") as enqueue:
+    with patch("app.workers.tasks.enqueue_process_comment") as enqueue:
         response = run_request(
             session,
             "POST",
@@ -104,7 +104,7 @@ def test_submit_comment_stores_content_and_enqueues_analysis() -> None:
         scalar_results=[make_profile(11, "chat_a"), rec, None],
     )
     with patch(
-        "app.api.routes.member_portal.enqueue_process_comment", return_value="task-1"
+        "app.workers.tasks.enqueue_process_comment", return_value="task-1"
     ) as enqueue:
         response = run_request(
             session,

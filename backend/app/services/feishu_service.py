@@ -4,15 +4,6 @@ import time
 from collections.abc import Callable
 from uuid import uuid4
 
-import lark_oapi as lark
-from lark_oapi.api.im.v1 import (
-    CreateMessageRequest,
-    CreateMessageRequestBody,
-    GetChatMembersRequest,
-    ReplyMessageRequest,
-    ReplyMessageRequestBody,
-)
-
 from app.core.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -43,6 +34,9 @@ class FeishuService:
             raise FeishuApiError("Feishu delivery is disabled in single-user mode")
         if not config.feishu_app_id or not config.feishu_app_secret.get_secret_value():
             raise FeishuApiError("FEISHU_APP_ID and FEISHU_APP_SECRET are required")
+        # Local workspaces can use the same task modules without importing the Feishu SDK.
+        import lark_oapi as lark
+
         self._client = (
             lark.Client.builder()
             .app_id(config.feishu_app_id)
@@ -89,6 +83,8 @@ class FeishuService:
         raise last_error
 
     def reply_text(self, message_id: str, text: str) -> str | None:
+        from lark_oapi.api.im.v1 import ReplyMessageRequest, ReplyMessageRequestBody
+
         body = (
             ReplyMessageRequestBody.builder()
             .msg_type("text")
@@ -108,6 +104,8 @@ class FeishuService:
         *,
         request_id: str | None = None,
     ) -> str | None:
+        from lark_oapi.api.im.v1 import CreateMessageRequest, CreateMessageRequestBody
+
         body = (
             CreateMessageRequestBody.builder()
             .receive_id(chat_id)
@@ -135,6 +133,8 @@ class FeishuService:
         Requires the app to be visible to the user (availability scope in the
         Feishu admin console); otherwise the API call fails.
         """
+        from lark_oapi.api.im.v1 import CreateMessageRequest, CreateMessageRequestBody
+
         body = (
             CreateMessageRequestBody.builder()
             .receive_id(open_id)
@@ -156,6 +156,8 @@ class FeishuService:
         ``name`` is the member's in-chat display name (group nickname when set,
         otherwise the Feishu profile name). Requires the bot to be in the chat.
         """
+        from lark_oapi.api.im.v1 import GetChatMembersRequest
+
         members: list[dict[str, str | None]] = []
         page_token: str | None = None
         while True:
@@ -181,6 +183,8 @@ class FeishuService:
         return members
 
     def send_text(self, chat_id: str, text: str) -> str | None:
+        from lark_oapi.api.im.v1 import CreateMessageRequest, CreateMessageRequestBody
+
         body = (
             CreateMessageRequestBody.builder()
             .receive_id(chat_id)

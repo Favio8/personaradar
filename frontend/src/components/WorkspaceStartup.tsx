@@ -3,19 +3,23 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { Alert, App, Button, Space, Spin, Typography } from 'antd'
 import { isTauriDesktop, readRuntimeStatus, openWorkspaceLogs } from '../desktopBridge'
 import DesktopControls from './DesktopControls'
+import { WorkspaceRuntime } from './workspaceRuntime'
 
 export default function WorkspaceStartup({ children }: { children: ReactNode }) {
   const desktop = isTauriDesktop()
   const { message } = App.useApp()
   const runtime = useQuery({
     queryKey: ['desktop-runtime'], queryFn: readRuntimeStatus, enabled: desktop, retry: false,
-    refetchInterval: q => q.state.data?.phase === 'ready' ? 5000 : q.state.data?.phase === 'external' ? false : 900,
+    refetchInterval: q => q.state.data?.phase === 'external' ? false
+      : q.state.data?.phase === 'ready' && q.state.data.background_status !== 'starting' ? 5000 : 500,
   })
   const retry = useMutation({
     mutationFn: () => window.__TAURI_INTERNALS__!.invoke('restart_workspace'),
     onSettled: () => runtime.refetch(),
   })
-  if (!desktop || runtime.data?.phase === 'ready' || runtime.data?.phase === 'external') return children
+  if (!desktop || runtime.data?.phase === 'ready' || runtime.data?.phase === 'external') {
+    return <WorkspaceRuntime.Provider value={runtime.data}>{children}</WorkspaceRuntime.Provider>
+  }
   const failed = runtime.data?.phase === 'failed' || runtime.isError
   return <><DesktopControls /><main className="desktop-startup">
     <Typography.Title level={2}>PersonaRadar</Typography.Title>
