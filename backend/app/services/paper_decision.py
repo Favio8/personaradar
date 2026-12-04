@@ -3,9 +3,10 @@
 import re
 import unicodedata
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from app.core.config import Settings
 from app.db.models import MemberProfile, Paper
@@ -15,7 +16,7 @@ from app.services import paper_documents
 from app.services.llm_service import LlmConfigurationError, LlmService, LlmUnavailableError
 from app.services.profile_learning import build_context_keywords
 
-DECISION_POLICY_VERSION = "minicpm-decision-v2"
+DECISION_POLICY_VERSION = "minicpm-decision-v3"
 MUST_READ_THRESHOLD = 80
 DAILY_DIGEST_THRESHOLD = 65
 
@@ -24,6 +25,23 @@ class VisualInspection(BaseModel):
     sufficient: StrictBool
     reason: str
     evidence: list[EvidenceItem]
+
+
+class VisualFollowup(BaseModel):
+    action: Literal["inspect_page", "stop"]
+    page: StrictInt | None
+    reason: str = Field(max_length=280)
+
+
+def uses_visual_followup(settings: Settings) -> bool:
+    """Enable the single-model review path when both roles use local MiniCPM-V 4.7."""
+    tag = settings.minicpm_vision_model.strip()
+    return (
+        settings.llm_provider == "ollama"
+        and tag == settings.minicpm_text_model.strip()
+        and tag.partition(":")[0] == "openbmb/minicpm-v4.7"
+        and urlsplit(settings.ollama_base_url).hostname in {"127.0.0.1", "localhost", "::1"}
+    )
 
 
 class CriticResult(BaseModel):
@@ -90,9 +108,60 @@ def inspect_visual_evidence(
     )
 
 
+def inspect_with_followup(
+    llm: LlmService,
+    paper: Paper,
+    pdf_bytes: bytes | None,
+    pages: list[int],
+    page_limit: int | None,
+    trace: list[dict[str, Any]],
+) -> tuple[list[EvidenceItem], str, str | None]:
+    selected = list(dict.fromkeys(
+        page for page in pages if page >= 1 and (page_limit is None or page <= page_limit)
+    ))[:3]
+    if not pdf_bytes or not selected:
+        return [], "未提供可核查的 PDF 图表页。", None
+
+    overview: dict[str, Any] = {"stage": "overview", "pages": selected}
+    trace.append(overview)
+    thumbs = paper_documents.page_images(pdf_bytes, selected, max_side=640)
+    plan = VisualFollowup.model_validate(llm.plan_visual_followup(
+        paper_title=paper.title, pages=selected, images=thumbs,
+    ))
+    model = llm.last_call_metadata.get("model") or llm.model_in_use(vision=True)
+    overview.update(model=model, action=plan.action, reason=plan.reason)
+    if plan.action == "stop":
+        return [], plan.reason or "概览中缺少可核查的图表数据。", model
+    if plan.page is None or plan.page not in selected:
+        overview.update(outcome="invalid_page")
+        return [], "补查页超出已提供的候选页。", model
+
+    overview["target_page"] = plan.page
+    followup: dict[str, Any] = {"stage": "followup", "pages": [plan.page]}
+    trace.append(followup)
+    items, reason, inspection_model = inspect_visual_evidence(llm, paper, pdf_bytes, [plan.page])
+    followup.update(
+        model=inspection_model, outcome="confirmed" if items else "insufficient", reason=reason,
+    )
+    if items:
+        followup["observations"] = [item.model_dump() for item in items]
+    return items, reason, inspection_model
+
+
 def _negative_match(keywords: list[str], corpus: str) -> bool:
     folded = corpus.casefold()
     return any(word.strip() and word.strip().casefold() in folded for word in keywords)
+
+
+def _plain_text(value: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", value).split())
+
+
+def _quote_excerpt(abstract: str, item: EvidenceItem) -> str:
+    source = _plain_text(abstract)
+    quote = _plain_text(item.observed)
+    index = source.casefold().find(quote.casefold())
+    return source[max(0, index - 200):index + len(quote) + 200] if quote and index >= 0 else ""
 
 
 def validate_decision_gates(
@@ -216,6 +285,14 @@ def evaluate_paper_decision(
     vision_retryable = False
     abstract_evidence = list(base.evidence)
     checked_results: list[str] = []
+    followup_enabled = uses_visual_followup(settings)
+    visual_review: list[dict[str, Any]] = []
+    checked_figures: list[EvidenceItem] = []
+    if followup_enabled:
+        abstract_evidence = [
+            item for item in abstract_evidence if _quote_excerpt(paper.abstract or "", item)
+        ]
+        base.evidence = abstract_evidence.copy()
     if tier == "must_read" and threshold <= base.raw_relevance < MUST_READ_THRESHOLD:
         tier = "daily_digest"
         downgrade_reason = "相关性达到速览门槛，未达到精读门槛"
@@ -223,9 +300,11 @@ def evaluate_paper_decision(
         tier = "daily_digest" if base.evidence else "discard"
         downgrade_reason = "本轮优先核查更相关的论文，当前仅使用摘要证据"
     if (
-        tier == "must_read"
+        (tier == "must_read" or (followup_enabled and tier == "daily_digest" and abstract_evidence))
+        and allow_deep
         and base.raw_relevance >= max(threshold, MUST_READ_THRESHOLD)
         and not _negative_match(negatives, corpus)
+        and not (followup_enabled and (withdrawn or duplicate))
     ):
         failure = None
         if load_pdf and pdf_bytes is None:
@@ -238,23 +317,66 @@ def evaluate_paper_decision(
                 failure = str(exc)
         pages = visual_pages or []
         try:
-            items, note, vision_model = inspect_visual_evidence(llm, paper, pdf_bytes, pages)
+            if followup_enabled:
+                items, note, vision_model = inspect_with_followup(
+                    llm, paper, pdf_bytes, pages, max_pdf_pages, visual_review,
+                )
+            else:
+                items, note, vision_model = inspect_visual_evidence(llm, paper, pdf_bytes, pages)
         except LlmUnavailableError:
             items, note = [], "视觉服务暂不可用，可重新扫描"
             vision_retryable = True
+            if visual_review:
+                visual_review[-1].update(outcome="unavailable", reason=note)
         except (LlmConfigurationError, ValueError):
             items, note = [], "当前视觉模型未能完成核查"
+            if visual_review:
+                visual_review[-1].update(outcome="failed", reason=note)
         note = failure or note
         if items:
             allowed["document-1"] = max_pdf_pages if max_pdf_pages is not None else max(pages)
             base.evidence.extend(items)
             checked_results = [item.observed for item in items]
+            if followup_enabled:
+                checked_figures = items
+                tier = "must_read"
+                item = items[0]
+                base.must_read_reason = f"第 {item.page} 页 {item.locator} 有可核查的实验读数。"
         else:
             tier = "daily_digest" if base.evidence else "discard"
             outcome = "降级为每日速览" if tier == "daily_digest" else "缺少摘要依据，已丢弃"
             downgrade_reason = f"PDF 图表证据不足，{outcome}。{note}"
+    if followup_enabled:
+        # This path presents source quotations and corroborated readings only.
+        base.summary_zh = (
+            f"摘要原文摘录：{abstract_evidence[0].observed}"
+            if abstract_evidence else "请查看已核对的原文图表。"
+        )
+        base.core_method = ""
+        base.key_results = checked_results
+        if tier != "must_read":
+            base.must_read_reason = ""
+            if not abstract_evidence:
+                tier = "discard"
+
     def review(tier: str) -> CriticResult:
         nonlocal critic_model
+        if followup_enabled:
+            if tier == "must_read" and pdf_bytes and checked_figures:
+                figure = checked_figures[0]
+                assert figure.page is not None
+                text = paper_documents.visible_page_text(pdf_bytes, [figure.page])
+                excerpt = text.get(figure.page, "")[:4500]
+                observation = figure.observed
+            elif abstract_evidence:
+                quote = abstract_evidence[0]
+                excerpt = _quote_excerpt(paper.abstract or "", quote)
+                observation = quote.observed
+            else:
+                return CriticResult(critic_passed=False, critic_reason="没有可核对的原文依据")
+            result = llm.critic_grounded_evidence(excerpt=excerpt, observations=[observation])
+            critic_model = llm.last_call_metadata.get("model") or llm.model_in_use()
+            return CriticResult.model_validate(result)
         verdict = CriticResult.model_validate(
             llm.critic_paper_decision(
                 {
@@ -322,4 +444,5 @@ def evaluate_paper_decision(
         "deliverable": deliverable,
         "gate_reasons": reasons,
         "decision": decision.model_dump(),
+        **({"visual_review": visual_review} if visual_review else {}),
     }

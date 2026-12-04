@@ -96,6 +96,8 @@ $env:MINICPM_TEXT_MODEL = 'openbmb/minicpm-v4.7:1b'
 $env:MINICPM_VISION_MODEL = 'openbmb/minicpm-v4.7:1b'
 ```
 
+当两项模型都指向本机 Ollama 的 MiniCPM-V 4.7 时，高相关候选可在速览初判后继续检查 PDF。模型从页面概览选择一页补查，或在证据不足时停止。补查读取所选页的清晰图像，交付内容采用原文摘录和经交叉校验的读数，模型基于对应原文核对这些证据。论文详情和验收输出会记录概览决定、目标页和补查结果。
+
 ## 单人飞书通知
 
 | 模式 | 配置与验收 |

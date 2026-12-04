@@ -596,6 +596,15 @@ export interface PaperDecisionSnapshot {
   downgrade_reason: string | null
   deliverable: boolean
   gate_reasons: string[]
+  visual_review?: {
+    stage: 'overview' | 'followup'
+    pages: number[]
+    model?: string
+    action?: 'inspect_page' | 'stop'
+    target_page?: number
+    outcome?: 'confirmed' | 'insufficient' | 'invalid_page' | 'unavailable' | 'failed'
+    reason?: string
+  }[]
   decision: PaperDecisionBody
 }
 

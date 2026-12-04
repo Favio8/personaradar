@@ -67,15 +67,20 @@ def llm(monkeypatch):
         "evidence": [table()],
     }
     service.critic_paper_decision.return_value = {"critic_passed": True, "critic_reason": "有依据"}
+    service.critic_grounded_evidence.return_value = {
+        "critic_passed": True, "critic_reason": "有依据",
+    }
     return service
 
 
 def evaluate(service, **kwargs):
+    paper = make_paper(1, "Event cameras")
+    paper.abstract = "Method A uses event cameras."
     return evaluate_paper_decision(
         service,
-        paper=make_paper(1, "Event cameras"),
+        paper=paper,
         profile=make_profile(1, "group"),
-        settings=Settings(_env_file=None),
+        settings=kwargs.pop("settings", Settings(_env_file=None)),
         profile_version="v1",
         raw_relevance=88,
         summary_zh="摘要",
@@ -127,6 +132,75 @@ def test_abstract_tiers(llm, tier):
         assert not delivery_allowed(
             Mock(), Mock(), Mock(), Mock(), [], combined_evidence={"decision_snapshot": result}
         )
+
+
+def single_v47() -> Settings:
+    tag = "openbmb/minicpm-v4.7:1b"
+    return Settings(_env_file=None, llm_provider="ollama", minicpm_text_model=tag,
+                    minicpm_vision_model=tag, ollama_base_url="http://127.0.0.1:11434")
+
+
+def test_v47_can_promote_digest_after_one_model_selected_followup(llm):
+    llm.assess_paper_decision.return_value["tier"] = "daily_digest"
+    llm.plan_visual_followup.return_value = {
+        "action": "inspect_page", "page": 8, "reason": "有可辨认的数据行",
+    }
+    with patch(
+        "app.services.paper_documents.page_images", side_effect=[["thumbnail"], ["detail"]],
+    ) as render:
+        result = evaluate(llm, settings=single_v47(), pdf_bytes=b"pdf", visual_pages=[8])
+    assert result["deliverable"] and result["decision"]["tier"] == "must_read"
+    assert render.call_args_list[0].kwargs == {"max_side": 640}
+    assert render.call_count == 2
+    assert llm.inspect_paper_visuals.call_args.kwargs["images"] == ["detail"]
+    assert result["visual_review"][0]["target_page"] == 8
+    assert result["visual_review"][1]["outcome"] == "confirmed"
+    assert llm.critic_grounded_evidence.call_args.kwargs["observations"] == [table()["observed"]]
+    assert "8 ms" in llm.critic_grounded_evidence.call_args.kwargs["excerpt"]
+    assert result["decision"]["key_results"] == [table()["observed"]]
+
+
+@pytest.mark.parametrize("action,page", [("stop", None), ("inspect_page", 9)])
+def test_v47_followup_respects_stop_and_page_allowlist(llm, action, page):
+    llm.assess_paper_decision.return_value["tier"] = "daily_digest"
+    llm.plan_visual_followup.return_value = {"action": action, "page": page, "reason": "证据不足"}
+    with patch("app.services.paper_documents.page_images", return_value=["thumbnail"]):
+        result = evaluate(llm, settings=single_v47(), pdf_bytes=b"pdf", visual_pages=[8])
+    llm.inspect_paper_visuals.assert_not_called()
+    assert result["decision"]["tier"] == "daily_digest"
+    assert result["decision"]["evidence"] == [abstract()]
+    assert result["visual_review"][0]["action"] == action
+
+
+def test_v47_does_not_promote_unconfirmed_reading(llm):
+    llm.assess_paper_decision.return_value["tier"] = "daily_digest"
+    llm.plan_visual_followup.return_value = {
+        "action": "inspect_page", "page": 8, "reason": "补读数据行",
+    }
+    llm.inspect_paper_visuals.return_value["evidence"][0]["observed"] = "Method A · Latency = 99.9"
+    with patch("app.services.paper_documents.page_images", return_value=["png"]):
+        result = evaluate(llm, settings=single_v47(), pdf_bytes=b"pdf", visual_pages=[8])
+    assert result["decision"]["tier"] == "daily_digest"
+    assert result["visual_review"][1]["outcome"] == "insufficient"
+    assert result["decision"]["evidence"] == [abstract()]
+
+
+def test_v47_discards_a_digest_with_no_verbatim_abstract_evidence(llm):
+    draft = llm.assess_paper_decision.return_value
+    draft["tier"] = "daily_digest"
+    draft["evidence"] = [dict(abstract(), observed="Invented observation")]
+    result = evaluate(llm, settings=single_v47(), pdf_bytes=b"pdf", visual_pages=[8])
+    assert result["decision"]["tier"] == "discard" and not result["deliverable"]
+    assert result["decision"]["evidence"] == []
+    llm.plan_visual_followup.assert_not_called()
+
+
+@pytest.mark.parametrize("reply", [{"verdict": "maybe"}, {"verdict": True}])
+def test_grounded_critic_rejects_invalid_verdicts(reply):
+    service = object.__new__(LlmService)
+    service._json_completion = Mock(return_value=reply)
+    with pytest.raises(ValueError, match="Invalid grounded evidence review"):
+        service.critic_grounded_evidence(excerpt="Literal excerpt", observations=["Literal"])
 
 
 @pytest.mark.parametrize("passed,results", [(False, ["measured"]), (True, [])])

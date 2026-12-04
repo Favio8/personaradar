@@ -579,6 +579,16 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
                       <span>{ev.observed}</span>
                     </li>)}</ul>
                   </div>}
+                  {!!snapshot.visual_review?.length && <details>
+                    <summary className="ink-label">图表核查过程</summary>
+                    <ol className="radar-detail-list">{snapshot.visual_review.map(step => <li key={step.stage}>
+                      <strong>{step.stage === 'overview' ? '检查页面概览' : '补查图表'} · 第 {step.pages.join('、')} 页</strong>
+                      {step.target_page && <span> · 选中第 {step.target_page} 页补查</span>}
+                      {step.action === 'stop' && <span> · 停止补查</span>}
+                      {step.outcome === 'confirmed' && <span> · 已核对读数</span>}
+                      {step.reason && <p>{step.reason}</p>}
+                    </li>)}</ol>
+                  </details>}
                   <div className="ink-critic">
                     {decision.critic_reason && <span><span className="ink-label">质检理由</span>{decision.critic_reason}</span>}
                     {formatDecisionModels(snapshot).map(model => <code key={model} className="ink-model-tag">{model}</code>)}

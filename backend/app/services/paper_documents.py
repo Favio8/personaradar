@@ -286,7 +286,7 @@ def personal_pdf(session: Session, paper: Paper, settings: Settings) -> tuple[Pa
     return saved, fetched.body
 
 
-def page_images(body: bytes, pages: list[int]) -> list[str]:
+def page_images(body: bytes, pages: list[int], *, max_side: int = 1800) -> list[str]:
     import pypdfium2 as pdfium  # type: ignore[import-untyped]
 
     result: list[str] = []
@@ -294,7 +294,7 @@ def page_images(body: bytes, pages: list[int]) -> list[str]:
         for number in pages:
             page = pdf[number - 1]
             width, height = page.get_size()
-            bitmap = page.render(scale=min(2.4, 1800 / max(1, width, height)))
+            bitmap = page.render(scale=min(2.4, max_side / max(1, width, height)))
             picture = bitmap.to_pil()
             buffer = io.BytesIO()
             picture.save(buffer, format="PNG")

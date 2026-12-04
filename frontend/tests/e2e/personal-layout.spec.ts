@@ -247,7 +247,10 @@ test('long paper cards stay within their pane and save into the selected subcoll
           authors: ['Test Author'], categories: ['LongCategory'.repeat(20)],
           abstract: '长摘要。'.repeat(80), url: 'https://arxiv.org/abs/2601.00012',
         },
-        decision: { decision: {
+        decision: { visual_review: [
+          { stage: 'overview', pages: [8], action: 'inspect_page', target_page: 8 },
+          { stage: 'followup', pages: [8], outcome: 'confirmed', reason: '读数已与可见页面核对。' },
+        ], decision: {
           tier: 'must_read', must_read_reason: reason, summary_zh: '长摘要。'.repeat(80),
           topic_fit: ['LargeLanguageModelMemory'.repeat(20)], key_results: [],
           evidence: [{ locator: 'LongLocator'.repeat(30), observed: '实验观察', page: null }],
@@ -283,6 +286,9 @@ test('long paper cards stay within their pane and save into the selected subcoll
   await expect(card.getByText(reason)).toHaveCount(0)
   await card.getByText('展开详情').click()
   await expect(card.getByText(reason, { exact: false })).toHaveCount(1)
+  await card.getByText('图表核查过程', { exact: true }).click()
+  await expect(card.getByText('选中第 8 页补查', { exact: false })).toBeVisible()
+  await expect(card.getByText('已核对读数', { exact: false })).toBeVisible()
   for (const width of [390, 960, 1440]) {
     await page.setViewportSize({ width, height: 800 })
     await expect.poll(() => page.locator('.radar-body').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)

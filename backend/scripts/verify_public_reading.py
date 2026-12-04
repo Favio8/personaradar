@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.core.config import get_settings  # noqa: E402
 from app.db.models import MemberProfile, Paper  # noqa: E402
 from app.services.llm_service import LlmService  # noqa: E402
-from app.services.paper_decision import evaluate_paper_decision  # noqa: E402
+from app.services.paper_decision import evaluate_paper_decision, uses_visual_followup  # noqa: E402
 
 
 def table_input(path: Path, *, with_rows: bool) -> tuple[str, bytes]:
@@ -77,6 +77,15 @@ def main() -> None:
         and not any(e["page"] for e in hidden["decision"]["evidence"])
     ):
         raise SystemExit("Comparison did not meet the evidence and routing criteria")
+    if uses_visual_followup(settings):
+        steps = complete.get("visual_review", [])
+        if not (
+            len(steps) == 2
+            and steps[0].get("target_page") == 8
+            and steps[1].get("outcome") == "confirmed"
+            and hidden.get("visual_review")
+        ):
+            raise SystemExit("Comparison did not exercise the bounded visual follow-up")
 
 
 if __name__ == "__main__":
