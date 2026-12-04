@@ -3,9 +3,10 @@
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Literal
+from uuid import uuid4
 
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -124,6 +125,10 @@ def claim_notices(session: Session, prefs: DeliveryPreferences) -> list[dict[str
             .where(
                 DesktopNotice.kind.in_(kinds),
                 DesktopNotice.desktop_claimed_at.is_(None),
+                or_(
+                    DesktopNotice.desktop_lease_until.is_(None),
+                    DesktopNotice.desktop_lease_until <= now,
+                ),
                 DesktopNotice.read_at.is_(None),
                 DesktopNotice.created_at >= now - timedelta(hours=1),
             )
@@ -132,8 +137,30 @@ def claim_notices(session: Session, prefs: DeliveryPreferences) -> list[dict[str
             .with_for_update(skip_locked=True)
         )
     )
-    result = [{**notice_payload(row), "reminder_style": prefs.reminder_style} for row in rows]
+    token = uuid4().hex
+    result = [
+        {**notice_payload(row), "reminder_style": prefs.reminder_style, "lease_token": token}
+        for row in rows
+    ]
     for row in rows:
-        row.desktop_claimed_at = now
+        row.desktop_lease_token = token
+        row.desktop_lease_until = now + timedelta(seconds=45)
     session.commit()
     return result
+
+
+def acknowledge_notices(session: Session, token: str, ids: list[int]) -> None:
+    session.execute(
+        update(DesktopNotice)
+        .where(
+            DesktopNotice.id.in_(ids),
+            DesktopNotice.desktop_lease_token == token,
+            DesktopNotice.desktop_claimed_at.is_(None),
+        )
+        .values(
+            desktop_claimed_at=datetime.now(UTC),
+            desktop_lease_token=None,
+            desktop_lease_until=None,
+        )
+    )
+    session.commit()

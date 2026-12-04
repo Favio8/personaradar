@@ -541,6 +541,8 @@ class DesktopNotice(Base):
     )
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     desktop_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    desktop_lease_token: Mapped[str | None] = mapped_column(String(32))
+    desktop_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class DesktopReadingState(Base):

@@ -34,6 +34,7 @@ from app.services.desktop_delivery import (
     SECTION,
     DeliveryInput,
     DeliveryPreferences,
+    acknowledge_notices,
     claim_notices,
     notice_payload,
     read_delivery,
@@ -224,6 +225,17 @@ def notices(_: Local, session: Db) -> dict[str, object]:
 @router.post("/notices/claim")
 def pending_notices(_: Local, session: Db) -> list[dict[str, object]]:
     return claim_notices(session, read_delivery(get_settings()))
+
+
+class NoticeAcknowledgement(BaseModel):
+    lease_token: str = Field(pattern=r"^[0-9a-f]{32}$")
+    ids: list[int] = Field(min_length=1, max_length=100)
+
+
+@router.post("/notices/acknowledge")
+def confirm_notices(payload: NoticeAcknowledgement, _: Local, session: Db) -> dict[str, str]:
+    acknowledge_notices(session, payload.lease_token, payload.ids)
+    return {"status": "acknowledged"}
 
 
 @router.post("/notices/test", status_code=201)

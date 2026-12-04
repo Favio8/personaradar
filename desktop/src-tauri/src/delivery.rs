@@ -14,6 +14,7 @@ struct Notice {
     title: String,
     body: String,
     reminder_style: Option<String>,
+    lease_token: String,
 }
 
 const POPUP: &str = "delivery-popup";
@@ -24,6 +25,9 @@ pub struct Popup {
     target: Option<i64>,
     title: String,
     body: String,
+    lease_token: String,
+    #[serde(skip_serializing)]
+    notice_ids: Vec<i64>,
 }
 
 #[derive(Default)]
@@ -33,6 +37,7 @@ pub struct PopupState(Mutex<Option<Popup>>);
 pub fn desktop_delivery_popup(
     window: WebviewWindow,
     action: Option<String>,
+    lease_token: Option<String>,
 ) -> Result<Option<Popup>, String> {
     if window.label() != POPUP {
         return Err("该操作仅适用于桌面提醒".into());
@@ -51,9 +56,41 @@ pub fn desktop_delivery_popup(
             window.hide().map_err(|_| "无法关闭提醒")?;
             open_inbox(app, payload.as_ref().and_then(|item| item.target));
         }
+        Some("shown") => {
+            if let Some(popup) = payload.as_ref().filter(|item| {
+                lease_token.as_deref() == Some(item.lease_token.as_str())
+                    && window.is_visible().unwrap_or(false)
+            }) {
+                let target = app.clone();
+                let token = popup.lease_token.clone();
+                let ids = popup.notice_ids.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(client) = reqwest::Client::builder()
+                        .no_proxy()
+                        .timeout(Duration::from_secs(6))
+                        .build()
+                    {
+                        acknowledge(&client, &target, &token, &ids).await;
+                    }
+                });
+            }
+        }
         _ => return Err("未知提醒操作".into()),
     }
     Ok(payload)
+}
+
+async fn acknowledge(client: &reqwest::Client, app: &AppHandle, token: &str, ids: &[i64]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(base) = app.state::<super::runtime::Runtime>().api_base() {
+        let _ = client
+            .post(format!("{base}/api/member/radar/delivery/notices/acknowledge"))
+            .json(&serde_json::json!({"lease_token": token, "ids": ids}))
+            .send()
+            .await;
+    }
 }
 
 fn show_overlay(app: &AppHandle, popup: Popup) {
@@ -96,8 +133,9 @@ fn show_overlay(app: &AppHandle, popup: Popup) {
                 let _ = window.set_position(PhysicalPosition::new(x, y));
             }
         }
-        let _ = window.eval("window.dispatchEvent(new Event('personaradar-delivery-popup'))");
-        let _ = window.show();
+        if window.show().is_ok() {
+            let _ = window.eval("window.dispatchEvent(new Event('personaradar-delivery-popup'))");
+        }
     });
     let expires = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -188,6 +226,9 @@ pub fn start(app: &AppHandle) {
             let Ok(jobs) = response.json::<Vec<Notice>>().await else {
                 continue;
             };
+            let Some(token) = jobs.first().map(|job| job.lease_token.clone()) else {
+                continue;
+            };
             if let Some(first) = jobs
                 .first()
                 .filter(|job| job.reminder_style.as_deref() == Some("overlay"))
@@ -197,6 +238,8 @@ pub fn start(app: &AppHandle) {
                     &desktop,
                     Popup {
                         id: first.id,
+                        lease_token: token,
+                        notice_ids: jobs.iter().map(|job| job.id).collect(),
                         target: (!grouped).then_some(first.id),
                         title: if grouped {
                             "PersonaRadar · 新消息".into()
@@ -214,7 +257,8 @@ pub fn start(app: &AppHandle) {
             }
             let realtime_count = jobs.iter().filter(|job| job.kind == "realtime").count();
             let mut grouped = false;
-            for job in jobs {
+            let mut delivered = Vec::new();
+            for job in &jobs {
                 let (title, body) = if job.kind == "realtime" && realtime_count > 1 {
                     if grouped {
                         continue;
@@ -225,7 +269,7 @@ pub fn start(app: &AppHandle) {
                         format!("发现 {realtime_count} 条新资讯，打开消息记录查看。"),
                     )
                 } else {
-                    (format!("PersonaRadar · {}", job.title), job.body)
+                    (format!("PersonaRadar · {}", job.title), job.body.clone())
                 };
                 if desktop
                     .notification()
@@ -237,11 +281,18 @@ pub fn start(app: &AppHandle) {
                         (job.kind != "realtime" || realtime_count == 1).then_some(job.id),
                     )
                     .show()
-                    .is_err()
+                    .is_ok()
                 {
+                    if job.kind == "realtime" && realtime_count > 1 {
+                        delivered.extend(jobs.iter().filter(|j| j.kind == "realtime").map(|j| j.id));
+                    } else {
+                        delivered.push(job.id);
+                    }
+                } else {
                     eprintln!("桌面提醒未能提交，消息仍可在工作台查看");
                 }
             }
+            acknowledge(&client, &desktop, &token, &delivered).await;
         }
     });
 }

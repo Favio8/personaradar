@@ -103,8 +103,10 @@ export function desktopAutostart(enabled?: boolean) {
   return invokeDesktop<boolean>('desktop_autostart', { enabled: enabled ?? null })
 }
 
-export function deliveryPopup(action?: 'open' | 'close') {
-  return invokeDesktop<{ title: string; body: string } | null>('desktop_delivery_popup', { action: action ?? null })
+export function deliveryPopup(action?: 'open' | 'close' | 'shown', leaseToken?: string) {
+  return invokeDesktop<{ title: string; body: string; lease_token: string } | null>(
+    'desktop_delivery_popup', { action: action ?? null, leaseToken: leaseToken ?? null },
+  )
 }
 
 export function trayAction(action: 'open' | 'scan' | 'hide' | 'inbox' | 'quit') {
