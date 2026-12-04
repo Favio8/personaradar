@@ -166,6 +166,64 @@ def test_unavailable_arxiv_search_uses_crossref_even_when_rss_returns_papers():
     assert discovery.source == "goal_plan:arxiv,arxiv_rss,crossref"
     assert {item.external_id for item in discovery.candidates} == {"rss", "doi"}
     assert "HTTP 403" in discovery.errors[0]
+    assert discovery.failed_sources == ("arxiv",)
+
+
+def test_goal_retry_uses_only_the_failed_source():
+    service = PipelineService(
+        Mock(), Settings(_env_file=None), arxiv_service=Mock(), llm_service=Mock()
+    )
+    service._arxiv_rss = Mock()
+    service._arxiv.search.side_effect = RuntimeError("HTTP 429")
+    service._sources["crossref"] = Mock()
+    with patch.object(service, "_shortlist_and_screen", return_value=([], {}, [], 0)):
+        discovery = service._discover_from_goal_plan(
+            plan_for("arxiv", "crossref"), [], 5, retry_sources=["arxiv"]
+        )
+    assert discovery.source == "goal_plan:arxiv"
+    assert discovery.failed_sources == ("arxiv",)
+    service._arxiv_rss.fetch.assert_not_called()
+    service._sources["crossref"].search_window.assert_not_called()
+
+
+def test_legacy_retry_identifies_only_provider_errors_from_the_child_receipt():
+    scan = pending_job()
+    scan.status = JobStatus.COMPLETED
+    scan.result = {
+        "partial": True, "plan": plan_for("arxiv").model_dump(),
+        "papers": {"status": "partial"}, "news": {"status": "skipped"},
+    }
+    session = Mock()
+    session.scalar.return_value = ["arxiv: upstream timeout", "screening: invalid response"]
+    assert radar_scan.failed_paper_sources(session, scan) == ["arxiv"]
+
+
+def test_running_cancellation_preserves_completed_phases(monkeypatch):
+    scan = pending_job(include_news=True)
+    session = Mock()
+    session.scalar.return_value = scan
+    session.scalars.return_value = []
+    paper = JobRun(id="papers")
+    news = JobRun(id="news")
+    monkeypatch.setattr(radar_scan, "create_job", Mock(side_effect=[paper, news]))
+    monkeypatch.setattr(
+        radar_scan, "_cancel_requested",
+        lambda *_args, **_kwargs: scan.status == JobStatus.CANCEL_REQUESTED,
+    )
+    monkeypatch.setattr(
+        radar_scan, "_scan_papers", Mock(return_value={"status": "completed", "published": 2}),
+    )
+
+    def cancel(*_args, **_kwargs):
+        scan.status = JobStatus.CANCEL_REQUESTED
+        raise radar_scan.JobCancelledError()
+
+    monkeypatch.setattr(radar_scan, "_scan_news", cancel)
+    radar_scan.execute_scan(session, Settings(_env_file=None, single_user_mode=True), scan.id)
+    assert radar_scan.scan_status(scan) == "cancelled"
+    assert scan.result["papers"] == {"status": "completed", "published": 2}
+    assert scan.result["news"]["status"] == "cancelled"
+    assert radar_scan.retry_phases(scan) == ["news"]
 
 
 @pytest.mark.parametrize("sources", [("pubmed",), ("arxiv", "crossref"), ("pubmed", "crossref")])

@@ -58,6 +58,30 @@ test('cached titles are plain text and stay visible until the live feed responds
   await expect(page.getByRole('heading', { name: '论文推送' })).toBeVisible()
 })
 
+test('scan history can send a source-only retry from an older scan', async ({ page }) => {
+  const failed = {
+    id: 'old-scan', status: 'partial', goal: '复查论文来源', retryable: true,
+    phases: { papers: { status: 'partial', failed_sources: ['crossref'] }, news: { status: 'skipped' } },
+  }
+  let latest = failed
+  await setup(page, '', { '/api/member/radar/scans': { items: [failed], has_more: false } })
+  await page.route('**/api/member/radar/scans/latest', route => route.fulfill({ json: latest }))
+  const retried = page.waitForRequest(request => request.method() === 'POST'
+    && request.url().endsWith('/api/member/radar/scans/old-scan/retry'))
+  await page.route('**/api/member/radar/scans/old-scan/retry', route => {
+    latest = { ...failed, id: 'retry-scan', status: 'queued', retryable: false }
+    return route.fulfill({ json: latest })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '扫描记录' }).click()
+  const history = page.getByRole('dialog', { name: '扫描记录' })
+  await history.getByRole('button', { name: '查看详情' }).click()
+  await history.getByRole('button', { name: '重试失败来源' }).click()
+  await retried
+  await expect(history).toBeHidden()
+  await expect(page.getByRole('status', { name: '扫描任务' }).getByText('已排队', { exact: true }).first()).toBeVisible()
+})
+
 test('empty profile fills the workspace, with one direction entry and a single scroller', async ({ page }) => {
   await setup(page)
   await page.goto('/profile')

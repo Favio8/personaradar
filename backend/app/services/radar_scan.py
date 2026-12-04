@@ -4,19 +4,27 @@ import hashlib
 import json
 import logging
 import time
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from kombu.exceptions import OperationalError  # type: ignore[import-untyped]
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.redis import get_redis
 from app.db.models import JobRun, JobStatus, MemberRecommendation, Paper, ProfileEvent
-from app.schemas.llm import GoalPlan
-from app.services.jobs import create_job, mark_job_completed, mark_job_failed, mark_job_running
+from app.schemas.llm import ALLOWED_PLAN_SOURCES, GoalPlan
+from app.services.jobs import (
+    JobCancelledError,
+    create_job,
+    mark_job_cancelled,
+    mark_job_completed,
+    mark_job_failed,
+    mark_job_running,
+)
 from app.services.llm_service import LlmService
 from app.services.member_chats import profile_for_open_id
 from app.services.paper_budgets import fingerprint as cache_fingerprint
@@ -28,7 +36,7 @@ SCAN_KIND = "radar_scan"
 QUEUE_TIMEOUT = 600
 SCAN_TIMEOUT = 1500
 PHASES = ("papers", "news")
-ACTIVE_SCAN_STATES = {"queued", "waiting_for_worker", "running", "prepared"}
+ACTIVE_SCAN_STATES = {"queued", "waiting_for_worker", "running", "prepared", "cancel_requested"}
 
 
 def scan_deadline_reached(scan: JobRun) -> bool:
@@ -117,7 +125,7 @@ def scan_status(job: JobRun) -> str:
             return "expired"
         return "prepared"
     if (
-        job.status == JobStatus.RUNNING
+        job.status in {JobStatus.RUNNING, JobStatus.CANCEL_REQUESTED}
         and job.started_at
         and now - job.started_at >= timedelta(seconds=SCAN_TIMEOUT + 60)
     ):
@@ -125,6 +133,41 @@ def scan_status(job: JobRun) -> str:
     if job.status == JobStatus.COMPLETED and (job.result or {}).get("partial"):
         return "partial"
     return job.status
+
+
+def retry_phases(job: JobRun) -> list[str]:
+    status = scan_status(job)
+    if status not in {"failed", "partial", "expired", "cancelled"}:
+        return []
+    allowed = job.parameters.get("retry_phases", PHASES)
+    return [
+        phase for phase in PHASES
+        if phase in allowed
+        and (phase != "news" or job.parameters.get("include_news", True))
+        and (job.result.get(phase) or {}).get("status") not in {"completed", "skipped"}
+    ]
+
+
+def failed_paper_sources(session: Session, job: JobRun) -> list[str]:
+    papers = job.result.get("papers") or {}
+    if "failed_sources" in papers:
+        return list(papers["failed_sources"])
+    if "papers" not in retry_phases(job) or not isinstance(job.result.get("plan"), dict):
+        return []
+    # Older desktop receipts recorded the provider name in the child job errors.
+    errors = session.scalar(
+        select(JobRun.result["errors"])
+        .where(
+            JobRun.kind == "manual_digest",
+            JobRun.parameters["scan_id"].as_string() == job.id,
+        )
+        .order_by(JobRun.created_at.desc(), JobRun.id.desc()).limit(1)
+    )
+    allowed = {*ALLOWED_PLAN_SOURCES, "arxiv_rss"}
+    return sorted({
+        name for error in errors or [] if isinstance(error, str)
+        if (name := error.partition(":")[0]) in allowed
+    })
 
 
 def scan_payload(job: JobRun, session: Session | None = None) -> dict[str, object]:
@@ -147,12 +190,17 @@ def scan_payload(job: JobRun, session: Session | None = None) -> dict[str, objec
         saved = job.result.get(phase)
         default = (
             "skipped"
-            if phase == "news" and not job.parameters.get("include_news", True)
+            if phase not in job.parameters.get("retry_phases", PHASES)
+            or (phase == "news" and not job.parameters.get("include_news", True))
             else "queued"
         )
         phases[phase] = dict(saved) if isinstance(saved, dict) else {"status": default}
         if phase in live_progress:
             phases[phase]["progress"] = live_progress[phase]
+    if session is not None and "failed_sources" not in phases["papers"]:
+        failures = failed_paper_sources(session, job)
+        if failures:
+            phases["papers"]["failed_sources"] = failures
     return {
         "id": job.id,
         "goal": job.parameters.get("goal", ""),
@@ -165,19 +213,38 @@ def scan_payload(job: JobRun, session: Session | None = None) -> dict[str, objec
         "scheduled_for": job.scheduled_for,
         "started_at": job.started_at,
         "finished_at": job.finished_at,
+        "retry_of": job.parameters.get("retry_of"),
+        "retryable": bool(retry_phases(job)),
+        "cancellable": status in ACTIVE_SCAN_STATES - {"cancel_requested"}
+        and all((job.result.get(phase) or {}).get("stage") != "publishing" for phase in PHASES),
         "phases": phases,
         "error": error,
     }
 
 
-def find_scan(session: Session, account_id: int, scan_id: str | None = None) -> JobRun | None:
-    query = select(JobRun).where(
+def _scan_query(account_id: int) -> Select[tuple[JobRun]]:
+    return select(JobRun).where(
         JobRun.kind == SCAN_KIND,
         JobRun.chat_id == LOCAL_CHAT,
         JobRun.parameters["owner_account_id"].as_integer() == account_id,
     )
+
+
+def scan_history(session: Session, account_id: int, limit: int, offset: int) -> list[JobRun]:
+    return list(session.scalars(
+        _scan_query(account_id).order_by(JobRun.created_at.desc(), JobRun.id.desc())
+        .offset(offset).limit(limit),
+    ))
+
+
+def find_scan(
+    session: Session, account_id: int, scan_id: str | None = None, *, lock: bool = False,
+) -> JobRun | None:
+    query = _scan_query(account_id)
     if scan_id is not None:
         query = query.where(JobRun.id == scan_id)
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
     return session.scalar(query.order_by(JobRun.created_at.desc(), JobRun.id.desc()).limit(1))
 
 
@@ -190,13 +257,18 @@ def request_scan(
     profile_snapshot: dict[str, Any] | None = None,
     scheduled_for: datetime | None = None,
     dedupe_key: str | None = None,
+    retry_of: JobRun | None = None,
 ) -> tuple[JobRun, bool]:
     norm_goal = normalize_goal(goal)
     lock_workspace_scans(session)
     latest = find_scan(session, account_id)
     if latest and scan_status(latest) in ACTIVE_SCAN_STATES:
         active_goal = normalize_goal(str(latest.parameters.get("goal") or ""))
-        if active_goal == norm_goal and include_news == latest.parameters.get("include_news", True):
+        if (
+            active_goal == norm_goal
+            and include_news == latest.parameters.get("include_news", True)
+            and latest.parameters.get("retry_of") == (retry_of.id if retry_of else None)
+        ):
             return latest, False
         raise ScanGoalConflictError(active_scan_id=latest.id, active_goal=active_goal)
     job = create_job(
@@ -208,12 +280,57 @@ def request_scan(
             "goal": norm_goal,
             "include_news": include_news,
             "profile_snapshot": profile_snapshot or {},
+            **({
+                "retry_of": retry_of.id,
+                "retry_phases": retry_phases(retry_of),
+                "retry_plan": retry_of.result.get("plan"),
+                "retry_sources": failed_paper_sources(session, retry_of),
+                "retry_feeds": (retry_of.result.get("news") or {}).get("failed_feeds", []),
+                "scheduled_directions": bool(
+                    retry_of.scheduled_for or retry_of.parameters.get("scheduled_directions")
+                ),
+            } if retry_of else {}),
         },
         scheduled_for=scheduled_for,
         dedupe_key=dedupe_key,
     )
     job.celery_task_id = job.id
     return job, True
+
+
+def _cancel_requested(session: Session, scan: JobRun, *, lock: bool = False) -> bool:
+    statement = select(JobRun.status).where(JobRun.id == scan.id)
+    if lock:
+        statement = statement.with_for_update()
+    return session.scalar(statement) in {JobStatus.CANCEL_REQUESTED, JobStatus.CANCELLED}
+
+
+def _begin_publication(session: Session, scan: JobRun, phase: str) -> None:
+    if _cancel_requested(session, scan, lock=True):
+        raise JobCancelledError("Scan cancellation requested")
+    scan.result = {
+        **scan.result, phase: {**scan.result.get(phase, {}), "stage": "publishing"},
+    }
+    session.commit()
+
+
+def finish_cancelled_scan(session: Session, scan: JobRun) -> None:
+    for child in session.scalars(select(JobRun).where(
+        JobRun.parameters["scan_id"].as_string() == scan.id,
+        JobRun.status.in_([JobStatus.PENDING, JobStatus.RUNNING]),
+    )):
+        mark_job_cancelled(child)
+    results = dict(scan.result)
+    for phase in PHASES:
+        saved = results.get(phase) or {}
+        if saved.get("status") in {"completed", "partial", "failed", "skipped"}:
+            continue
+        skipped = phase not in scan.parameters.get("retry_phases", PHASES) or (
+            phase == "news" and not scan.parameters.get("include_news", True)
+        )
+        results[phase] = {**saved, "status": "skipped" if skipped else "cancelled"}
+    scan.result = results
+    mark_job_cancelled(scan)
 
 
 def _scan_papers(
@@ -239,9 +356,9 @@ def _scan_papers(
         snapshot = cast(dict[str, Any], scan.parameters.get("profile_snapshot", {})) if scan else {}
         profile_version = str(snapshot.get("input_version") or "")
         constraints_version = str(snapshot.get("constraints_version") or "")
-        direction_ids = (
-            set(read_delivery(settings).paper_directions) if scan and scan.scheduled_for else set()
-        )
+        direction_ids = set(read_delivery(settings).paper_directions) if scan and (
+            scan.scheduled_for or scan.parameters.get("scheduled_directions")
+        ) else set()
         if prepared_before:
             if set(job.parameters.get("delivery_direction_ids", [])) != direction_ids:
                 raise RuntimeError("Scheduled paper directions changed after preparation")
@@ -251,6 +368,8 @@ def _scan_papers(
             if isinstance(plan, dict):
                 executed_sources = plan.get("executed_sources", [])
         elif scan is not None:
+            if _cancel_requested(session, scan):
+                raise JobCancelledError("Scan cancellation requested")
             if direction_ids:
                 snapshot = {
                     **snapshot,
@@ -278,7 +397,14 @@ def _scan_papers(
                 else None
             )
             cached = None
-            if key:
+            retry_plan = scan.parameters.get("retry_plan")
+            if isinstance(retry_plan, dict):
+                with suppress(ValueError):
+                    cached = GoalPlan.model_validate({
+                        name: retry_plan[name]
+                        for name in GoalPlan.model_fields if name in retry_plan
+                    })
+            if key and cached is None:
                 cached = session.scalar(
                     select(JobRun.result["plan"])
                     .where(
@@ -320,7 +446,9 @@ def _scan_papers(
                 session,
                 pipeline_settings,
                 llm_service=llm,
-                cancel_check=lambda: scan_deadline_reached(scan),
+                cancel_check=lambda: (
+                    scan_deadline_reached(scan) or _cancel_requested(session, scan)
+                ),
             )
 
             def show_progress(details: dict[str, Any]) -> None:
@@ -339,6 +467,8 @@ def _scan_papers(
                 constraints_version=constraints_version,
                 **({"delivery_direction_ids": direction_ids} if direction_ids else {}),
                 **({"workspace_progress": show_progress} if settings.desktop_managed else {}),
+                **({"retry_sources": scan.parameters["retry_sources"]}
+                   if scan.parameters.get("retry_sources") else {}),
             )
             source = str(prepared.get("candidate_source", ""))
             if source.startswith("goal_plan:"):
@@ -374,6 +504,8 @@ def _scan_papers(
                     "performance": prepared.get("performance"),
                     "retrieval_note": "论文已准备，等待设定时间推送。",
                 }
+        if scan is not None:
+            _begin_publication(session, scan, "papers")
         result = service.push(job, prepared)
         notification = (
             notify_single_user_scan_results(session, settings, job_id=job.id)
@@ -429,10 +561,12 @@ def _scan_papers(
         "candidates": candidates,
         "analysis_failures": prepared.get("analysis_failures", 0),
         "paper_errors": prepared.get("paper_errors", []),
+        "failed_sources": prepared.get("failed_sources", []),
         **performance,
         "retrieval_note": "。".join(notes) or None,
         "status": "partial"
         if result.get("errors") or prepared.get("vision_unavailable")
+        or prepared.get("failed_sources") or prepared.get("analysis_failures")
         or (notification and (notification["failed"] or notification["unknown"]))
         else "completed",
     }
@@ -462,11 +596,18 @@ def _record_paper_delivery(session: Session, settings: Settings, job: JobRun, sc
         session.commit()
 
 
-def _scan_news(session: Session, settings: Settings, job: JobRun) -> dict[str, object]:
+def _scan_news(
+    session: Session, settings: Settings, job: JobRun, *, scan: JobRun | None = None,
+) -> dict[str, object]:
     from app.services.news_pipeline import NewsPipelineService
 
     service = NewsPipelineService(session, settings=settings)
-    ingest = service.ingest(open_id=LOCAL_SCHOLAR)
+    retry_feeds = scan.parameters.get("retry_feeds") if scan else None
+    ingest = service.ingest(
+        open_id=LOCAL_SCHOLAR, **({"only_feeds": set(retry_feeds)} if retry_feeds else {}),
+    )
+    if scan is not None:
+        _begin_publication(session, scan, "news")
     result = service.run(job, include_previous_day=True)
     push = result.get("push")
     failed = ingest.get("failed")
@@ -475,6 +616,10 @@ def _scan_news(session: Session, settings: Settings, job: JobRun) -> dict[str, o
         "published": push.get("count", 0) if isinstance(push, dict) else 0,
         "fetched": ingest.get("fetched", 0),
         "source_failures": source_failures,
+        "failed_feeds": [
+            row["feed_id"] for row in cast(list[dict[str, Any]], ingest.get("feed_results", []))
+            if row.get("status") == "failed"
+        ],
         "status": "partial" if source_failures or result.get("analysis_failures") else "completed",
     }
 
@@ -515,18 +660,23 @@ def execute_scan(session: Session, settings: Settings, scan_id: str) -> None:
     results: dict[str, Any] = (
         {"plan": previous["plan"]} if prepared_before and "plan" in previous else {}
     )
+    selected_phases = scan.parameters.get("retry_phases", PHASES)
     for phase, kind in (
         ("papers", "manual_digest"),
         ("news", "manual_news_digest"),
     ):
-        if phase == "news" and (
+        if phase not in selected_phases or (phase == "news" and (
             settings.desktop_managed or not scan.parameters.get("include_news", True)
-        ):
+        )):
             results[phase] = {"status": "skipped"}
             continue
         if scan_deadline_reached(scan):
             results[phase] = {"status": "failed", "error": "已达到扫描时间上限，可重新扫描。"}
             continue
+        if _cancel_requested(session, scan, lock=True):
+            finish_cancelled_scan(session, scan)
+            session.commit()
+            return
         resume = prepared_before and phase == "papers"
         if resume:
             job = session.get(JobRun, previous["papers"]["prepared_job_id"])
@@ -550,10 +700,14 @@ def execute_scan(session: Session, settings: Settings, scan_id: str) -> None:
                     if resume else _scan_papers(session, settings, job, scan=scan)
                 )
             else:
-                results[phase] = _scan_news(session, settings, job)
+                results[phase] = _scan_news(session, settings, job, scan=scan)
         except Exception:
-            logger.exception("Radar scan failed id=%s phase=%s", scan_id, phase)
             session.rollback()
+            if _cancel_requested(session, scan, lock=True):
+                finish_cancelled_scan(session, scan)
+                session.commit()
+                return
+            logger.exception("Radar scan failed id=%s phase=%s", scan_id, phase)
             child = session.get(JobRun, job_id)
             if child is not None:
                 mark_job_failed(child, "Radar scan stage failed")
@@ -565,6 +719,12 @@ def execute_scan(session: Session, settings: Settings, scan_id: str) -> None:
             }
             if scan_deadline_reached(scan):
                 results[phase]["error"] = "已达到扫描时间上限，可重新扫描。"
+            if failed_sources := (scan.result.get(phase) or {}).get("failed_sources"):
+                results[phase]["failed_sources"] = failed_sources
+        if _cancel_requested(session, scan, lock=True):
+            finish_cancelled_scan(session, scan)
+            session.commit()
+            return
         if "plan" in scan.result:
             results["plan"] = scan.result["plan"]
         scan.result = dict(results)
@@ -572,6 +732,10 @@ def execute_scan(session: Session, settings: Settings, scan_id: str) -> None:
         if results[phase]["status"] == "prepared":
             return
 
+    if _cancel_requested(session, scan, lock=True):
+        finish_cancelled_scan(session, scan)
+        session.commit()
+        return
     states = {results[phase]["status"] for phase in PHASES} - {"skipped"}
     if states == {"failed"}:
         mark_job_failed(scan, "扫描失败，请查看各阶段的错误。")

@@ -255,10 +255,18 @@ def recover_workspace(redis):
     from app.db.models_zotero import ZoteroExport
     from app.db.session import SessionLocal
     from app.services.jobs import mark_job_failed
+    from app.services.radar_scan import finish_cancelled_scan
     from app.services.single_user import LOCAL_CHAT
 
     # The exclusive workspace lock is held and there are no workers yet.
     with SessionLocal.begin() as session:
+        cancelled = list(session.scalars(select(JobRun).where(
+            JobRun.kind == "radar_scan",
+            JobRun.chat_id == LOCAL_CHAT,
+            JobRun.status == JobStatus.CANCEL_REQUESTED,
+        )))
+        for job in cancelled:
+            finish_cancelled_scan(session, job)
         interrupted = list(
             session.scalars(
                 select(JobRun).where(
@@ -283,6 +291,7 @@ def recover_workspace(redis):
                 mark_job_failed(
                     job, "上次工作台退出时扫描中断。已保存的论文可继续阅读，可以重新扫描。"
                 )
+        if interrupted or cancelled:
             from app.workers.tasks import personalized_lock_key
 
             redis.delete(personalized_lock_key(LOCAL_CHAT))

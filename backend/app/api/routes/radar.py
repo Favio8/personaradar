@@ -28,7 +28,7 @@ from app.services.abstract_translation import (
     translation_payload,
 )
 from app.services.daily_scan import DailyScanInput, preferences_payload, save_preferences
-from app.services.jobs import mark_job_failed
+from app.services.jobs import mark_job_cancel_requested, mark_job_failed
 from app.services.llm_service import (
     LlmConfigurationError,
     LlmUnavailableError,
@@ -43,9 +43,13 @@ from app.services.radar_scan import (
     ScanGoalConflictError,
     build_profile_input_snapshot,
     find_scan,
+    finish_cancelled_scan,
     request_scan,
+    retry_phases,
+    scan_history,
     scan_payload,
     scan_profile_ready,
+    scan_status,
 )
 from app.services.zotero_client import render_child_note_html
 from app.workers.radar_tasks import run_paper_abstract_translation, run_workspace_scan
@@ -189,6 +193,10 @@ def run_now(
                 "active_goal": exc.active_goal,
             },
         ) from exc
+    return _dispatch_scan(session, job, created)
+
+
+def _dispatch_scan(session: Session, job: JobRun, created: bool) -> dict[str, object]:
     session.commit()
     if created:
         try:
@@ -210,6 +218,57 @@ def run_now(
 def latest_scan(principal: Member, session: Db) -> dict[str, object] | None:
     job = find_scan(session, principal.account_id)
     return scan_payload(job, session) if job else None
+
+
+@router.get("/scans")
+def list_scans(
+    principal: Member, session: Db,
+    page: int = Query(1, ge=1), page_size: int = Query(12, ge=1, le=50),
+) -> dict[str, object]:
+    rows = scan_history(session, principal.account_id, page_size + 1, (page - 1) * page_size)
+    return {
+        "items": [scan_payload(job) for job in rows[:page_size]],
+        "has_more": len(rows) > page_size,
+    }
+
+
+@router.post("/scans/{scan_id}/cancel")
+def cancel_scan(scan_id: str, principal: Member, session: Db) -> dict[str, object]:
+    job = find_scan(session, principal.account_id, scan_id, lock=True)
+    if job is None:
+        raise HTTPException(404, "扫描任务不存在。")
+    status = scan_status(job)
+    if status in {"cancel_requested", "cancelled"}:
+        return scan_payload(job)
+    if not scan_payload(job)["cancellable"]:
+        raise HTTPException(409, "当前任务已进入发布阶段或已结束。")
+    if status == "running":
+        mark_job_cancel_requested(job)
+    else:
+        finish_cancelled_scan(session, job)
+    session.commit()
+    return scan_payload(job)
+
+
+@router.post("/scans/{scan_id}/retry", status_code=202)
+def retry_scan(scan_id: str, principal: Member, session: Db) -> dict[str, object]:
+    previous = find_scan(session, principal.account_id, scan_id)
+    if previous is None:
+        raise HTTPException(404, "扫描任务不存在。")
+    phases = retry_phases(previous)
+    if not phases:
+        raise HTTPException(409, "这次扫描没有可重试的阶段。")
+    try:
+        job, created = request_scan(
+            session, principal.account_id,
+            goal=previous.parameters.get("goal"),
+            include_news="news" in phases,
+            profile_snapshot=build_profile_input_snapshot(session, principal.open_id),
+            retry_of=previous,
+        )
+    except ScanGoalConflictError as exc:
+        raise HTTPException(409, "已有其他扫描任务在运行，请等待完成。") from exc
+    return _dispatch_scan(session, job, created)
 
 
 @router.get("/scan-schedule")

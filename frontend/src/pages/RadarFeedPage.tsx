@@ -4,7 +4,7 @@ import { CheckOutlined, DownOutlined, RadarChartOutlined, UpOutlined } from '@an
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import DeliveryInbox from '../components/DeliveryInbox'
 import { deliveryKey, deliveryTime, type DeliveryStatus } from '../components/DeliverySettings'
-import { Alert, Button, Input, Tabs, Tag } from 'antd'
+import { Alert, Button, Drawer, Input, List, Space, Tabs, Tag } from 'antd'
 import { api } from '../api'
 import { PageTitle } from '../components/Common'
 import { buildRunScanInit, SOURCE_DISPLAY_NAMES } from '../components/paperDecisionDisplay'
@@ -20,7 +20,8 @@ import PortalPapersPage from './PortalPapersPage'
 
 interface ScanPhase {
   status: string; progress?: number; retrieval_note?: string; candidates?: number; published?: number; source_failures?: number; error?: string
-  stage?: 'discovering' | 'matching' | 'reviewing'; matched?: number; reviewed?: number; eligible?: number
+  stage?: 'discovering' | 'matching' | 'reviewing' | 'publishing'; matched?: number; reviewed?: number; eligible?: number
+  failed_sources?: string[]
   first_candidate_seconds?: number | null
   previews?: { id: number; title: string; abstract: string; url: string }[]
   performance?: { discovery_seconds: number; match_seconds: number; review_seconds: number; analysis_cache_hits: number; previously_pushed: number }
@@ -31,15 +32,18 @@ interface Scan {
   input_version?: string | null
   plan?: RadarScanPlan | null
   status: string
+  created_at?: string
+  retryable?: boolean
+  cancellable?: boolean
   scheduled_for?: string | null
   phases: { papers: ScanPhase; news: ScanPhase }
   error?: string | null
 }
 
-const active = (state?: string) => ['queued', 'waiting_for_worker', 'running', 'prepared'].includes(state ?? '')
+const active = (state?: string) => ['queued', 'waiting_for_worker', 'running', 'prepared', 'cancel_requested'].includes(state ?? '')
 const labels: Record<string, string> = {
   queued: '已排队', waiting_for_worker: '等待 Worker 接手', running: '扫描中',
-  prepared: '已准备，待推送', completed: '已完成', partial: '部分完成', failed: '失败', expired: '已超时', skipped: '本次未选择', cancelled: '已取消',
+  prepared: '已准备，待推送', cancel_requested: '正在停止', completed: '已完成', partial: '部分完成', failed: '失败', expired: '已超时', skipped: '本次未选择', cancelled: '已取消',
 }
 
 type StepState = 'pending' | 'active' | 'done' | 'seal' | 'warn' | 'error'
@@ -74,7 +78,7 @@ function phaseSummary(scan: Scan): string {
   }).join(' · ')
 }
 
-function ScanTaskBar({ scan }: { scan: Scan }) {
+function ScanTaskBar({ scan, history, actions }: { scan: Scan; history?: boolean; actions?: ReactNode }) {
   const plan = scan.plan
   const running = active(scan.status)
   const failed = terminalFailure(scan.status)
@@ -145,10 +149,11 @@ function ScanTaskBar({ scan }: { scan: Scan }) {
   return <section className="ink-scan" role="status" aria-label="扫描任务" data-active={running} data-collapsed={!expanded}>
     <div className="ink-scan-rail" aria-hidden="true">{running && <span className="ink-scan-sweep" />}</div>
     <header className="ink-scan-head">
-      <strong>最近一次扫描</strong>
+      <strong>{history ? '扫描详情' : '最近一次扫描'}</strong>
       {scan.scheduled_for && <Tag>定时</Tag>}
       <span className="ink-chip" data-tone={statusTone(scan.status)}>{labels[scan.status] ?? scan.status}</span>
       {!expanded && <span className="ink-scan-summary">{phaseSummary(scan)}</span>}
+      {actions}
       {!running && !failed && <Button type="text" size="small" className="ink-scan-toggle" aria-expanded={expanded}
         icon={expanded ? <UpOutlined /> : <DownOutlined />} iconPlacement="end" onClick={() => setOpen(!expanded)}>
         {expanded ? '收起过程' : '查看过程'}</Button>}
@@ -163,8 +168,14 @@ function ScanTaskBar({ scan }: { scan: Scan }) {
     {expanded && notes.length > 0 && <div className="ink-scan-notes">
       {notes.map((note, index) => <div key={index} data-tone={note.tone}>{note.text}</div>)}
     </div>}
+    {expanded && !!papers.failed_sources?.length && <div className="ink-scan-notes">
+      <span>可重试来源</span>
+      {papers.failed_sources.map(source => <Tag key={source}>{SOURCE_DISPLAY_NAMES[source] ?? source}</Tag>)}
+    </div>}
     {running && papers.stage && <div className="ink-scan-notes">
-      <span>{papers.stage === 'discovering' ? '正在检索各文献来源'
+      <span>{scan.status === 'cancel_requested' ? '正在结束当前步骤'
+        : papers.stage === 'publishing' ? '正在保存并发布推荐'
+        : papers.stage === 'discovering' ? '正在检索各文献来源'
         : papers.stage === 'matching' ? `已发现 ${papers.candidates ?? 0} 篇候选，已匹配 ${papers.matched ?? 0} 篇`
           : `已完成相关性匹配，正在核查 · 已核查 ${papers.reviewed ?? 0} 篇 · ${papers.eligible ?? 0} 篇通过核查`}</span>
       {!!papers.previews?.length && <details className="ink-scan-rationale">
@@ -221,6 +232,9 @@ export default function RadarFeedPage() {
     queryFn: () => api<{ next_run_at: string | null; timezone: string }>('/api/member/radar/scan-schedule'),
     retry: false, refetchInterval: 30_000 })
   const [goal, setGoal] = useState('')
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyPage, setHistoryPage] = useState(1)
+  const [selectedScan, setSelectedScan] = useState<string>()
   const setup = useModelReadiness()
   const profile = useQuery({ queryKey: ['portal-profile-bundle'], enabled: managed,
     queryFn: () => api<PortalProfileBundle>('/api/member/profile') })
@@ -234,8 +248,30 @@ export default function RadarFeedPage() {
   })
   const start = useMutation({
     mutationFn: () => api<Scan>('/api/member/radar/run-now', buildRunScanInit(goal, managed ? false : undefined)),
-    onSuccess: data => client.setQueryData(['radar-scan'], data),
+    onSuccess: data => {
+      client.setQueryData(['radar-scan'], data)
+      void client.invalidateQueries({ queryKey: ['radar-scan-history'] })
+    },
     onError: () => client.invalidateQueries({ queryKey: ['radar-scan'] }),
+  })
+  const history = useQuery({
+    queryKey: ['radar-scan-history', historyPage],
+    queryFn: () => api<{ items: Scan[]; has_more: boolean }>(`/api/member/radar/scans?page=${historyPage}`),
+    enabled: historyOpen,
+    refetchInterval: historyOpen && active(scan.data?.status) ? 3000 : false,
+  })
+  const scanAction = useMutation({
+    mutationFn: ({ id, action }: { id: string; action: 'cancel' | 'retry' }) =>
+      api<Scan>(`/api/member/radar/scans/${id}/${action}`, { method: 'POST' }),
+    onSuccess: (data, { action }) => {
+      client.setQueryData<Scan | null>(['radar-scan'], current =>
+        action === 'retry' || current?.id === data.id ? data : current)
+      if (action === 'retry') setHistoryOpen(false)
+    },
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: ['radar-scan'] })
+      void client.invalidateQueries({ queryKey: ['radar-scan-history'] })
+    },
   })
   const paperStatus = scan.data?.phases.papers.status
   const newsStatus = scan.data?.phases.news.status
@@ -255,11 +291,42 @@ export default function RadarFeedPage() {
     : workerWait ? workerWait
     : !setup.readiness.canRunModel ? (modelState === 'checking' ? '正在检测模型' : '模型尚未就绪')
       : needsProfile ? '请先填写科研画像' : ''
+  const displayedScan = selectedScan && (
+    scan.data?.id === selectedScan ? scan.data : history.data?.items.find(item => item.id === selectedScan)
+  )
+  const actionsFor = (item: Scan) => <Space wrap>
+    {item.cancellable && <Button size="small" loading={scanAction.isPending}
+      onClick={() => scanAction.mutate({ id: item.id, action: 'cancel' })}>停止扫描</Button>}
+    {item.retryable && <Button size="small" loading={scanAction.isPending}
+      disabled={active(scan.data?.status) || Boolean(workerWait)}
+      onClick={() => scanAction.mutate({ id: item.id, action: 'retry' })}>
+      {item.phases.papers.failed_sources?.length ? '重试失败来源' : '重试未完成阶段'}</Button>}
+  </Space>
 
   return (
     <div className="radar-panel radar-feed">
       <PageTitle title="论文推送" description="按科研画像推荐。查看精读依据、阅读笔记与归档位置。"
-        extra={managed && <DeliveryInbox />} />
+        extra={<Space wrap>
+          <Button onClick={() => { setHistoryPage(1); setSelectedScan(undefined); setHistoryOpen(true) }}>扫描记录</Button>
+          {managed && <DeliveryInbox />}
+        </Space>} />
+      <Drawer title="扫描记录" width="min(760px, 100vw)" open={historyOpen} onClose={() => setHistoryOpen(false)}>
+        {history.error && <Alert type="error" title="无法读取扫描记录"
+          action={<Button onClick={() => void history.refetch()}>重试</Button>} />}
+        {scanAction.error && <Alert type="error" title={scanAction.error.message} />}
+        <List itemLayout="horizontal" loading={history.isPending} dataSource={history.data?.items ?? []}
+          locale={{ emptyText: '暂无扫描记录' }} renderItem={item => <List.Item
+            actions={[<Button key="details" type="link" onClick={() => setSelectedScan(item.id)}>查看详情</Button>]}>
+            <List.Item.Meta title={item.goal || '按科研画像扫描'}
+              description={item.created_at && new Date(item.created_at).toLocaleString()} />
+            <Tag>{labels[item.status] ?? item.status}</Tag>
+          </List.Item>} />
+        <Space wrap>
+          {historyPage > 1 && <Button onClick={() => { setSelectedScan(undefined); setHistoryPage(page => page - 1) }}>上一页</Button>}
+          {history.data?.has_more && <Button onClick={() => { setSelectedScan(undefined); setHistoryPage(page => page + 1) }}>下一页</Button>}
+        </Space>
+        {displayedScan && <ScanTaskBar key={displayedScan.id} scan={displayedScan} history actions={actionsFor(displayedScan)} />}
+      </Drawer>
       {runtime?.background_status === 'starting' && <span role="status">资料已可阅读，后台服务正在启动。</span>}
       {runtime?.background_status === 'degraded' && <Alert type="warning" showIcon title="部分后台服务暂不可用，已保存的资料仍可阅读。" />}
       {managed && <div className="delivery-schedule-summary">
@@ -279,7 +346,8 @@ export default function RadarFeedPage() {
       {start.isError && <Alert type="error" showIcon title={start.error.message} />}
       {showGuide && <FirstRunGuide setup={setup} profileReady={!needsProfile} />}
       {scan.isError && <Alert type="error" title="无法读取扫描状态" action={<Button onClick={() => void scan.refetch()}>重试</Button>} />}
-      {scan.data && <ScanTaskBar key={scan.data.id} scan={scan.data} />}</>}
+      {!historyOpen && scanAction.error && <Alert type="error" title={scanAction.error.message} />}
+      {scan.data && <ScanTaskBar key={scan.data.id} scan={scan.data} actions={actionsFor(scan.data)} />}</>}
       <Tabs activeKey={tab} onChange={key => setParams(key === 'papers' ? {} : { tab: key })} items={[
         { key: 'papers', label: '论文推荐', children: <PortalPapersPage embedded
           initialFeed={managed && tab === 'papers' && !prefs.isPending}

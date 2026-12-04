@@ -137,6 +137,7 @@ class CandidateDiscovery:
     screened_count: int = 0
     fallback_reason: str | None = None
     errors: tuple[str, ...] = ()
+    failed_sources: tuple[str, ...] = ()
     screen_scores: dict[str, dict[int, int]] = field(default_factory=dict)
 
 
@@ -895,36 +896,43 @@ class PipelineService:
     def _discover_from_goal_plan(
         self, goal_plan: GoalPlan, contexts: list[MemberContext], candidate_limit: int,
         on_progress: Callable[[int], None] | None = None,
+        retry_sources: list[str] | None = None,
     ) -> CandidateDiscovery:
         cutoff = datetime.now(UTC) - timedelta(days=goal_plan.lookback_days)
         per_query_limit = max(1, math.ceil(candidate_limit / len(goal_plan.queries)))
         hits: list[PaperCandidate] = []
         errors: list[str] = []
+        failed_sources: set[str] = set()
         executed_sources: list[str] = []
         rss_categories: list[str] = []
         rss_papers: list[PaperCandidate] = []
         fallback_reason = None
-        sources = list(goal_plan.sources)
+        sources = list(retry_sources or goal_plan.sources)
         for index, name in enumerate(sources):
+            self._check_cancelled()
             if on_progress:
                 on_progress(5 + 27 * index // len(sources))
-            if name not in ALLOWED_PLAN_SOURCES:
+            if name not in ALLOWED_PLAN_SOURCES and name != "arxiv_rss":
                 continue
             executed_sources.append(name)
-            if name == "arxiv":
-                try:
-                    papers = self._arxiv.search(
-                        goal_plan.queries, candidate_limit, lookback_days=goal_plan.lookback_days
-                    )
-                except (httpx.HTTPError, OSError, RuntimeError, TimeoutError) as exc:
-                    errors.append(f"{name}: {exc}")
-                    papers = []
+            if name in {"arxiv", "arxiv_rss"}:
+                papers = []
+                if name == "arxiv":
+                    try:
+                        papers = self._arxiv.search(
+                            goal_plan.queries, candidate_limit,
+                            lookback_days=goal_plan.lookback_days,
+                        )
+                    except (httpx.HTTPError, OSError, RuntimeError, TimeoutError) as exc:
+                        errors.append(f"{name}: {exc}")
+                        failed_sources.add(name)
                 hits.extend(from_arxiv_paper(paper) for paper in papers)
-                if not papers:
-                    if "crossref" not in sources:
-                        sources.append("crossref")
-                    fallback_reason = "arXiv 检索无可用结果，已查询 arXiv 公告和 Crossref"
-                    executed_sources.append("arxiv_rss")
+                if name == "arxiv_rss" or (not papers and not retry_sources):
+                    if name == "arxiv":
+                        if "crossref" not in sources:
+                            sources.append("crossref")
+                        fallback_reason = "arXiv 检索无可用结果，已查询 arXiv 公告和 Crossref"
+                        executed_sources.append("arxiv_rss")
                     try:
                         search_context = MemberContext(
                             member_profile_id=0,
@@ -948,6 +956,7 @@ class PipelineService:
                         )
                     except (ArxivRssError, ValueError, RuntimeError) as exc:
                         errors.append(f"arxiv_rss: {exc}")
+                        failed_sources.add("arxiv_rss")
                 continue
             if name not in self._sources:
                 if name == "pubmed":
@@ -959,6 +968,7 @@ class PipelineService:
                 else:
                     self._sources[name] = CrossrefSource(mailto=self._settings.crossref_mailto)
             for query in goal_plan.queries:
+                self._check_cancelled()
                 try:
                     hits.extend(
                         self._sources[name].search_window(
@@ -967,13 +977,14 @@ class PipelineService:
                     )
                 except (httpx.HTTPError, OSError, TimeoutError) as exc:
                     errors.append(f"{name}: {exc}")
+                    failed_sources.add(name)
                     # Rate limits and authorization failures apply to the entire source.
                     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (
                         401, 403, 429
                     ):
                         break
             if (
-                name == "semantic_scholar" and not hits and errors
+                not retry_sources and name == "semantic_scholar" and not hits and errors
                 and "crossref" not in sources
             ):
                 sources.append("crossref")
@@ -994,6 +1005,7 @@ class PipelineService:
             rss_raw_count=len(rss_papers),
             fallback_reason=fallback_reason,
             errors=tuple(errors + screen_errors),
+            failed_sources=tuple(sorted(failed_sources)),
             screen_scores=scores,
             screened_count=count,
         )
@@ -1008,9 +1020,12 @@ class PipelineService:
         direction_config: dict[str, object] | None = None,
         chat_id: str | None = None,
         goal_plan: GoalPlan | None = None,
+        retry_sources: list[str] | None = None,
     ) -> CandidateDiscovery:
         if goal_plan is not None:
-            return self._discover_from_goal_plan(goal_plan, contexts, candidate_limit, on_progress)
+            return self._discover_from_goal_plan(
+                goal_plan, contexts, candidate_limit, on_progress, retry_sources,
+            )
         config = normalize_direction_config(direction_config)
         if query:
             if on_progress:
@@ -2853,6 +2868,7 @@ class PipelineService:
         constraints_version: str = "",
         delivery_direction_ids: set[int] | None = None,
         workspace_progress: Callable[[dict[str, Any]], None] | None = None,
+        retry_sources: list[str] | None = None,
     ) -> dict[str, object]:
         self._check_cancelled()
         retry_errors_value = job.result.get("retry_errors", [])
@@ -2873,6 +2889,7 @@ class PipelineService:
         paper_errors: list[dict[str, object]] = []
         errors: list[str] = []
         candidate_sources: set[str] = set()
+        failed_sources: set[str] = set()
         selected_categories: list[str] = []
         total_rss_raw = 0
         total_screened = 0
@@ -2950,7 +2967,11 @@ class PipelineService:
                     direction_config=chat_direction,
                     chat_id=chat.chat_id,
                     goal_plan=goal_plan,
+                    **({"retry_sources": retry_sources} if retry_sources else {}),
                 )
+                failed_sources.update(discovery.failed_sources)
+                if failed_sources:
+                    progress("discovering", failed_sources=sorted(failed_sources))
                 candidates = discovery.candidates
                 workspace_metrics["discovery_seconds"] += round(time.monotonic() - discovered_at, 2)
                 candidate_sources.add(discovery.source)
@@ -3262,6 +3283,7 @@ class PipelineService:
                 "rss_raw_count": total_rss_raw,
                 "screened_count": total_screened,
                 "fallback_reason": "; ".join(fallback_reasons) or None,
+                "failed_sources": sorted(failed_sources),
                 "errors": errors[:20],
                 "paper_errors": paper_errors[:20],
                 "analysis_failures": analysis_failures,
