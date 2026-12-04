@@ -90,6 +90,13 @@ def run(runtime, workspace, write, private_models=True):
         base = record["base"]
         assert request(base + "/ready")["status"] == "ready"
         assert request(base + "/api/workspace")["single_user_mode"]
+        while record.get("background_status") == "starting" and time.monotonic() < deadline:
+            time.sleep(0.4)
+            record = json.loads(state.read_text(encoding="utf-8"))
+            if record.get("phase") == "failed" or proc.poll() is not None:
+                raise RuntimeError(f"Workspace stopped during background startup. See {workspace}")
+        if record.get("background_status", "ready") != "ready":
+            raise RuntimeError(f"Background services did not become ready. See {workspace}")
         models = request(base + "/api/member/workspace-settings/local-models")
         assert models["available"] and len(models["models"]) == 2
         assert models["engine"] == ("bundled" if private_models else "system")
