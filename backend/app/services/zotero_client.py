@@ -524,6 +524,22 @@ class ZoteroClient:
         data = payload.get("data") if isinstance(payload, dict) else None
         return data if isinstance(data, dict) else {}
 
+    def web_item_url(self, key: str) -> str:
+        payload = _json(self._request(
+            "GET", self.base + "/items/" + key, missing="readback_mismatch",
+        ))
+        links = payload.get("links") if isinstance(payload, dict) else None
+        alternate = links.get("alternate") if isinstance(links, dict) else None
+        link = alternate.get("href") if isinstance(alternate, dict) else None
+        parts = urlsplit(link) if isinstance(link, str) else None
+        if (
+            parts is None or parts.scheme != "https"
+            or parts.netloc not in {"www.zotero.org", "zotero.org"}
+            or not parts.path.endswith("/items/" + key)
+        ):
+            raise ZoteroClientError("readback_mismatch", "Zotero 未提供有效的在线条目地址")
+        return link
+
     def find_stored_pdf(
         self, parent_item_key: str, *, source_urls: set[str], checksum: str | None = None
     ) -> tuple[str, str] | None:

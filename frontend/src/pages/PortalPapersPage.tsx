@@ -464,6 +464,8 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
               const savedNotes = Number(Boolean(receipt?.note_key)) + Number(Boolean(receipt?.recommendation_note_key))
               const incomplete = receipt?.status === 'succeeded' && (!receipt.item_key || savedNotes !== expectedNotes)
               const meta = receipt && (incomplete ? { label: '回执不完整', color: 'warning', active: false }
+                : receipt.status === 'running' && receipt.item_key
+                  ? { label: receipt.pdf_status === 'pending' ? '正在保存 PDF' : '正在整理笔记', color: 'processing', active: true }
                 : receipt.status === 'partial' && receipt.pdf_status === 'failed' && savedNotes === expectedNotes
                   ? { label: '论文和笔记已保存，PDF 待补传', color: 'warning', active: false }
                   : zoteroExportStatusMeta(receipt.status))
@@ -493,7 +495,7 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
                 {snapshot.downgrade_reason && <span className="ink-downgrade">降级原因：{snapshot.downgrade_reason}</span>}
               </>
               const receiptTone = receipt && meta && (meta.active ? 'writing'
-                : receipt.status === 'succeeded' && !incomplete ? 'ok'
+                : receipt.status === 'succeeded' && !incomplete && receipt.pdf_status !== 'failed' ? 'ok'
                   : receipt.status === 'failed' ? 'failed' : 'partial')
               return <Card className="ink-paper desktop-reading-card" key={item.id} data-tier={decision?.tier}
                 data-read={Boolean(item.read_at) || undefined} data-receipt={receiptTone || undefined}>
@@ -642,7 +644,8 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
                             && receipt.library_id === library?.library_id ? receipt.collection_key : undefined,
                         })
                       }}>
-                      {receipt?.retryable && ['partial', 'failed'].includes(receipt.status) ? '重试续补' : '存入 Zotero'}
+                      {receipt?.retryable && ['partial', 'failed'].includes(receipt.status) ? '重试续补'
+                        : receipt?.item_key && ['failed', 'unavailable'].includes(receipt.pdf_status ?? '') ? '补传 PDF' : '存入 Zotero'}
                     </Button>
                   </div>}
                 </section>
@@ -663,9 +666,14 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
                         {receipt.item_key && <span>论文条目已保存 · 笔记 {savedNotes}/{expectedNotes}</span>}
                       </>}
                     <Typography.Text type="secondary">{receipt.collection_path}</Typography.Text>
+                    <Tag>{receipt.mode === 'web' ? 'Zotero 在线库' : 'Zotero 本地库'}</Tag>
+                    {receipt.item_key && <Typography.Link
+                      href={resolveApiUrl('/api/member/zotero/exports/' + receipt.export_id + '/open')}
+                      target="_blank" rel="noreferrer">打开 Zotero 条目</Typography.Link>}
                     {receipt.pdf_status === 'saved' && <Tag color="green">PDF 已附入</Tag>}
                     {receipt.pdf_status === 'pending' && <Tag>PDF 待处理</Tag>}
                     {receipt.pdf_status === 'unavailable' && <Tag color="gold">PDF 未取得</Tag>}
+                    {receipt.pdf_status === 'failed' && <Tag color="gold">PDF 待补传</Tag>}
                     {receipt.pdf_detail && <Typography.Text type="secondary">{receipt.pdf_detail}</Typography.Text>}
                     {reason && reason !== receipt.pdf_detail && <Typography.Text type="warning">{reason}</Typography.Text>}
                   </div>

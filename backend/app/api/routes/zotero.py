@@ -1,6 +1,8 @@
+import re
 from typing import Annotated, Any, NoReturn
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query
+from fastapi.responses import RedirectResponse
 from kombu.exceptions import OperationalError  # type: ignore[import-untyped]
 from pydantic import BaseModel, Field
 from sqlalchemy import CompoundSelect, Select, select
@@ -12,7 +14,7 @@ from app.db.models import MemberBookmark, MemberProfile, MemberRecommendation, P
 from app.db.models_zotero import ZoteroExport
 from app.db.session import get_db
 from app.services.member_chats import profile_for_open_id
-from app.services.zotero_client import ZoteroClientError
+from app.services.zotero_client import ZoteroClient, ZoteroClientError
 from app.services.zotero_export import (
     authorize_local_member,
     enqueue_paper_export,
@@ -216,6 +218,24 @@ def receipt(export_id: str, session: Db, member: Member) -> dict[str, Any]:
     if row is None:
         raise HTTPException(404, "导出记录不存在")
     return export_payload(row)
+
+
+@router.get("/zotero/exports/{export_id}/open")
+def open_export(export_id: str, session: Db, member: Member, settings: Config) -> RedirectResponse:
+    row = session.scalar(_exports(member.id).where(ZoteroExport.id == export_id))
+    if row is None or not row.item_key or not re.fullmatch(r"[A-Z0-9]{8}", row.item_key):
+        raise HTTPException(404, "未找到已保存的 Zotero 条目")
+    if row.mode == "local":
+        url = f"zotero://select/library/items/{row.item_key}"
+    else:
+        client = ZoteroClient(settings.model_copy(update={"zotero_mode": "web"}))
+        if client.library_id != row.library_id:
+            raise HTTPException(409, "请连接归档时使用的 Zotero Web 个人库")
+        try:
+            url = client.web_item_url(row.item_key)
+        except ZoteroClientError as exc:
+            _raise_zotero_http(exc)
+    return RedirectResponse(url, headers={"Referrer-Policy": "no-referrer"})
 
 
 @router.get("/zotero/exports")

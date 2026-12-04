@@ -599,7 +599,7 @@ def execute_zotero_export(
     if row.status == "succeeded":
         return row
     client = client or _client(settings, _setting(session, row.member_profile_id))
-    pdf_attempted = False
+    pdf_error: ZoteroClientError | None = None
     try:
         if settings.zotero_mode == "disabled":
             raise ZoteroClientError("zotero_disabled", "Zotero 导出已关闭")
@@ -632,6 +632,13 @@ def execute_zotero_export(
             )
             session.commit()
             row = session.execute(query).scalar_one()
+        if row.pdf_status != "saved":
+            try:
+                row = write_pdf_attachment(session, settings, client, paper, row, query)
+            except ZoteroClientError as exc:
+                pdf_error = exc
+            session.commit()
+            row = session.execute(query).scalar_one()
         if row.note_context is not None:
             row = _write_paired_notes(session, settings, client, row, query)
         else:
@@ -655,16 +662,12 @@ def execute_zotero_export(
             row.feedback_recorded = True
             session.commit()
             row = session.execute(query).scalar_one()
-        pdf_attempted = True
-        row = write_pdf_attachment(session, settings, client, paper, row, query)
-        row.status = "succeeded"
-        row.error_code = row.error_message = None
-        row.retryable = False
+        row.status = "partial" if pdf_error and pdf_error.retryable else "succeeded"
+        row.error_code = pdf_error.code if pdf_error else None
+        row.error_message = pdf_error.message if pdf_error else None
+        row.retryable = bool(pdf_error and pdf_error.retryable)
     except ZoteroClientError as exc:
-        if pdf_attempted and row.pdf_status == "failed" and not exc.retryable:
-            row.status = "succeeded"
-        else:
-            row.status = "partial" if row.item_key else "failed"
+        row.status = "partial" if row.item_key else "failed"
         row.retryable, row.error_code, row.error_message = exc.retryable, exc.code, exc.message
     except Exception:
         logger.exception("Zotero export interrupted: %s", export_id)

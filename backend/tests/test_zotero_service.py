@@ -613,7 +613,7 @@ def test_pdf_only_retry_preserves_already_written_notes(session, paper, monkeypa
     assert enqueue_paper_export(session, settings, **options) == (export, True)
     execute_zotero_export(session, settings, export.id, client=client)
     assert export.status == "succeeded" and export.pdf_status == "saved"
-    assert [key for key, _ in remote.writes] == ["PARENT", "REASON", "NOTE", "PDF"]
+    assert [key for key, _ in remote.writes] == ["PARENT", "PDF", "REASON", "NOTE"]
     assert enqueue_paper_export(session, settings, **options) == (export, False)
 
 
@@ -688,7 +688,7 @@ def test_legacy_export_upgrades_notes_and_reuses_pdf(
     assert queued.note_context["legacy_note"]["html"] == old_html
     if user_edited:
         assert remote.items["LEGACY"]["data"]["note"] == zotero_html
-    expected_writes = ["REASON"] + (["NOTE"] if user_edited else []) + ([] if has_pdf else ["PDF"])
+    expected_writes = ([] if has_pdf else ["PDF"]) + ["REASON"] + (["NOTE"] if user_edited else [])
     assert [key for key, _ in remote.writes] == expected_writes
     assert remote.uploads == (0 if has_pdf else 1)
     assert enqueue_paper_export(session, settings, **options) == (queued, False)
