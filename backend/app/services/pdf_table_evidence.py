@@ -86,9 +86,10 @@ def _aligned(cell: Cell, headings: list[Cell], *, max_distance: float | None) ->
 
 
 def _group_for(rows: list[list[Cell]], header_row: int, columns: list[Cell], col: Cell) -> str:
+    left = rows[header_row][0].left
     for headings in reversed(rows[max(0, header_row - 3):header_row]):
         groups = [
-            h for h in headings if not _VALUE.fullmatch(h.text) and h.center >= columns[0].left
+            h for h in headings if not _VALUE.fullmatch(h.text) and h.right >= left
         ]
         assignments = [_aligned(item, groups, max_distance=55) for item in columns]
         if all(assignments) and len(set(assignments)) == len(columns):
@@ -97,29 +98,65 @@ def _group_for(rows: list[list[Cell]], header_row: int, columns: list[Cell], col
     return ""
 
 
+def _table_rows(rows: list[list[Cell]], label: str, row_name: str = "") -> list[list[Cell]]:
+    captions = [(i, match[1].casefold()) for i, row in enumerate(rows)
+                if (match := _CAPTION.match(row[0].text))]
+    matching_captions = [i for i, name in captions if name == label.casefold()]
+    if len(matching_captions) != 1:
+        return []
+    start = matching_captions[0]
+    end = next((index for index, _ in captions if index > start), len(rows))
+    table = rows[start + 1:end]
+    # A lone caption can also sit below the table. Other nearby captions make that ambiguous.
+    if len(captions) == 1 and row_name and not any(
+        _tokens(row[0].text) == _tokens(row_name) for row in table
+    ):
+        return rows[:start]
+    return table
+
+
+def _column_for(
+    table: list[list[Cell]], row_index: int, cell: Cell,
+) -> tuple[int, Cell] | None:
+    for index in range(row_index - 1, -1, -1):
+        headings = table[index]
+        if len(headings) < 2 or any(_VALUE.fullmatch(h.text) for h in headings):
+            continue
+        col = _aligned(cell, headings, max_distance=14)
+        if col is not None and _tokens(col.text):
+            return index, col
+    return None
+
+
+def _metric_name(
+    table: list[list[Cell]], index: int, col: Cell, *, group_tokens: list[str] | None = None,
+) -> str:
+    repeated = [h for h in table[index] if _tokens(h.text) == _tokens(col.text)]
+    if len(repeated) == 1 and not group_tokens:
+        return col.text
+    group = _group_for(table, index, repeated, col)
+    if not group or (group_tokens and _tokens(group) != group_tokens):
+        return ""
+    return f"{group} / {col.text}"
+
+
+def _row_name(cell: Cell) -> str:
+    return re.sub(r"\s*\[\d+(?:\s*,\s*\d+)*\]\s*$", "", cell.text)
+
+
 def bind_cell(item: EvidenceItem, rows: list[list[Cell]]) -> str | None:
     locator = _TABLE.match(item.locator)
     row_name, separator, reading = item.observed.partition(" · ")
     metric, equals, value = reading.rpartition(" = ")
     if not locator or not separator or not equals or not _VALUE.fullmatch(value):
         return None
-    captions = [(i, match[1].casefold()) for i, row in enumerate(rows)
-                if (match := _CAPTION.match(row[0].text))]
-    matching_captions = [i for i, name in captions if name == locator[1].casefold()]
-    if len(matching_captions) != 1:
-        return None
-    start = matching_captions[0]
-    end = next((index for index, _ in captions if index > start), len(rows))
-    table = rows[start + 1:end]
-    # A lone caption can also sit below the table. Other nearby captions make that ambiguous.
-    if len(captions) == 1 and not any(_tokens(row[0].text) == _tokens(row_name) for row in table):
-        table = rows[:start]
+    table = _table_rows(rows, locator[1], row_name)
     expected = _tokens(metric)
     if not expected:
         return None
     matches: list[str] = []
     for index, row in enumerate(table):
-        label = re.sub(r"\s*\[\d+(?:\s*,\s*\d+)*\]\s*$", "", row[0].text)
+        label = _row_name(row[0])
         if _tokens(label) != _tokens(row_name):
             continue
         numeric = re.sub(r"\s", "", value).casefold()
@@ -127,30 +164,104 @@ def bind_cell(item: EvidenceItem, rows: list[list[Cell]]) -> str | None:
             cell for cell in row[1:] if re.sub(r"\s", "", cell.text).casefold() == numeric
         ]
         for cell in readings:
-            for header_index in range(index - 1, -1, -1):
-                headings = table[header_index]
-                if any(_VALUE.fullmatch(h.text) for h in headings) or len(headings) < 2:
-                    continue
-                col = _aligned(cell, headings, max_distance=14)
-                if col is None or not (column := _tokens(col.text)):
-                    continue
-                if expected[-len(column):] == column:
-                    group_tokens = expected[:-len(column)]
-                elif expected[:len(column)] == column:
-                    group_tokens = expected[len(column):]
-                else:
-                    # Use the nearest header row aligned with this cell.
-                    break
-                repeated = [h for h in headings if _tokens(h.text) == column]
-                if len(repeated) > 1 or group_tokens:
-                    group = _group_for(table, header_index, repeated, col)
-                    if not group or (group_tokens and _tokens(group) != group_tokens):
-                        break
-                    matches.append(f"{row_name} · {group} / {col.text} = {value}")
-                else:
-                    matches.append(f"{row_name} · {col.text} = {value}")
-                break
+            header = _column_for(table, index, cell)
+            if header is None:
+                continue
+            header_index, col = header
+            column = _tokens(col.text)
+            if expected[-len(column):] == column:
+                group_tokens = expected[:-len(column)]
+            elif expected[:len(column)] == column:
+                group_tokens = expected[len(column):]
+            else:
+                continue
+            if metric_name := _metric_name(table, header_index, col, group_tokens=group_tokens):
+                matches.append(f"{label} · {metric_name} = {value}")
     return matches[0] if len(matches) == 1 else None
+
+
+def matches_table_target(item: EvidenceItem, table: str, focus: str) -> bool:
+    """Check a grounded reading against explicitly requested row and column labels."""
+    locator = _TABLE.match(item.locator)
+    if not locator or locator[1].casefold() != table.casefold():
+        return False
+    if not focus:
+        return True
+    anchor = re.search(r"(?:\btable\s*|表\s*)" + re.escape(table) + r"(?![a-z0-9])", focus, re.I)
+    if not anchor:
+        return False
+    suffix = focus[anchor.end():].strip(" ,，、:：.。")
+    # Accept the labels before the table reference in requests such as
+    # "Check the EN-DE BLEU for Transformer (base model) in Table 2".
+    prefix = re.split(r"[。；;]|\.\s+", focus[:anchor.start()])[-1]
+    before = re.fullmatch(r"(.*?)\s+(?:in|from|of)\s+", prefix, flags=re.I)
+    target = " ".join([before[1] if before else "", suffix]).strip()
+    if not target or re.fullmatch(
+        r"(?:of\s+)?(?:arxiv\s*:\s*|https://arxiv\.org/(?:abs|pdf)/)\d{4}\.\d{4,5}(?:v\d+)?(?:\.pdf)?",
+        target, re.I,
+    ):
+        return True
+    target = re.sub(
+        r"\b(?:row|column|metric)\s*(?=[:：])|(?:行|列|指标)\s*[:：]", " ", target, flags=re.I,
+    )
+    target = re.sub(
+        r"^(?:please\s+)?(?:check|read|verify|report|find|give me)\s+", "", target, flags=re.I,
+    )
+    target = re.sub(
+        r"\b(?:the|for|of)\b|(?:请核对|请核查|请读取|的读数|的数值|的)", " ", target, flags=re.I,
+    )
+    wanted = _tokens(target)
+    row, _, reading = item.observed.partition(" · ")
+    metric, _, _ = reading.rpartition(" = ")
+    row_tokens = _tokens(row)
+    parts = [_tokens(part) for part in metric.split(" / ")]
+    metrics = parts if len(parts) == 1 else [*parts, parts[0] + parts[1], parts[1] + parts[0]]
+    return wanted == row_tokens or any(
+        wanted in (column, row_tokens + column, column + row_tokens) for column in metrics
+    )
+
+
+def focused_table_crop(
+    body: bytes, number: int, label: str, focus: str,
+) -> tuple[tuple[float, float, float, float], tuple[str, str, str]] | None:
+    """Locate the unique requested cell so the visual model can transcribe its pixels."""
+    with pdfium.PdfDocument(body) as pdf:
+        if not 1 <= number <= len(pdf):
+            return None
+        page = pdf[number - 1]
+        try:
+            if page.get_rotation():
+                return None
+            rows = _table_rows(_rows(page), label)
+            left, bottom, right, top = page.get_bbox()
+        finally:
+            page.close()
+    locator = f"Table {label}"
+    matches: list[tuple[Cell, str, str]] = []
+    for index, row in enumerate(rows):
+        row_name = _row_name(row[0])
+        for cell in row[1:]:
+            if not _VALUE.fullmatch(cell.text) or not (header := _column_for(rows, index, cell)):
+                continue
+            metric = _metric_name(rows, *header)
+            if not metric:
+                continue
+            item = EvidenceItem(
+                source_id="document-1", page=number, locator=locator,
+                observed=f"{row_name} · {metric} = {cell.text}",
+            )
+            if matches_table_target(item, label, focus):
+                matches.append((cell, row_name, metric))
+    if len(matches) != 1:
+        return None
+    cell, row_name, metric = matches[0]
+    crop = (
+        max(0, cell.left - left - 3),
+        max(0, cell.bottom - bottom - 2),
+        max(0, right - cell.right - 3),
+        max(0, top - cell.top - 2),
+    )
+    return crop, (locator, row_name, metric)
 
 
 def table_crop(body: bytes, number: int, table: str) -> tuple[float, float, float, float] | None:

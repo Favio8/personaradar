@@ -108,10 +108,14 @@ function ScanTaskBar({ scan, history, actions }: { scan: Scan; history?: boolean
         {plan.executed_sources && tagGroup('实际执行来源', sourceNames(plan.executed_sources))}
         {!!plan.search_steps?.length && <ol className="radar-detail-list">
           {plan.search_steps.map(step => <li key={step.stage}>
-            <strong>{step.stage === 'initial' ? '首轮检索' : '模型补查'}</strong>
+            <strong>{step.stage === 'initial' ? '首轮检索'
+              : step.action === 'lookup_reference' ? '按编号补查'
+              : step.strategy === 'planned_query' ? '备用短语补查'
+              : step.action === 'stop' ? '结束补查' : '模型补查'}</strong>
             {step.source && <> · {sourceNames([step.source])[0]}</>}
             {step.query && <> · {step.query}</>}
             {step.admitted != null && <> · {step.admitted} 篇符合范围</>}
+            {step.failed ? <> · 来源请求失败</> : step.outcome === 'rejected' && <> · 补查未执行</>}
             {step.reason && <p>{step.reason}</p>}
           </li>)}
         </ol>}

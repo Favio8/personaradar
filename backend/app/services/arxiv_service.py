@@ -50,9 +50,13 @@ class ArxivService:
         search = arxiv.Search(id_list=[identifier], max_results=1)
         client = arxiv.Client(page_size=1, delay_seconds=5, num_retries=2)
         client._session.headers["User-Agent"] = self._user_agent
-        return next(
-            (normalize_result(cast(arxiv.Result, item)) for item in client.results(search)), None
-        )
+        try:
+            return next(
+                (normalize_result(cast(arxiv.Result, item)) for item in client.results(search)),
+                None,
+            )
+        except arxiv.ArxivError as exc:
+            raise RuntimeError("arXiv identifier lookup failed") from exc
 
     def search_catalog(
         self, groups: list[list[str]], max_results: int, *, match_all: bool, year: int | None = None
@@ -77,6 +81,7 @@ class ArxivService:
         max_results: int,
         *,
         lookback_days: int | None = None,
+        relaxed: bool = False,
     ) -> list[ArxivPaper]:
         clean_terms = [term.strip() for term in terms if term.strip()]
         if not clean_terms:
@@ -86,7 +91,22 @@ class ArxivService:
         since = datetime.now(UTC) - timedelta(days=days)
         until = datetime.now(UTC)
         date_range = f"submittedDate:[{since:%Y%m%d%H%M} TO {until:%Y%m%d%H%M}]"
-        term_query = " OR ".join(f'all:"{term.replace(chr(34), "")}"' for term in clean_terms)
+        if relaxed:
+            connectors = {
+                "a", "an", "and", "for", "in", "of", "on", "the", "using", "with",
+                "arxiv", "latest", "paper", "papers", "recent", "study", "studies",
+            }
+            clauses = []
+            for term in clean_terms:
+                words = re.findall(r"[a-zA-Z0-9][a-zA-Z0-9.+-]*", term)
+                words = [word for word in words if word.casefold() not in connectors]
+                if words:
+                    clauses.append("(" + " AND ".join(f'all:"{word}"' for word in words) + ")")
+            if not clauses:
+                return []
+            term_query = " OR ".join(clauses)
+        else:
+            term_query = " OR ".join(f'all:"{term.replace(chr(34), "")}"' for term in clean_terms)
         search = arxiv.Search(
             query=f"{date_range} AND ({term_query})",
             max_results=max_results,
@@ -103,7 +123,7 @@ class ArxivService:
             return [
                 normalize_result(cast(arxiv.Result, result)) for result in client.results(search)
             ]
-        except arxiv.HTTPError as exc:
+        except arxiv.ArxivError as exc:
             raise RuntimeError(f"arXiv API request failed: {exc}") from exc
 
     def search_authors(

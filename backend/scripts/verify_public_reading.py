@@ -37,6 +37,7 @@ def table_input(path: Path, *, with_rows: bool) -> tuple[str, bytes]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pdf", type=Path, help="Official Attention Is All You Need PDF")
+    parser.add_argument("--column", choices=("EN-DE", "EN-FR"))
     args = parser.parse_args()
     settings = get_settings()
     if settings.llm_provider != "ollama":
@@ -49,6 +50,17 @@ def main() -> None:
         profile_data={},
     )
     outcomes = []
+    expected = None
+    target = {}
+    if args.column:
+        expected = {
+            "EN-DE": "Transformer (base model) · BLEU / EN-DE = 27.3",
+            "EN-FR": "Transformer (base model) · BLEU / EN-FR = 38.1",
+        }[args.column]
+        target = {
+            "requested_table": "2",
+            "evidence_focus": f"Table 2, Transformer (base model), {args.column} BLEU.",
+        }
     for full in (True, False):
         abstract, body = table_input(args.pdf, with_rows=full)
         result = evaluate_paper_decision(
@@ -65,6 +77,7 @@ def main() -> None:
             pdf_bytes=body,
             visual_pages=[8],
             max_pdf_pages=8,
+            **target,
         )
         print(json.dumps({"table_rows_visible": full, **result}, ensure_ascii=False), flush=True)
         outcomes.append(result)
@@ -73,6 +86,7 @@ def main() -> None:
         complete["deliverable"]
         and complete["decision"]["tier"] == "must_read"
         and any(e["page"] == 8 for e in complete["decision"]["evidence"])
+        and (expected is None or expected in complete["decision"]["key_results"])
         and hidden["decision"]["tier"] != "must_read"
         and not any(e["page"] for e in hidden["decision"]["evidence"])
     ):

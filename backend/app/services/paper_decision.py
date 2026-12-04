@@ -14,10 +14,15 @@ from app.db.models_paper_insights import PaperDocument
 from app.schemas.llm import EvidenceItem, PaperDecision
 from app.services import paper_documents
 from app.services.llm_service import LlmConfigurationError, LlmService, LlmUnavailableError
-from app.services.pdf_table_evidence import corroborate_table_cells, table_crop
+from app.services.pdf_table_evidence import (
+    corroborate_table_cells,
+    focused_table_crop,
+    matches_table_target,
+    table_crop,
+)
 from app.services.profile_learning import build_context_keywords
 
-DECISION_POLICY_VERSION = "minicpm-decision-v4"
+DECISION_POLICY_VERSION = "minicpm-decision-v5"
 MUST_READ_THRESHOLD = 80
 DAILY_DIGEST_THRESHOLD = 65
 
@@ -63,8 +68,21 @@ def inspect_visual_evidence(
     selected = list(dict.fromkeys(p for p in pages if p >= 1))[:3]
     if pdf_bytes is None or not selected:
         return [], "未提供可核查的 PDF 图表页。", None
-    crop = table_crop(pdf_bytes, selected[0], requested_table) if requested_table else None
-    images = paper_documents.page_images(pdf_bytes, selected, **({"crop": crop} if crop else {}))
+    crop = None
+    target = None
+    if requested_table and len(selected) == 1:
+        located = (
+            focused_table_crop(pdf_bytes, selected[0], requested_table, focus) if focus else None
+        )
+        if located:
+            crop, target = located
+        else:
+            crop = table_crop(pdf_bytes, selected[0], requested_table)
+    images = paper_documents.page_images(
+        pdf_bytes, selected,
+        **({"crop": crop} if crop else {}),
+        **({"min_side": 96} if target else {}),
+    )
     result = VisualInspection.model_validate(
         llm.inspect_paper_visuals(
             paper_title=paper.title,
@@ -72,6 +90,7 @@ def inspect_visual_evidence(
             pages=selected,
             images=images,
             **({"focus": focus} if focus else {}),
+            **({"target": target} if target else {}),
         )
     )
     items = [
@@ -81,6 +100,12 @@ def inspect_visual_evidence(
     if not items or not result.sufficient:
         return [], result.reason, model
     confirmed = corroborate_table_cells(pdf_bytes, items)
+    if confirmed and requested_table:
+        confirmed = [
+            item for item in confirmed if matches_table_target(item, requested_table, focus)
+        ]
+        if not confirmed:
+            return [], "已核对原文读数，但未确认研究目标指定的表格、行和指标。", model
     return (
         confirmed,
         "已核对表格行、列与数值" if confirmed else "可见表格中缺少可确认的行、列或对应读数",
@@ -124,11 +149,6 @@ def inspect_with_followup(
     items, reason, inspection_model = inspect_visual_evidence(
         llm, paper, pdf_bytes, [plan.page], requested_table=requested_table, focus=focus,
     )
-    if requested_table:
-        label = re.compile(rf"(?:table\s*|表\s*){re.escape(requested_table)}\b", re.I)
-        items = [item for item in items if label.match(item.locator)]
-        if not items:
-            reason = "没有核对到研究目标指定表格的读数"
     followup.update(
         model=inspection_model, outcome="confirmed" if items else "insufficient", reason=reason,
     )
@@ -291,7 +311,9 @@ def evaluate_paper_decision(
         tier = "daily_digest" if base.evidence else "discard"
         downgrade_reason = "本轮优先核查更相关的论文，当前仅使用摘要证据"
     if (
-        (tier == "must_read" or (followup_enabled and tier == "daily_digest" and abstract_evidence))
+        (tier == "must_read" or (
+            followup_enabled and tier == "daily_digest" and (requested_table or abstract_evidence)
+        ))
         and allow_deep
         and base.raw_relevance >= max(threshold, MUST_READ_THRESHOLD)
         and not _negative_match(negatives, corpus)
@@ -304,7 +326,7 @@ def evaluate_paper_decision(
                 document_id = document.id
                 visual_pages = document.coverage.get("visual_pages", [])
                 max_pdf_pages = document.coverage.get("pages")
-                if followup_enabled and requested_table:
+                if requested_table:
                     caption = re.compile(
                         rf"^\s*(?:table\s*|表\s*){re.escape(requested_table)}\s*[:.：]",
                         re.I | re.M,
@@ -323,7 +345,10 @@ def evaluate_paper_decision(
                     requested_table, evidence_focus,
                 )
             else:
-                items, note, vision_model = inspect_visual_evidence(llm, paper, pdf_bytes, pages)
+                items, note, vision_model = inspect_visual_evidence(
+                    llm, paper, pdf_bytes, pages,
+                    requested_table=requested_table, focus=evidence_focus,
+                )
         except LlmUnavailableError:
             items, note = [], "视觉服务暂不可用，可重新扫描"
             vision_retryable = True
@@ -375,7 +400,10 @@ def evaluate_paper_decision(
                 observation = quote.observed
             else:
                 return CriticResult(critic_passed=False, critic_reason="没有可核对的原文依据")
-            result = llm.critic_grounded_evidence(excerpt=excerpt, observations=[observation])
+            result = llm.critic_grounded_evidence(
+                excerpt=excerpt, observations=[observation],
+                **({"focus": evidence_focus} if tier == "must_read" and evidence_focus else {}),
+            )
             critic_model = llm.last_call_metadata.get("model") or llm.model_in_use()
             return CriticResult.model_validate(result)
         verdict = CriticResult.model_validate(

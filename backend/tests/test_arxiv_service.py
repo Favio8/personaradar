@@ -1,11 +1,27 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import httpx
 
 from app.services.arxiv_rss_service import ArxivRssService, parse_rss_entry
-from app.services.arxiv_service import normalize_result
+from app.services.arxiv_service import ArxivService, normalize_result
+
+
+def test_arxiv_followup_preserves_topics_without_requiring_an_exact_phrase(monkeypatch):
+    client = Mock()
+    client._session.headers = {}
+    client.results.return_value = []
+    monkeypatch.setattr("app.services.arxiv_service.arxiv.Client", Mock(return_value=client))
+
+    ArxivService().search(
+        ["recent arXiv papers on reconstruction with event cameras"], 3, relaxed=True,
+    )
+
+    query = client.results.call_args.args[0].query
+    assert 'all:"reconstruction" AND all:"event" AND all:"cameras"' in query
+    assert "submittedDate:" in query
 
 
 def test_normalize_arxiv_result_removes_version_suffix() -> None:

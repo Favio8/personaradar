@@ -13,7 +13,7 @@ from app.schemas.llm import MatchAssessment, PaperAnalysis, PaperDecision
 from app.services.direction_evidence import delivery_allowed
 from app.services.llm_service import LlmService, LlmUnavailableError
 from app.services.paper_decision import evaluate_paper_decision, validate_decision_gates
-from app.services.pdf_table_evidence import Cell, bind_cell
+from app.services.pdf_table_evidence import Cell, bind_cell, corroborate_table_cells
 from app.services.pipeline import CandidateDiscovery, PipelineService
 from app.services.sources.base import PaperCandidate
 from tests.test_member_portal import (
@@ -23,6 +23,7 @@ from tests.test_member_portal import (
     portal_session,
     run_request,
 )
+from tests.test_pdf_table_evidence import _pdf
 
 
 def abstract():
@@ -200,6 +201,55 @@ def test_v47_does_not_promote_unconfirmed_reading(llm):
     assert result["decision"]["tier"] == "daily_digest"
     assert result["visual_review"][1]["outcome"] == "insufficient"
     assert result["decision"]["evidence"] == [abstract()]
+
+
+@pytest.mark.parametrize(("observed", "tier"), [
+    ("Transformer base · BLEU / EN-DE = 27.3", "must_read"),
+    ("Transformer big · BLEU / EN-DE = 28.4", "daily_digest"),
+    ("Transformer base · BLEU / EN-FR = 38.1", "daily_digest"),
+    ("Transformer base · BLEU / EN-FR = 27.3", "daily_digest"),
+])
+def test_v47_delivers_only_the_requested_grounded_cell(llm, monkeypatch, observed, tier):
+    monkeypatch.setattr(
+        "app.services.paper_decision.corroborate_table_cells", corroborate_table_cells,
+    )
+    llm.plan_visual_followup.return_value = {
+        "action": "inspect_page", "page": 1, "reason": "选中有结果的表格页",
+    }
+    llm.inspect_paper_visuals.return_value["evidence"] = [dict(table(), page=1, observed=observed)]
+    goal = "Read Table 2, Transformer base, BLEU / EN-DE"
+    result = evaluate(
+        llm, settings=single_v47(), pdf_bytes=_pdf(False), visual_pages=[1],
+        requested_table="2", evidence_focus=goal,
+    )
+    assert result["decision"]["tier"] == tier
+    assert llm.inspect_paper_visuals.call_args.kwargs["target"] == (
+        "Table 2", "Transformer base", "BLEU / EN-DE",
+    )
+    if tier == "must_read":
+        assert llm.critic_grounded_evidence.call_args.kwargs["focus"] == goal
+    else:
+        assert result["decision"]["evidence"] == [abstract()]
+
+
+def test_explicit_table_is_reviewed_even_if_draft_quotes_no_abstract(llm, monkeypatch):
+    monkeypatch.setattr(
+        "app.services.paper_decision.corroborate_table_cells", corroborate_table_cells,
+    )
+    llm.assess_paper_decision.return_value.update(tier="daily_digest", evidence=[])
+    llm.plan_visual_followup.return_value = {
+        "action": "inspect_page", "page": 1, "reason": "核对指定表格",
+    }
+    llm.inspect_paper_visuals.return_value["evidence"] = [
+        dict(table(), page=1, observed="Transformer base · BLEU / EN-DE = 27.3"),
+    ]
+    result = evaluate(
+        llm, settings=single_v47(), pdf_bytes=_pdf(False), visual_pages=[1],
+        requested_table="2", evidence_focus="Table 2, Transformer base, EN-DE BLEU",
+    )
+    assert result["deliverable"] and result["decision"]["tier"] == "must_read"
+    assert len(result["decision"]["evidence"]) == 1
+    assert result["decision"]["evidence"][0]["source_id"] == "document-1"
 
 
 def test_v47_discards_a_digest_with_no_verbatim_abstract_evidence(llm):

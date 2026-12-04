@@ -17,6 +17,7 @@ from app.core.config import Settings
 from app.core.redis import get_redis
 from app.db.models import JobRun, JobStatus, MemberRecommendation, Paper, ProfileEvent
 from app.schemas.llm import ALLOWED_PLAN_SOURCES, GoalPlan
+from app.services.goal_search import respect_goal_source
 from app.services.jobs import (
     JobCancelledError,
     create_job,
@@ -386,7 +387,7 @@ def _scan_papers(
             key = (
                 cache_fingerprint(
                     [
-                        "personal-search-plan-v1",
+                        "personal-search-plan-v2",
                         goal,
                         snapshot.get("input_version", ""),
                         sorted(direction_ids),
@@ -425,10 +426,14 @@ def _scan_papers(
                     )
                 except ValueError:
                     cached = None
-            adaptive = uses_visual_followup(settings) and not scan.parameters.get("retry_sources")
+            adaptive = (bool(goal) or uses_visual_followup(settings)) and not scan.parameters.get(
+                "retry_sources"
+            )
             plan = cached if isinstance(cached, GoalPlan) else llm.plan_goal_search(
                 goal, snapshot, **({"single_source": True} if adaptive else {}),
             )
+            if goal and not scan.parameters.get("retry_sources"):
+                plan = respect_goal_source(plan, goal, single_source=adaptive)
             plan_record = {
                 **plan.model_dump(),
                 "goal": goal,
@@ -473,7 +478,7 @@ def _scan_papers(
                 **({"workspace_progress": show_progress} if settings.desktop_managed else {}),
                 **({"retry_sources": scan.parameters["retry_sources"]}
                    if scan.parameters.get("retry_sources") else {}),
-                **({"goal": goal} if adaptive and goal else {}),
+                **({"goal": goal} if goal else {}),
             )
             source = str(prepared.get("candidate_source", ""))
             if source.startswith("goal_plan:"):
@@ -545,11 +550,15 @@ def _scan_papers(
         notes.append(f"{prepared['analysis_failures']} 篇候选未能完成分析，可再次扫描")
     if prepared.get("vision_unavailable"):
         notes.append("部分精读候选的视觉核查服务暂不可用")
+    if prepared.get("table_target_unconfirmed"):
+        notes.append("未能核验研究目标指定的图表读数")
     if not published:
         if not candidates and prepared.get("errors"):
             notes.append("部分文献源或筛选步骤未成功，未得到可用候选")
         elif not candidates and prepared.get("screened_count"):
             notes.append("已找到论文，初筛后没有匹配当前画像的候选")
+        elif not candidates and goal:
+            notes.append("本次检索和补查未找到符合研究目标的论文")
         elif not candidates:
             notes.append("回溯窗口内没有检索到候选论文")
         elif not prepared.get("prepared"):
@@ -563,6 +572,8 @@ def _scan_papers(
             "performance": prepared["performance"],
             "first_candidate_seconds": paper_progress.get("first_candidate_seconds"),
         }
+    already_pushed = (prepared.get("performance") or {}).get("previously_pushed", 0)
+    goal_unmet = goal and not published and not prepared.get("prepared") and not already_pushed
     return {
         **({"executed_sources": executed_sources} if scan is not None else {}),
         **({"feishu": notification} if notification is not None else {}),
@@ -574,7 +585,8 @@ def _scan_papers(
         **performance,
         "retrieval_note": "。".join(notes) or None,
         "status": "partial"
-        if result.get("errors") or prepared.get("vision_unavailable")
+        if goal_unmet or prepared.get("table_target_unconfirmed")
+        or result.get("errors") or prepared.get("vision_unavailable")
         or prepared.get("failed_sources") or prepared.get("analysis_failures")
         or (notification and (notification["failed"] or notification["unknown"]))
         else "completed",

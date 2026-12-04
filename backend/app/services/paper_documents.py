@@ -292,6 +292,7 @@ def page_images(
     *,
     max_side: int = 1800,
     crop: tuple[float, float, float, float] = (0, 0, 0, 0),
+    min_side: int = 0,
 ) -> list[str]:
     import pypdfium2 as pdfium  # type: ignore[import-untyped]
 
@@ -305,7 +306,13 @@ def page_images(
             bitmap = page.render(scale=min(2.4, max_side / max(1, width, height)), crop=crop)
             picture = bitmap.to_pil()
             buffer = io.BytesIO()
-            picture.save(buffer, format="PNG")
+            if min(picture.size) < min_side:
+                ratio = min_side / min(picture.size)
+                size = round(picture.width * ratio), round(picture.height * ratio)
+                with picture.resize(size) as enlarged:
+                    enlarged.save(buffer, format="PNG")
+            else:
+                picture.save(buffer, format="PNG")
             result.append("data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode())
             picture.close()
             bitmap.close()

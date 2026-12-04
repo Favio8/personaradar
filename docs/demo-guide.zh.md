@@ -69,6 +69,8 @@ FEISHU_NOTIFICATION_MODE=off
 
 ```powershell
 .venv/Scripts/python.exe scripts/verify_public_reading.py C:/path/to/1706.03762.pdf
+.venv/Scripts/python.exe scripts/verify_public_reading.py C:/path/to/1706.03762.pdf --column EN-DE
+.venv/Scripts/python.exe scripts/verify_public_reading.py C:/path/to/1706.03762.pdf --column EN-FR
 ```
 
 脚本向当前本机 Ollama 模型提供两个视图，一个含数据行，另一个只含表头。输出包含实际模型标签、视觉读数、核查结论与分级。两次使用同一公开摘要、画像和候选相关分，验证从候选复核到归档资格的步骤。脚本不发消息或写入真实资料库。
@@ -79,9 +81,9 @@ FEISHU_NOTIFICATION_MODE=off
 Start with a recent Crossref search. Inspect arXiv:1706.03762 Attention Is All You Need. Table 2, Transformer (base model), EN-DE BLEU.
 ```
 
-从「论文推送」提交目标。近期检索未命中指定论文时，模型可选择按 arXiv 编号补查，或停止。扫描详情显示两次查询及实际命中。图表补查优先定位用户指定的表格，精读要求可见的行与列共同支持读数。表 2 中 Transformer 基础模型的 BLEU / EN-DE 为 27.3。
+从「论文推送」提交目标。工作台先检索目标明确指定的 Crossref，未找到指定论文时按 arXiv 编号补查。表格可以按「表号、原文行名、指标和列名」指定。目标唯一时，视觉模型读取该单元格的图像，工作台再核查原文数值与用户指定的行列。表 2 中 Transformer 基础模型的 BLEU / EN-DE 为 27.3，BLEU / EN-FR 为 38.1。
 
-隔离实测的首轮实际选择 arXiv 近期检索，未命中后由 V4.7 选用编号直查。任务取得公开 PDF，核对第 8 页证据并发布精读。归档服务将同一 PDF 和两份笔记写入模拟 Zotero 库并回读确认。
+一般目标首轮无匹配时，模型根据命中数、来源失败和备选短语提出一次补查，也可说明停止原因。arXiv 补查支持拆开短语匹配各检索词。扫描详情展示实际执行的来源、检索词和符合范围的论文数。显式研究目标始终没有候选时，论文阶段显示部分完成及原因。
 
 部署到已运行本机 HTTP 代理的 Windows 机器时，可在启动独立版的终端通过 `PERSONARADAR_PUBLIC_PROXY` 指定例如 `http://127.0.0.1:7890`。此项仅接受带端口的回环地址，用于公开资料获取。
 
@@ -96,7 +98,7 @@ live 模式默认执行本地模型与模拟入库检查。需要真实回读时
 .venv/Scripts/python.exe scripts/run_demo_repro.py --mode live --output live-evidence.json
 ```
 
-`live_model` 记录本机模型决策。检索阶段调用外部文献源，图表对照使用固定候选分数以单独检验视觉取证。`desktop_readback` 表示桌面端实际回读成功。`unit_mock` 覆盖固定规划替身、故障注入、画像事件与飞书模拟投递。检查退出码和各阶段的 `passed` 字段。内存统计只覆盖脚本进程。
+`live_model` 记录本机模型决策。检索阶段使用真实文献源，要求执行指定的首选来源并留下匹配候选。图表对照使用固定候选分数以单独检验视觉取证。`desktop_readback` 表示桌面端实际回读成功。`unit_mock` 覆盖固定规划替身、故障注入、画像事件与飞书模拟投递。检查退出码和各阶段的 `passed` 字段。内存统计只覆盖脚本进程。
 
 进阶挑战的模型资格以[主办方页面](https://openbmb.cn/spark-program)及赛道确认结果为准。记录各阶段实际模型标签。可在独立验收配置中将文本和视觉分别设置为获准的模型标签，再复跑完整任务链。
 

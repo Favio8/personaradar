@@ -569,6 +569,9 @@ export interface RadarScanPlan {
     received?: number
     admitted?: number
     reason?: string
+    failed?: boolean
+    outcome?: string
+    strategy?: 'planned_query'
   }[]
 }
 

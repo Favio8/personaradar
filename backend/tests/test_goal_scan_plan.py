@@ -147,6 +147,18 @@ def test_profile_only_plan_normalizes_queries_and_uses_recent_window():
     ]
 
 
+@pytest.mark.parametrize(("goal", "source"), [
+    ("Start with a recent Crossref search. Inspect arXiv:1706.03762.", "crossref"),
+    ("先用 PubMed 找肺部成像论文", "pubmed"),
+    ("Search only Semantic Scholar.", "semantic_scholar"),
+    ("Read arXiv:1706.03762.", "arxiv"),
+])
+def test_plan_uses_explicit_first_source(goal, source):
+    llm = Mock(spec=LlmService)
+    llm._json_completion.return_value = plan_for("arxiv").model_dump()
+    assert LlmService.plan_goal_search(llm, goal, {}, single_source=True).sources == [source]
+
+
 def test_unavailable_arxiv_search_uses_crossref_even_when_rss_returns_papers():
     settings = Settings(_env_file=None)
     service = PipelineService(Mock(), settings, arxiv_service=Mock(), llm_service=Mock())
@@ -187,7 +199,8 @@ def test_goal_retry_uses_only_the_failed_source():
     service._sources["crossref"].search_window.assert_not_called()
 
 
-def test_v47_uses_empty_search_result_to_resolve_only_the_requested_reference():
+@pytest.mark.parametrize("exclusive", [False, True])
+def test_explicit_first_source_then_exact_reference_when_allowed(exclusive):
     tag = "openbmb/minicpm-v4.7:1b"
     settings = Settings(
         _env_file=None, llm_provider="ollama", ollama_base_url="http://127.0.0.1:11434",
@@ -200,19 +213,61 @@ def test_v47_uses_empty_search_result_to_resolve_only_the_requested_reference():
         authors=[], url="https://arxiv.org/abs/1706.03762", pdf_url=None,
         categories=[], published_at=datetime(2017, 6, 12, tzinfo=UTC), raw={},
     )
-    llm.revise_goal_search.return_value = SearchRevision(
-        action="lookup_reference", source=None, query="untrusted identifier",
-        reason="首轮结果未找到用户指定论文",
-    )
     service = PipelineService(Mock(), settings, arxiv_service=arxiv, llm_service=llm)
+    crossref = Mock()
+    crossref.search_window.return_value = []
+    service._sources["crossref"] = crossref
+    source_request = "Use only Crossref." if exclusive else "Start with a recent Crossref search."
     result = service._discover_from_goal_plan(
-        plan_for("arxiv"), [], 5, goal="Check Table 2 of arXiv:1706.03762",
+        plan_for("arxiv"), [], 5, goal=f"{source_request} Check Table 2 of arXiv:1706.03762",
     )
-    assert [p.external_id for p in result.candidates] == ["1706.03762"]
+    crossref.search_window.assert_called_once()
+    arxiv.search.assert_not_called()
+    llm.revise_goal_search.assert_not_called()
+    assert result.search_steps[0]["source"] == "crossref"
+    if exclusive:
+        assert not result.candidates
+        assert result.search_steps[1]["outcome"] == "stopped"
+        arxiv.lookup.assert_not_called()
+    else:
+        assert [p.external_id for p in result.candidates] == ["1706.03762"]
+        assert result.search_steps[1]["action"] == "lookup_reference"
+        arxiv.lookup.assert_called_once_with("1706.03762")
+
+
+@pytest.mark.parametrize("valid_revision", [True, False])
+def test_zero_candidates_execute_a_distinct_followup(valid_revision):
+    hit = PaperCandidate("pubmed", "123", "PET imaging", [], "Clinical PET imaging.", "")
+    llm = Mock(last_call_metadata={"model": "test-model"})
+    llm.revise_goal_search.return_value = SearchRevision(
+        action="search", source="pubmed" if valid_revision else "crossref",
+        query="clinical PET imaging" if valid_revision else "PET attenuation correction!",
+        reason="首轮未命中，扩大检索",
+    )
+    service = PipelineService(Mock(), Settings(_env_file=None), llm_service=llm)
+    crossref, pubmed = Mock(), Mock()
+    crossref.search_window.side_effect = [[], [hit]]
+    pubmed.search_window.return_value = [hit]
+    service._sources = {"crossref": crossref, "pubmed": pubmed}
+    plan = plan_for("crossref")
+    plan.queries = ["PET attenuation correction", "PET imaging"]
+    with patch.object(
+        service, "_shortlist_and_screen",
+        side_effect=lambda pool, *_, **kw: (pool, {}, [], len(pool)),
+    ):
+        result = service._discover_from_goal_plan(plan, [], 5, goal="Find PET imaging studies")
+    assert result.candidates == [hit]
     assert llm.revise_goal_search.call_args.args[0]["first_result"]["admitted"] == 0
-    assert result.search_steps[1]["action"] == "lookup_reference"
-    arxiv.search.assert_called_once()
-    arxiv.lookup.assert_called_once_with("1706.03762")
+    first, second = result.search_steps
+    assert first["admitted"] == 0
+    assert second["outcome"] == "matched"
+    if valid_revision:
+        assert second["source"] == "pubmed"
+        assert second["model"] == "test-model"
+    else:
+        assert second["query"] == "PET imaging"
+        assert second["strategy"] == "planned_query"
+        pubmed.search_window.assert_not_called()
 
 
 def test_legacy_retry_identifies_only_provider_errors_from_the_child_receipt():
@@ -310,15 +365,15 @@ def test_crossref_goal_query():
 
 
 @pytest.mark.parametrize(
-    ("goal", "query", "proposed", "executed"),
+    ("goal", "query", "proposed", "executed", "candidates"),
     [
-        ("", "medical imaging", ["pubmed"], ["pubmed"]),
-        ("imaging", "medical imaging", ["pubmed"], ["pubmed"]),
-        ("tau PET tracers", "tau PET tracers", ["pubmed"], ["pubmed"]),
-        ("agent memory", "agent memory", ["arxiv"], ["arxiv", "arxiv_rss", "crossref"]),
+        ("", "medical imaging", ["pubmed"], ["pubmed"], 0),
+        ("imaging", "medical imaging", ["pubmed"], ["pubmed"], 3),
+        ("tau PET tracers", "tau PET tracers", ["pubmed"], ["pubmed"], 0),
+        ("agent memory", "agent memory", ["arxiv"], ["arxiv", "crossref"], 3),
     ],
 )
-def test_execute_scan_persists_plan(monkeypatch, goal, query, proposed, executed):
+def test_execute_scan_persists_plan(monkeypatch, goal, query, proposed, executed, candidates):
     snapshot = {"input_version": "v1"}
     scan = pending_job(goal=goal, profile_snapshot=snapshot)
     session = Mock()
@@ -334,18 +389,25 @@ def test_execute_scan_persists_plan(monkeypatch, goal, query, proposed, executed
     llm.plan_goal_search.return_value = plan
     monkeypatch.setattr(radar_scan, "LlmService", Mock(return_value=llm))
     pipeline = Mock()
-    pipeline.prepare.return_value = {"candidate_source": "goal_plan:" + ",".join(executed)}
-    pipeline.push.return_value = {"candidates": 3}
+    pipeline.prepare.return_value = {
+        "candidate_source": "goal_plan:" + ",".join(executed), "candidates": candidates,
+        "prepared": candidates,
+    }
+    pipeline.push.return_value = {"candidates": candidates}
     monkeypatch.setattr("app.services.pipeline.PipelineService", Mock(return_value=pipeline))
     radar_scan.execute_scan(session, Settings(_env_file=None, single_user_mode=True), scan.id)
-    llm.plan_goal_search.assert_called_once_with(goal, snapshot)
+    llm.plan_goal_search.assert_called_once_with(
+        goal, snapshot, **({"single_source": True} if goal else {}),
+    )
     pipeline.prepare.assert_called_once_with(
         papers, goal_plan=plan, evaluate_decisions=True, profile_version="v1",
-        constraints_version="",
+        constraints_version="", **({"goal": goal} if goal else {}),
     )
     assert plan.sources == proposed
     result = radar_scan.scan_payload(scan)
-    assert result["status"] == "completed"
+    assert result["status"] == ("partial" if goal and not candidates else "completed")
+    if goal and not candidates:
+        assert "未找到符合研究目标的论文" in result["phases"]["papers"]["retrieval_note"]
     assert result["input_version"] == "v1"
     assert result["goal"] == goal
     assert result["plan"] == {

@@ -12,7 +12,7 @@ import time
 from contextlib import redirect_stdout
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -26,9 +26,12 @@ from redis.exceptions import RedisError
 
 from app.core.config import Settings, get_settings
 from app.db.models import MemberProfile, Paper
+from app.schemas.llm import MemberContext
+from app.services.arxiv_service import ArxivPaper
 from app.services.llm_service import LlmService, LlmUnavailableError, probe_ollama_readiness
-from app.services.paper_decision import evaluate_paper_decision, uses_visual_followup
+from app.services.paper_decision import evaluate_paper_decision
 from app.services.pipeline import PipelineService
+from app.services.sources.base import PaperCandidate
 from app.services.zotero_client import ZoteroClient, ZoteroClientError
 
 
@@ -64,7 +67,10 @@ def peak_rss():
     return counters.peak_working_set
 
 
-GOALS = {"clinical PET imaging": "pubmed", "AI event camera reconstruction": "arxiv"}
+GOALS = {
+    "Search in PubMed for clinical PET imaging.": "pubmed",
+    "Start with arXiv. Find recent research on event camera reconstruction.": "arxiv",
+}
 
 
 def goal_routes(settings, live):
@@ -80,41 +86,34 @@ def goal_routes(settings, live):
         llm._json_completion.side_effect = response
     records = []
     for goal, expected in GOALS.items():
-        adaptive = live and uses_visual_followup(settings)
-        plan = LlmService.plan_goal_search(llm, goal, {}, single_source=adaptive)
+        plan = LlmService.plan_goal_search(llm, goal, {}, single_source=True)
         model = llm.last_call_metadata.get("model") if live else None
         service = PipelineService(Mock(), settings, llm_service=llm)
         if not live:
-            connectors = {name: Mock() for name in (*GOALS.values(), "crossref")}
-            for connector in connectors.values():
-                connector.search.return_value = []
-                connector.search_window.return_value = []
-            service._arxiv_rss = Mock()
-            service._arxiv_rss.fetch.return_value = []
-            llm.select_arxiv_categories.return_value = ["cs.AI"]
-            service._arxiv = connectors["arxiv"]
-            service._sources = connectors
-        with patch.object(
-            service,
-            "_shortlist_and_screen",
-            side_effect=lambda pool, *a, **kw: (pool, {}, [], len(pool)),
-        ):
-            discovery = service._discover_from_goal_plan(plan, [], 3, goal=goal)
-        called = (
-            discovery.source.removeprefix("goal_plan:").split(",")
-            if live
-            else [
-                name for name, connector in connectors.items()
-                if connector.search.called or connector.search_window.called
+            service._arxiv = Mock()
+            service._arxiv.search.return_value = [
+                ArxivPaper("synthetic", goal, goal, [], "", None, [], datetime.now(UTC), {})
             ]
+            service._sources = {"pubmed": Mock()}
+            service._sources["pubmed"].search_window.return_value = [
+                PaperCandidate("pubmed", "synthetic", goal, [], goal, "")
+            ]
+        topics = ["PET", "positron emission tomography"] if expected == "pubmed" else [
+            "event camera", "event cameras", "event-based vision", "event-based camera",
+        ]
+        context = MemberContext(
+            member_profile_id=1, open_id="", research_direction=goal, keywords=topics,
         )
-        failed_sources = sorted({error.split(":", 1)[0] for error in discovery.errors})
+        discovery = service._discover_from_goal_plan(plan, [context], 3, goal=goal)
+        called = discovery.source.removeprefix("goal_plan:").split(",")
+        failed_sources = list(discovery.failed_sources)
         records.append(dict(
             goal=goal, plan=plan.model_dump(), executed_sources=called, model=model,
             expected_source=expected, candidates=len(discovery.candidates),
             failed_sources=failed_sources,
             search_steps=discovery.search_steps,
-            confirmed=expected in called and expected not in failed_sources,
+            candidate_sources=sorted({candidate.source for candidate in discovery.candidates}),
+            confirmed=called[0] == expected and bool(discovery.candidates),
         ))
     if set(records[0]["executed_sources"]) == set(records[1]["executed_sources"]):
         for record in records:
@@ -220,6 +219,10 @@ def visual_pair(settings, live):
             pdf_bytes=demo_pdf(full),
             visual_pages=[8],
             max_pdf_pages=8,
+            **({
+                "requested_table": "2",
+                "evidence_focus": "Table 2, Proposed, Latency",
+            } if live else {}),
         )
         decision = snapshot["decision"]
         records.append(
@@ -388,7 +391,7 @@ def main():
                 record["confirmed"] for record in stage["evidence"]
             )
         if any(not stage["passed"] for stage in stages):
-            report["error"] = "A live source check did not confirm the expected routing"
+            report["error"] = "Expected source or matching candidates missing in goal search"
     except RedisError:
         report["error"] = "Start Redis for the Ollama request semaphore, then retry."
     except (ValueError, LlmUnavailableError, ZoteroClientError, httpx.HTTPError) as exc:

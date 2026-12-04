@@ -85,7 +85,7 @@ test('scan history can send a source-only retry from an older scan', async ({ pa
   const history = page.getByRole('dialog', { name: '扫描记录' })
   await history.getByRole('button', { name: '查看详情' }).click()
   await history.getByRole('button', { name: '查看过程' }).click()
-  await expect(history.getByText('模型补查', { exact: true })).toBeVisible()
+  await expect(history.getByText('按编号补查', { exact: true })).toBeVisible()
   await expect(history.getByText('首轮未找到指定论文', { exact: true })).toBeVisible()
   await history.getByRole('button', { name: '重试失败来源' }).click()
   await retried

@@ -88,6 +88,7 @@ from app.services.follow_service import (
     paper_source_allowed,
     paper_source_prefs_by_open_id,
 )
+from app.services.goal_search import goal_source_constraint
 from app.services.jobs import (
     JobCancelledError,
     mark_job_completed,
@@ -920,35 +921,55 @@ class PipelineService:
         on_progress: Callable[[int], None] | None,
     ) -> CandidateDiscovery:
         cutoff = datetime.now(UTC) - timedelta(days=plan.lookback_days)
-        match = re.search(r"\barxiv\s*:\s*(\d{4}\.\d{4,5})(?:v\d+)?\b", goal, re.I)
+        match = re.search(
+            r"(?:\barxiv\s*:\s*|https?://arxiv\.org/(?:abs|pdf)/)"
+            r"(\d{4}\.\d{4,5})(v\d+)?\b", goal, re.I,
+        )
         reference = match[1] if match else None
+        version = (match[2] or "").lower() if match else ""
+        identifier = f"{reference}{version}" if reference else ""
+        requested_source, exclusive = goal_source_constraint(goal)
+        available_sources = (
+            (requested_source,) if exclusive and requested_source else ALLOWED_PLAN_SOURCES
+        )
         steps: list[dict[str, object]] = []
         failed: list[str] = []
         errors: list[str] = []
         sources: list[str] = []
         terms = list(plan.queries)
 
-        def execute(source: str, query: str, *, exact: bool = False) -> list[PaperCandidate]:
+        def execute(
+            step: dict[str, object], source: str, query: str, *, exact: bool = False,
+        ) -> list[PaperCandidate]:
             self._check_cancelled()
             sources.append(source)
+            step.update(source=source, query=query, failed=False)
             try:
                 if exact:
                     paper = self._arxiv.lookup(query)
                     return [from_arxiv_paper(paper)] if paper else []
                 if source == "arxiv":
+                    relaxed = step.get("stage") == "followup"
+                    if relaxed:
+                        step["query_mode"] = "all_terms"
                     return [from_arxiv_paper(paper) for paper in self._arxiv.search(
                         [query], limit, lookback_days=plan.lookback_days,
+                        **({"relaxed": True} if relaxed else {}),
                     )]
                 return self._goal_source(source).search_window(query, cutoff, max_results=limit)
             except (httpx.HTTPError, OSError, RuntimeError, TimeoutError) as exc:
                 failed.append(source)
                 errors.append(f"{source}: {type(exc).__name__}")
+                step.update(failed=True, outcome="failed")
                 return []
 
         def screen(hits: list[PaperCandidate]):
             if reference:
-                exact_items = [p for p in hits if p.source == "arxiv" and
-                               p.external_id.split("v", 1)[0] == reference]
+                exact_items = [
+                    p for p in hits
+                    if p.source == "arxiv" and p.external_id.split("v", 1)[0] == reference
+                    and (not version or p.url.rstrip("/").rsplit("/", 1)[-1] == identifier)
+                ]
                 # The user's exact reference remains in scope regardless of publication date.
                 return exact_items[:1], {}, [], len(hits)
             pool = dedupe_by_doi(
@@ -959,49 +980,75 @@ class PipelineService:
                 on_progress=on_progress,
             )
 
-        primary, query = plan.sources[0], plan.queries[0]
-        hits = execute(primary, query)
+        primary, query = requested_source or plan.sources[0], plan.queries[0]
+        first: dict[str, object] = {"stage": "initial", "action": "search"}
+        hits = execute(first, primary, query)
         selected, scores, screen_errors, count = screen(hits)
-        first = {"source": primary, "query": query, "received": len(hits),
-                 "admitted": len(selected), "failed": primary in failed}
-        steps.append({"stage": "initial", "action": "search", **first})
+        first.update(received=len(hits), admitted=len(selected))
+        steps.append(first)
         if not selected:
             self._check_cancelled()
-            try:
-                revision = self._llm.revise_goal_search({
-                    "goal": goal,
-                    "exact_arxiv_reference": reference,
-                    "first_result": first,
-                    "available_sources": ALLOWED_PLAN_SOURCES,
-                })
-            except (LlmConfigurationError, LlmUnavailableError, ValueError) as exc:
-                errors.append(f"search_revision: {type(exc).__name__}")
-                steps.append({"stage": "followup", "action": "stop", "reason": "补查计划无效"})
+            step: dict[str, object] = {"stage": "followup", "action": "stop"}
+            steps.append(step)
+            hits = []
+            if reference and "arxiv" in available_sources:
+                step.update(action="lookup_reference", reason="首轮未命中用户指定的 arXiv 编号")
+                hits = execute(step, "arxiv", identifier, exact=True)
+            elif reference:
+                step.update(outcome="stopped", reason="此目标限定了文献源，无法按 arXiv 编号补查")
             else:
-                step: dict[str, object] = {
-                    "stage": "followup", "action": revision.action, "reason": revision.reason,
-                    "model": self._llm.last_call_metadata.get("model") or self._llm.model_in_use(),
-                }
-                steps.append(step)
-                if revision.action == "lookup_reference" and reference:
-                    hits = execute("arxiv", reference, exact=True)
-                    step.update(source="arxiv", query=reference)
-                elif (
-                    revision.action == "search" and revision.source and revision.query
-                    and not re.search(r"https?://", revision.query, flags=re.I)
-                    and (revision.source, revision.query.casefold()) != (primary, query.casefold())
-                ):
-                    hits = execute(revision.source, revision.query)
-                    terms.append(revision.query)
-                    step.update(source=revision.source, query=revision.query)
+                def valid_search(source: str, term: str) -> bool:
+                    clean = re.sub(r"[^a-z0-9]+", " ", term.casefold()).strip()
+                    original = re.sub(r"[^a-z0-9]+", " ", query.casefold()).strip()
+                    return bool(
+                        source in available_sources and clean and term.isascii()
+                        and not re.search(r"https?://", term, flags=re.I)
+                        and (source, clean) != (primary, original)
+                    )
+
+                alternatives = [term for term in terms[1:] if valid_search(primary, term)]
+                revision = None
+                try:
+                    revision = self._llm.revise_goal_search({
+                        "goal": goal,
+                        "first_result": first,
+                        "available_sources": available_sources,
+                        "alternative_queries": alternatives,
+                    })
+                except (LlmConfigurationError, LlmUnavailableError, ValueError) as exc:
+                    errors.append(f"search_revision: {type(exc).__name__}")
+                if revision and revision.action == "stop":
+                    step.update(outcome="stopped", reason=revision.reason)
                 else:
-                    hits = []
-                    if revision.action != "stop":
-                        step["outcome"] = "rejected"
+                    revised_source = (revision.source or primary) if revision else primary
+                    revised_query = (revision.query or query) if revision else ""
+                    if revision and revision.action == "search" and valid_search(
+                        revised_source, revised_query,
+                    ):
+                        step.update(
+                            action="search", reason=revision.reason,
+                            model=self._llm.last_call_metadata.get("model")
+                            or self._llm.model_in_use(),
+                        )
+                        hits = execute(step, revised_source, revised_query)
+                        terms.append(revised_query)
+                    elif alternatives and primary not in failed:
+                        step.update(
+                            action="search", strategy="planned_query",
+                            reason="补查方案不可执行，试用检索计划中的另一条短语",
+                        )
+                        hits = execute(step, primary, alternatives[0])
+                    else:
+                        step.update(outcome="rejected", reason="未生成可执行且不同于首轮的补查")
+            if "source" in step:
                 selected, scores, extra_errors, extra_count = screen(hits)
                 screen_errors.extend(extra_errors)
                 count += extra_count
-                step.update(received=len(hits), admitted=len(selected))
+                step.update(
+                    received=len(hits), admitted=len(selected),
+                )
+                if not step.get("failed"):
+                    step["outcome"] = "matched" if selected else "no_match"
         return CandidateDiscovery(
             candidates=selected, source="goal_plan:" + ",".join(dict.fromkeys(sources)),
             terms=list(dict.fromkeys(terms)), categories=[], screened_count=count,
@@ -1015,7 +1062,7 @@ class PipelineService:
         retry_sources: list[str] | None = None,
         goal: str = "",
     ) -> CandidateDiscovery:
-        if retry_sources is None and uses_visual_followup(self._settings):
+        if retry_sources is None and (goal or uses_visual_followup(self._settings)):
             return self._adaptive_goal_discovery(
                 goal, goal_plan, contexts, candidate_limit, on_progress,
             )
@@ -1694,7 +1741,9 @@ class PipelineService:
                     if constraints_version
                     else None
                 )
-                wanted_table = re.search(r"(?:\btable\s*|表\s*)(\d{1,3})\b", evidence_goal, re.I)
+                wanted_table = re.search(
+                    r"(?:\btable\s*|表\s*)(\d{1,3}[a-z]?)(?![a-z0-9])", evidence_goal, re.I,
+                )
                 snapshot = evaluate_paper_decision(
                     self._llm,
                     paper=paper,
@@ -1713,7 +1762,7 @@ class PipelineService:
                     allow_deep=allow_deep,
                     **({
                         "requested_table": wanted_table[1],
-                        "evidence_focus": evidence_goal[wanted_table.start():].strip()[:280],
+                        "evidence_focus": evidence_goal,
                     } if wanted_table else {}),
                     withdrawn=bool((paper.raw or {}).get("withdrawn")),
                     duplicate=bool(
@@ -1737,6 +1786,12 @@ class PipelineService:
                 if decision_outcomes is not None and snapshot.get("vision_retryable"):
                     decision_outcomes["vision_unavailable"] = (
                         decision_outcomes.get("vision_unavailable", 0) + 1
+                    )
+                if decision_outcomes is not None and wanted_table and (
+                    not snapshot["deliverable"] or snapshot["decision"]["tier"] != "must_read"
+                ):
+                    decision_outcomes["table_target_unconfirmed"] = (
+                        decision_outcomes.get("table_target_unconfirmed", 0) + 1
                     )
                 deliverable = snapshot["deliverable"]
             match_values.append(
