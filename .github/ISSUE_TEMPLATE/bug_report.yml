@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a bug in PersonaRadar (Desktop, Backend, or Frontend)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Area
+      options:
+        - Windows Standalone Desktop
+        - Local MiniCPM Inference / Evidence Verification
+        - Frontend Workbench UI
+        - Backend API / Scan Pipeline
+        - Zotero Integration
+        - Feishu Delivery
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: PersonaRadar Version & Model Tags
+      placeholder: "e.g. v0.2.17 / openbmb/minicpm5-2b:2b + openbmb/minicpm-v4.7:1b"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and expected behavior clearly.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open PersonaRadar ...
+        2. Run scan with goal ...
+        3. Observe ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted Logs / Environment
+      description: Remove any private keys, tokens, or personal library paths before pasting.

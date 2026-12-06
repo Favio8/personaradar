@@ -1,0 +1,25 @@
+name: Feature Request
+description: Propose an enhancement for PersonaRadar
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Research Workflow Need
+      description: What research workflow pain point does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Behavior
+      description: Describe the expected UX, Agent behavior, or integration details.
+    validations:
+      required: true
+  - type: checkboxes
+    id: local-first
+    attributes:
+      label: Design Alignment
+      options:
+        - label: Compatible with local-first / offline-capable MiniCPM execution

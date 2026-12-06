@@ -11,10 +11,12 @@
   <img alt="OpenBMB MiniCPM" src="https://img.shields.io/badge/OpenBMB-MiniCPM-6D28D9?style=for-the-badge">
   <img alt="Ollama 本机模型冒烟测试" src="https://img.shields.io/badge/Ollama-Model%20Smoke%20Tested-262626?style=for-the-badge">
   <img alt="Docker Compose" src="https://img.shields.io/badge/Docker-Compose-2496ED?style=for-the-badge">
+  <a href="LICENSE"><img alt="Apache-2.0 许可证" src="https://img.shields.io/badge/License-Apache--2.0-B9312C?style=for-the-badge"></a>
+  <a href="https://github.com/Favio8/personaradar/actions/workflows/ci.yml"><img alt="CI 状态" src="https://img.shields.io/github/actions/workflow/status/Favio8/personaradar/ci.yml?branch=main&style=for-the-badge&label=CI"></a>
   <a href="desktop/distribution/DISTRIBUTION.zh.md">Windows 安装包使用条款</a>
 </p>
 
-<p align="center"><a href="#-5-分钟上手">快速启动</a> · <a href="#-智能体闭环">闭环架构</a> · <a href="docs/PRD.md">工程 PRD</a></p>
+<p align="center"><a href="#-界面展示">界面展示</a> · <a href="#-5-分钟上手">快速启动</a> · <a href="#-智能体工作流">闭环架构</a> · <a href="docs/spark-s2-acceptance.zh.md">火种计划验收记录</a> · <a href="docs/PRD.md">工程 PRD</a></p>
 
 PersonaRadar 主动追踪你关注方向的新论文和科研资讯。
 相关性、推荐理由和中文速读帮你把有限的阅读时间留给更有价值的材料。
@@ -42,7 +44,30 @@ flowchart LR
   F --> P
 ```
 
-工作台记录实际检索来源和推荐理由。精读条目可从核验过的图表证据返回论文 PDF 的对应页。
+工作台记录实际检索来源、补查轨迹和推荐理由。精读条目直接在卡片上展示 MiniCPM 决策链、核验读数与 PDF 表格裁剪预览，点击即可打开「多模态取证核验」视图或定位至对应 PDF 页。
+
+## 🖥️ 界面展示
+
+> 以下展示图由 PersonaRadar 桌面界面配合演示数据渲染生成。真实本机 MiniCPM 模型推理结果、对照实验与复现命令请查看[火种计划 S2 验收记录](docs/spark-s2-acceptance.zh.md)与[参赛演示复现指南](docs/demo-guide.zh.md)。
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/workbench-feed.png" alt="PersonaRadar 论文推送与 MiniCPM 自主取证卡片" />
+      <p align="center"><b>论文推送与首屏 MiniCPM 自主取证条</b>：一目了然展示模型决策链、Table 2 原文交叉校验读数、PDF 表格特写缩略图与 Zotero 归档回执。</p>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/multimodal-evidence-audit.png" alt="MiniCPM 多模态取证核验抽屉" />
+      <p align="center"><b>多模态取证核验工作台</b>：左侧支持 PDF 表格特写 / 整页原貌切换，右侧展示结构化核验读数与完整 Agent 决策轨迹。</p>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/assets/agent-planning.png" alt="MiniCPM 自主选源与按编号补查轨迹" width="88%" />
+  <br />
+  <sub><b>自主规划与空命中补查</b>：MiniCPM 按研究目标自动选源，首轮 Crossref 未命中后自主触发 arXiv 编号补查并记录每一步依据。</sub>
+</p>
 
 ## ✨ 功能亮点
 
@@ -139,7 +164,11 @@ docker compose logs -f backend celery-worker
 
 感谢 [OpenBMB 社区](https://github.com/OpenBMB/MiniCPM)与 [MiniCPM 火种计划](https://openbmb.cn/spark-program)，以及 [arXiv](https://arxiv.org/)、[Semantic Scholar](https://www.semanticscholar.org/)、[OpenAlex](https://openalex.org/)、[PubMed](https://pubmed.ncbi.nlm.nih.gov/)、[Crossref](https://www.crossref.org/)和提供科研资讯订阅的发布方。
 
-RSS 发现流程受到 MIT 许可的 [tb5z035i/arxiv-digest](https://github.com/tb5z035i/arxiv-digest) 启发。Copyright (c) 2026 Tianbei Wen。当前 PersonaRadar 快照尚未声明仓库级许可证。
+RSS 发现流程受到 MIT 许可的 [tb5z035i/arxiv-digest](https://github.com/tb5z035i/arxiv-digest) 启发。Copyright (c) 2026 Tianbei Wen。
+
+## 📄 开源许可与社区
+
+PersonaRadar 仓库源码采用 [Apache License 2.0](LICENSE) 开源许可。开发贡献指南、端侧安全与隐私边界、版本演进及学术引用信息请见 [CONTRIBUTING.md](CONTRIBUTING.md)、[SECURITY.md](SECURITY.md)、[CHANGELOG.md](CHANGELOG.md) 与 [CITATION.cff](CITATION.cff)。Windows 独立安装包内置的第三方运行时与依赖分别适用各自上游许可，详见 [`desktop/distribution/DISTRIBUTION.zh.md`](desktop/distribution/DISTRIBUTION.zh.md)。
 
 [^minicpm]: [OpenBMB MiniCPM5 llama.cpp 部署与 GGUF 文件大小](https://github.com/OpenBMB/MiniCPM/blob/main/docs/deployment/llama_cpp.md)。
 [^ollama]: [Ollama Chat Completions 兼容说明](https://docs.ollama.com/api/openai-compatibility)与[原生结构化聊天接口](https://docs.ollama.com/api/chat)。

@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+title: PersonaRadar
+message: "If you use PersonaRadar in your research workflow or benchmark studies, please cite this repository."
+type: software
+authors:
+  - name: "PersonaRadar Contributors"
+    alias: "Favio8"
+repository-code: "https://github.com/Favio8/personaradar"
+url: "https://github.com/Favio8/personaradar"
+license: Apache-2.0
+version: "0.2.18"
+date-released: "2026-12-06"
+keywords:
+  - academic-agent
+  - local-llm
+  - minicpm
+  - multimodal-grounding
+  - paper-recommendation
+  - zotero
+  - desktop-workbench
+abstract: >-
+  PersonaRadar is a local-first research radar and evidence-grounded deep-reading agent
+  built around OpenBMB MiniCPM. It combines autonomous multi-source literature planning,
+  PDF table visual verification with text-layer corroboration, a three-layer adaptive
+  research profile, and Zotero archiving in a standalone desktop workbench.

@@ -11,10 +11,12 @@
   <img alt="OpenBMB MiniCPM" src="https://img.shields.io/badge/OpenBMB-MiniCPM-6D28D9?style=for-the-badge">
   <img alt="Ollama model smoke-tested" src="https://img.shields.io/badge/Ollama-Model%20Smoke%20Tested-262626?style=for-the-badge">
   <img alt="Docker Compose" src="https://img.shields.io/badge/Docker-Compose-2496ED?style=for-the-badge">
+  <a href="LICENSE"><img alt="License Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-B9312C?style=for-the-badge"></a>
+  <a href="https://github.com/Favio8/personaradar/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Favio8/personaradar/ci.yml?branch=main&style=for-the-badge&label=CI"></a>
   <a href="desktop/distribution/DISTRIBUTION.zh.md">Windows distribution terms</a>
 </p>
 
-<p align="center"><a href="#-5-minute-quickstart">Quickstart</a> · <a href="#-agent-architecture">Architecture</a> · <a href="docs/PRD.md">Engineering PRD</a></p>
+<p align="center"><a href="#-interface-showcase">Showcase</a> · <a href="#-5-minute-quickstart">Quickstart</a> · <a href="#-agent-workflow">Architecture</a> · <a href="docs/spark-s2-acceptance.zh.md">Acceptance Report</a> · <a href="docs/PRD.md">Engineering PRD</a></p>
 
 PersonaRadar tracks recent papers and research news across the topics you follow.
 It surfaces relevance scores, reasons, and Chinese summaries so you can decide where to spend your reading time.
@@ -42,7 +44,30 @@ flowchart LR
   F --> P
 ```
 
-The workspace records which sources it searched and why it recommended each paper. Must-Read cards link to supporting pages in the paper PDF.
+The workspace records which sources it searched and why it recommended each paper. Must-Read cards link to supporting pages in the paper PDF and let you inspect the exact cropped table region alongside text-layer corroborated readings and the step-by-step MiniCPM decision trail.
+
+## 🖥️ Interface showcase
+
+> The preview screenshots below are rendered from the PersonaRadar desktop UI using synthetic paper and trace payloads. For live local MiniCPM model verification results and reproduction steps, see the [Spark Program S2 Acceptance Report](docs/spark-s2-acceptance.zh.md) and [Reproduction Guide](docs/demo-guide.zh.md).
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/workbench-feed.png" alt="PersonaRadar Desktop Feed with MiniCPM Grounding Strip" />
+      <p align="center"><b>Must-Read feed & above-the-fold MiniCPM grounding strip</b> — shows model trail, corroborated Table 2 reading, visual crop thumbnail, and Zotero archive status.</p>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/multimodal-evidence-audit.png" alt="MiniCPM Multimodal Evidence Audit Workbench" />
+      <p align="center"><b>Multimodal Evidence Audit Drawer</b> — cropped PDF table view (crop / full-page toggle) side-by-side with text-layer verified cells and the full Agent decision trace.</p>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/assets/agent-planning.png" alt="Autonomous Multi-Source Planning & Reference Replanning" width="88%" />
+  <br />
+  <sub><b>Autonomous planning & replanning</b> — MiniCPM chooses sources by research goal, recovers from 0-hit searches via arXiv reference lookup, and records every executed step.</sub>
+</p>
 
 ## ✨ Feature highlights
 
@@ -139,7 +164,11 @@ For the multi-user Feishu app, follow the linked setup guide, set `SINGLE_USER_M
 
 Thanks to [OpenBMB](https://github.com/OpenBMB/MiniCPM) and the [MiniCPM Spark Program](https://openbmb.cn/spark-program), plus [arXiv](https://arxiv.org/), [Semantic Scholar](https://www.semanticscholar.org/), [OpenAlex](https://openalex.org/), [PubMed](https://pubmed.ncbi.nlm.nih.gov/), [Crossref](https://www.crossref.org/), and the publishers providing research news feeds.
 
-RSS discovery was inspired by [tb5z035i/arxiv-digest](https://github.com/tb5z035i/arxiv-digest), licensed under MIT. Copyright (c) 2026 Tianbei Wen. PersonaRadar itself has no repository-wide license file at this snapshot.
+RSS discovery was inspired by [tb5z035i/arxiv-digest](https://github.com/tb5z035i/arxiv-digest), licensed under MIT. Copyright (c) 2026 Tianbei Wen.
+
+## 📄 License & Community
+
+PersonaRadar source code is licensed under the [Apache License 2.0](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md), and [CITATION.cff](CITATION.cff) for contribution, privacy boundary, release history, and citation details. Third-party runtime packages bundled in the Windows installer follow their respective upstream licenses documented in [`desktop/distribution/DISTRIBUTION.zh.md`](desktop/distribution/DISTRIBUTION.zh.md).
 
 [^minicpm]: [OpenBMB MiniCPM5 llama.cpp deployment and GGUF sizes](https://github.com/OpenBMB/MiniCPM/blob/main/docs/deployment/llama_cpp.md).
 [^ollama]: [Ollama Chat Completions compatibility](https://docs.ollama.com/api/openai-compatibility) and [native chat with structured output](https://docs.ollama.com/api/chat).
