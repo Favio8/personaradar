@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { PaperDecisionSnapshot } from '../types'
-import { buildRunScanInit, decisionTierMeta, formatDecisionModels, formatEvidenceLocator } from './paperDecisionDisplay'
+import {
+  buildDecisionTrail,
+  buildRunScanInit,
+  decisionTierMeta,
+  evidenceImageUrl,
+  formatDecisionModels,
+  formatEvidenceLocator,
+  parseEvidenceReading,
+  primaryVisualEvidence,
+} from './paperDecisionDisplay'
 
 describe('buildRunScanInit', () => {
   it.each(['', '  \n\t'])('omits the request body for an empty goal (%j)', goal => {
@@ -41,4 +50,46 @@ it('lists the text model and each available review model', () => {
   expect(formatDecisionModels(snapshot)).toEqual(['文本 text-v1'])
   expect(formatDecisionModels({ ...snapshot, vision_model: 'vision-v2', critic_model: 'critic-v3' }))
     .toEqual(['文本 text-v1', '视觉 vision-v2', '质检 critic-v3'])
+})
+
+it('parses corroborated table readings and builds visual evidence URLs', () => {
+  expect(parseEvidenceReading('Transformer (base model) · BLEU / EN-DE = 27.3')).toEqual({
+    row: 'Transformer (base model)',
+    metric: 'BLEU / EN-DE',
+    value: '27.3',
+  })
+  expect(parseEvidenceReading('摘要陈述了方法改进')).toBeNull()
+  expect(evidenceImageUrl(42, { source_id: 'document-1', page: 8, locator: 'Table 2', observed: 'x' }, 'crop'))
+    .toBe('/api/member/radar/readings/42/evidence-image?page=8&view=crop&locator=Table+2')
+  expect(evidenceImageUrl(42, { source_id: 'abstract', page: null, locator: '摘要', observed: 'x' }))
+    .toBeNull()
+})
+
+it('builds an auditable decision trail and selects primary table evidence', () => {
+  const snapshot: PaperDecisionSnapshot = {
+    document_id: '10',
+    schema_version: 1, policy_version: 'minicpm-decision-v5', input_version: 'v1',
+    text_model: 'openbmb/minicpm-v4.7:1b', vision_model: 'openbmb/minicpm-v4.7:1b',
+    critic_model: 'openbmb/minicpm-v4.7:1b', proposed_tier: 'must_read', downgrade_reason: null,
+    deliverable: true, gate_reasons: [],
+    visual_review: [
+      { stage: 'overview', pages: [1, 8], action: 'inspect_page', target_page: 8, reason: '第 8 页含 Table 2' },
+      { stage: 'followup', pages: [8], outcome: 'confirmed', reason: '已核对表格行、列与数值' },
+    ],
+    decision: {
+      schema_version: 1, tier: 'must_read', raw_relevance: 92, summary_zh: '摘要',
+      core_method: '自注意力', key_results: ['27.3 BLEU'], must_read_reason: '核心基线',
+      topic_fit: ['机器翻译'],
+      evidence: [
+        { source_id: 'abstract', page: null, locator: '摘要', observed: '提出 Transformer' },
+        { source_id: 'document-1', page: 8, locator: 'Table 2', observed: 'Transformer (base model) · BLEU / EN-DE = 27.3' },
+      ],
+      critic_passed: true, critic_reason: '图表读数与正文一致',
+    },
+  }
+  expect(primaryVisualEvidence(snapshot)?.locator).toBe('Table 2')
+  const trail = buildDecisionTrail(snapshot)
+  expect(trail.map(s => s.shortLabel)).toEqual([
+    '初判 92 分', '选页 P.8', '核验 P.8', '质检通过 · 精读',
+  ])
 })

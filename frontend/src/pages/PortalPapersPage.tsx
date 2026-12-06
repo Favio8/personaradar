@@ -41,6 +41,7 @@ import { useWorkspaceRuntime } from '../components/workspaceRuntime'
 import { PageTitle, RefreshButton, StatusTag, sentimentTags } from '../components/Common'
 import PaperAbstractDrawer from '../components/PaperAbstractDrawer'
 import { AddPaperToDirectionModal, PaperReviewDrawer } from '../components/PaperInsight'
+import { EvidenceAuditDrawer, EvidenceStrip } from '../components/EvidenceShowcase'
 import { decisionTierMeta, formatDecisionModels, formatEvidenceLocator, SOURCE_DISPLAY_NAMES } from '../components/paperDecisionDisplay'
 import { buildZoteroExportInit, latestExportByPaper, loadZoteroCollections, zoteroCollectionTree, zoteroExportStatusMeta, zoteroReasonText } from '../components/zoteroDisplay'
 import { newRequestKey } from '../requestKey'
@@ -198,6 +199,7 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
   const [commentPanels, setCommentPanels] = useState<Record<number, boolean>>({})
 
   const [reading, setReading] = useState<{ title: string; url: string } | null>(null)
+  const [auditItem, setAuditItem] = useState<PortalRecommendation | null>(null)
   const [abstractPaper, setAbstractPaper] = useState<PortalRecommendation | null>(null)
   const [zoteroPaper, setZoteroPaper] = useState<{
     id: number; recommendationId: number; title: string; retryKey?: string
@@ -447,6 +449,31 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
           <Drawer title={reading?.title} open={!!reading} onClose={() => setReading(null)} size="min(960px, 100vw)" destroyOnHidden>
             {reading && <iframe className="radar-reading-frame" title={reading.title} src={reading.url} />}
           </Drawer>
+          {auditItem?.decision && (
+            <EvidenceAuditDrawer
+              key={auditItem.id}
+              open
+              recId={auditItem.id}
+              paperTitle={auditItem.paper.title}
+              snapshot={auditItem.decision}
+              embedded={embedded}
+              onClose={() => setAuditItem(null)}
+              onOpenPdf={page => {
+                markRead(auditItem)
+                setReading({
+                  title: auditItem.paper.title,
+                  url: resolveApiUrl('/api/member/radar/readings/' + auditItem.id + '/pdf') + (page ? '#page=' + page : ''),
+                })
+              }}
+              onOpenNote={() => {
+                markRead(auditItem)
+                setReading({
+                  title: auditItem.paper.title,
+                  url: resolveApiUrl('/api/member/radar/readings/' + auditItem.id + '/note'),
+                })
+              }}
+            />
+          )}
           <List
             dataSource={listQuery.data.items}
             renderItem={(item) => {
@@ -537,6 +564,15 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
                     {decision?.summary_zh || item.paper.summary_zh || item.paper.abstract}
                   </Typography.Paragraph>
                 </section>
+                {decision && snapshot && (
+                  <EvidenceStrip
+                    recId={item.id}
+                    snapshot={snapshot}
+                    embedded={embedded}
+                    onInspect={() => { markRead(item); setAuditItem(item) }}
+                    onOpenPdf={page => openReading('pdf', page)}
+                  />
+                )}
                 {!embedded && decision && snapshot && (distinctReadReason || decision.topic_fit.length > 0 || snapshot.downgrade_reason) &&
                   <section className="ink-paper-why">{readingReasons}</section>}
                 {(embedded || (decision && snapshot)) && <section className="ink-paper-evidence"><Collapse ghost size="small" className="ink-evidence-collapse" items={[{

@@ -286,6 +286,47 @@ def personal_pdf(session: Session, paper: Paper, settings: Settings) -> tuple[Pa
     return saved, fetched.body
 
 
+def render_page_png(
+    body: bytes,
+    page_number: int,
+    *,
+    max_side: int = 1400,
+    crop: tuple[float, float, float, float] = (0, 0, 0, 0),
+    min_side: int = 0,
+) -> bytes | None:
+    """Render a single PDF page (or cropped table region) to PNG bytes."""
+    import pypdfium2 as pdfium  # type: ignore[import-untyped]
+
+    with pdfium.PdfDocument(body) as pdf:
+        if not 1 <= page_number <= len(pdf):
+            return None
+        page = pdf[page_number - 1]
+        try:
+            width, height = page.get_size()
+            width -= crop[0] + crop[2]
+            height -= crop[1] + crop[3]
+            if width <= 1 or height <= 1:
+                crop = (0, 0, 0, 0)
+                width, height = page.get_size()
+            bitmap = page.render(scale=min(2.4, max_side / max(1, width, height)), crop=crop)
+            picture = bitmap.to_pil()
+            try:
+                buffer = io.BytesIO()
+                if min(picture.size) < min_side:
+                    ratio = min_side / min(picture.size)
+                    size = round(picture.width * ratio), round(picture.height * ratio)
+                    with picture.resize(size) as enlarged:
+                        enlarged.save(buffer, format="PNG")
+                else:
+                    picture.save(buffer, format="PNG")
+                return buffer.getvalue()
+            finally:
+                picture.close()
+                bitmap.close()
+        finally:
+            page.close()
+
+
 def page_images(
     body: bytes,
     pages: list[int],
@@ -294,29 +335,11 @@ def page_images(
     crop: tuple[float, float, float, float] = (0, 0, 0, 0),
     min_side: int = 0,
 ) -> list[str]:
-    import pypdfium2 as pdfium  # type: ignore[import-untyped]
-
     result: list[str] = []
-    with pdfium.PdfDocument(body) as pdf:
-        for number in pages:
-            page = pdf[number - 1]
-            width, height = page.get_size()
-            width -= crop[0] + crop[2]
-            height -= crop[1] + crop[3]
-            bitmap = page.render(scale=min(2.4, max_side / max(1, width, height)), crop=crop)
-            picture = bitmap.to_pil()
-            buffer = io.BytesIO()
-            if min(picture.size) < min_side:
-                ratio = min_side / min(picture.size)
-                size = round(picture.width * ratio), round(picture.height * ratio)
-                with picture.resize(size) as enlarged:
-                    enlarged.save(buffer, format="PNG")
-            else:
-                picture.save(buffer, format="PNG")
-            result.append("data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode())
-            picture.close()
-            bitmap.close()
-            page.close()
+    for number in pages:
+        png = render_page_png(body, number, max_side=max_side, crop=crop, min_side=min_side)
+        if png is not None:
+            result.append("data:image/png;base64," + base64.b64encode(png).decode())
     return result
 
 

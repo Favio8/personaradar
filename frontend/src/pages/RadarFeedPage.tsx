@@ -40,6 +40,12 @@ interface Scan {
   error?: string | null
 }
 
+const GOAL_PRESETS = [
+  { label: '临床 PET · PubMed', goal: 'Search in PubMed for clinical PET imaging.' },
+  { label: '事件相机 · arXiv', goal: 'Start with arXiv. Find recent research on event camera reconstruction.' },
+  { label: 'Table 2 视觉核查', goal: 'Start with a recent Crossref search. Inspect arXiv:1706.03762 Attention Is All You Need. Table 2, Transformer (base model), EN-DE BLEU.' },
+] as const
+
 const active = (state?: string) => ['queued', 'waiting_for_worker', 'running', 'prepared', 'cancel_requested'].includes(state ?? '')
 const labels: Record<string, string> = {
   queued: '已排队', waiting_for_worker: '等待 Worker 接手', running: '扫描中',
@@ -106,18 +112,25 @@ function ScanTaskBar({ scan, history, actions }: { scan: Scan; history?: boolean
       body: plan ? <>
         {tagGroup('选用来源', sourceNames(plan.sources))}
         {plan.executed_sources && tagGroup('实际执行来源', sourceNames(plan.executed_sources))}
-        {!!plan.search_steps?.length && <ol className="radar-detail-list">
-          {plan.search_steps.map(step => <li key={step.stage}>
-            <strong>{step.stage === 'initial' ? '首轮检索'
+        {!!plan.search_steps?.length && <ol className="ink-agent-steps" aria-label="模型检索行动轨迹">
+          {plan.search_steps.map((step, index) => {
+            const stepLabel = step.stage === 'initial' ? '首轮检索'
               : step.action === 'lookup_reference' ? '按编号补查'
               : step.strategy === 'planned_query' ? '备用短语补查'
-              : step.action === 'stop' ? '结束补查' : '模型补查'}</strong>
-            {step.source && <> · {sourceNames([step.source])[0]}</>}
-            {step.query && <> · {step.query}</>}
-            {step.admitted != null && <> · {step.admitted} 篇符合范围</>}
-            {step.failed ? <> · 来源请求失败</> : step.outcome === 'rejected' && <> · 补查未执行</>}
-            {step.reason && <p>{step.reason}</p>}
-          </li>)}
+              : step.action === 'stop' ? '结束补查' : '模型补查'
+            const tone = step.failed ? 'error' : step.outcome === 'rejected' ? 'warn' : (step.admitted ?? 0) > 0 ? 'ok' : 'active'
+            return <li key={`${step.stage}-${index}`} className="ink-agent-step" data-tone={tone}>
+              <div className="ink-agent-step-head">
+                <span className="ink-chip" data-tone={tone}>{stepLabel}</span>
+                {step.source && <Tag>{sourceNames([step.source])[0]}</Tag>}
+                {step.admitted != null && <span className="ink-step-muted">{step.admitted} 篇符合范围</span>}
+                {step.failed ? <span className="ink-chip" data-tone="error">来源请求失败</span>
+                  : step.outcome === 'rejected' && <span className="ink-chip" data-tone="warn">补查未执行</span>}
+              </div>
+              {step.query && <code className="ink-agent-query">{step.query}</code>}
+              {step.reason && <p className="ink-agent-reason">{step.reason}</p>}
+            </li>
+          })}
         </ol>}
         {tagGroup('检索短语', plan.queries)}
         {plan.rationale && <details className="ink-scan-rationale">
@@ -356,6 +369,14 @@ export default function RadarFeedPage() {
         <Button type="primary" icon={<RadarChartOutlined />} loading={start.isPending}
           disabled={Boolean(blockedReason)} title={blockedReason || undefined} onClick={() => start.mutate()}>立即扫描最新文献</Button>
       </section>
+      {!goal.trim() && !active(scan.data?.status) && <div className="ink-goal-presets" aria-label="示例研究目标">
+        <span className="ink-step-muted">示例目标</span>
+        {GOAL_PRESETS.map(preset => (
+          <button key={preset.label} type="button" className="ink-preset-pill" onClick={() => setGoal(preset.goal)}>
+            {preset.label}
+          </button>
+        ))}
+      </div>}
       {start.isError && <Alert type="error" showIcon title={start.error.message} />}
       {showGuide && <FirstRunGuide setup={setup} profileReady={!needsProfile} />}
       {scan.isError && <Alert type="error" title="无法读取扫描状态" action={<Button onClick={() => void scan.refetch()}>重试</Button>} />}

@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
@@ -36,7 +37,8 @@ from app.services.llm_service import (
     probe_ollama_readiness,
 )
 from app.services.member_chats import profile_for_open_id
-from app.services.paper_documents import read_document
+from app.services.paper_documents import read_document, render_page_png
+from app.services.pdf_table_evidence import table_crop
 from app.services.profile_learning import empty_profile_data
 from app.services.radar_scan import (
     QUEUE_TIMEOUT,
@@ -105,13 +107,12 @@ def translate_abstract(rec_id: int, principal: Member, session: Db) -> dict[str,
     return translation_payload(paper, job, datetime.now(UTC))
 
 
-@router.get("/readings/{rec_id}/{asset}")
-def reading_asset(
-    rec_id: int,
-    asset: Literal["note", "pdf"],
-    principal: Member,
-    session: Db,
-) -> Response:
+_EVIDENCE_TABLE_RE = re.compile(r"^\s*(?:table\s*|表\s*)([\d]+[a-z]?)(?=\W|$)", re.I)
+
+
+def _reading_row(
+    session: Session, principal: MemberPrincipal, rec_id: int
+) -> tuple[MemberRecommendation, Paper, dict[str, object]]:
     row = session.execute(
         select(MemberRecommendation, Paper)
         .join(Paper, Paper.id == MemberRecommendation.paper_id)
@@ -126,6 +127,64 @@ def reading_asset(
         raise HTTPException(404, "未找到这篇推送")
     rec, paper = row
     snapshot = (rec.combined_evidence or {}).get("decision_snapshot") or {}
+    return rec, paper, snapshot
+
+
+@router.get("/readings/{rec_id}/evidence-image")
+def reading_evidence_image(
+    rec_id: int,
+    principal: Member,
+    session: Db,
+    page: int = Query(ge=1),
+    locator: str | None = Query(default=None, max_length=120),
+    view: Literal["crop", "page"] = "crop",
+) -> Response:
+    _, paper, snapshot = _reading_row(session, principal, rec_id)
+    document_id = snapshot.get("document_id")
+    if not document_id:
+        raise HTTPException(404, "该本地阅读材料暂不可用")
+    document = session.get(PaperDocument, document_id)
+    if not document or document.paper_id != paper.id or document.mime != "application/pdf":
+        raise HTTPException(404, "该本地阅读材料暂不可用")
+    try:
+        pdf_bytes = read_document(document.storage_key, get_settings())
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "该本地阅读材料暂不可用") from exc
+
+    crop: tuple[float, float, float, float] | None = None
+    if view == "crop" and locator:
+        match = _EVIDENCE_TABLE_RE.match(locator)
+        if match:
+            crop = table_crop(pdf_bytes, page, match[1])
+    actual_view = "crop" if crop else "page"
+    png = render_page_png(
+        pdf_bytes,
+        page,
+        max_side=1400,
+        crop=crop or (0, 0, 0, 0),
+        min_side=360 if crop else 0,
+    )
+    if png is None:
+        raise HTTPException(404, "请求的证据页码超出文档范围")
+    return Response(
+        png,
+        media_type="image/png",
+        headers={
+            "Cache-Control": "private, max-age=300",
+            "X-Content-Type-Options": "nosniff",
+            "X-Evidence-View": actual_view,
+        },
+    )
+
+
+@router.get("/readings/{rec_id}/{asset}")
+def reading_asset(
+    rec_id: int,
+    asset: Literal["note", "pdf"],
+    principal: Member,
+    session: Db,
+) -> Response:
+    _, paper, snapshot = _reading_row(session, principal, rec_id)
     headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
     if asset == "note" and (snapshot.get("decision") or {}).get("tier") == "must_read":
         note, _ = render_child_note_html(paper, None, snapshot)
