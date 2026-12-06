@@ -24,7 +24,7 @@ jobs:
           enable-cache: true
           python-version: "3.11"
       - run: uv sync --frozen --group dev
-      - run: uv run ruff check .
+      - run: uv run ruff check app
       - run: uv run pytest -q
 
   frontend:

@@ -389,7 +389,10 @@ class NewsPipelineService:
                     delete(NewsMatch).where(NewsMatch.news_item_id == existing.id)
                 )
             elif (existing.raw or {}).get("category_labels") != entry.raw.get("category_labels"):
-                existing.raw = {**(existing.raw or {}), "category_labels": entry.raw.get("category_labels", [])}
+                existing.raw = {
+                    **(existing.raw or {}),
+                    "category_labels": entry.raw.get("category_labels", []),
+                }
             apply_ingested_notice(self._session, existing, content_fetched_at)
             return False
         try:
