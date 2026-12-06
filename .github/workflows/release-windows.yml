@@ -47,8 +47,13 @@ jobs:
         with:
           workspaces: desktop/src-tauri -> target
 
+      - name: Install cargo-binstall
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
+
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: cargo binstall -y tauri-cli --version "^2" --locked
 
       - name: Install frontend dependencies
         working-directory: frontend
@@ -62,6 +67,7 @@ jobs:
         shell: pwsh
         run: |
           python desktop/distribution/package_windows.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist/windows | Format-Table Name, Length -AutoSize
 
       - name: Publish GitHub Release

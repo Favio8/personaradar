@@ -47,25 +47,23 @@ def archive():
     )
     path = BUILD / "runtime.zip"
     tmp = BUILD / "runtime.in-progress.zip"
-    subprocess.run(
-        [
-            "tar.exe",
-            "-a",
-            "-cf",
-            tmp,
-            "--exclude=runtime/python/Scripts",
-            "--exclude=runtime/python/Lib/test",
-            "--exclude=__pycache__",
-            "-C",
-            stage,
-            "runtime",
-            "notices",
-            "使用说明.md",
-            "分发说明.md",
-            "THIRD-PARTY.md",
-        ],
-        check=True,
-    )
+    entries = ("runtime", "notices", "使用说明.md", "分发说明.md", "THIRD-PARTY.md")
+    excluded_prefixes = ("runtime/python/Scripts", "runtime/python/Lib/test")
+    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
+        for entry in entries:
+            target = stage / entry
+            if target.is_file():
+                bundle.write(target, entry)
+                continue
+            for item in sorted(target.rglob("*")):
+                if item.is_dir():
+                    continue
+                rel = item.relative_to(stage).as_posix()
+                if "__pycache__" in item.parts or any(
+                    rel == prefix or rel.startswith(prefix + "/") for prefix in excluded_prefixes
+                ):
+                    continue
+                bundle.write(item, rel)
     tmp.replace(path)
     return path
 
