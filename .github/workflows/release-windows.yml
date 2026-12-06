@@ -63,6 +63,14 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo fetch --locked
 
+      - name: Install NSIS 3
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+            "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
       - name: Build Windows standalone installer
         shell: pwsh
         run: |
