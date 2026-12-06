@@ -131,11 +131,39 @@ test('workspace content fades only when it scrolls under the window edge', async
   await expect(fade).toBeVisible()
   await expect(fade).toHaveCSS('backdrop-filter', 'blur(10px)')
   await expect(fade).toHaveCSS('pointer-events', 'none')
-  expect((await fade.boundingBox())?.y).toBe((await body.boundingBox())?.y)
+  const fadeBox = await fade.boundingBox()
+  expect(fadeBox?.y).toBe((await body.boundingBox())?.y)
+  expect(fadeBox?.height ?? 0).toBeGreaterThanOrEqual(72)
   await expect(page.getByRole('button', { name: '关闭到托盘' })).toBeVisible()
 
   await body.evaluate(element => { element.scrollTop = 0 })
   await expect(fade).toBeHidden()
+})
+
+test('delivery inbox header actions stay clear of the floating desktop window controls', async ({ page }) => {
+  await setup(page, '', {
+    '/api/member/radar/delivery/notices': {
+      unread: 1,
+      items: [{
+        id: 11, kind: 'news', title: '新资讯提醒', body: 'AIHOT 精选 · 订阅更新',
+        items: [{ id: 101, title: '示例资讯条目', source: 'AIHOT 精选' }],
+        created_at: '2026-12-06T14:33:49Z', read_at: null,
+      }],
+    },
+  })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/')
+  await page.getByRole('button', { name: '消息记录' }).click()
+  const drawer = page.getByRole('dialog', { name: '消息记录' })
+  const markAllRead = drawer.getByRole('button', { name: '全部已读' })
+  const controls = page.getByRole('group', { name: '窗口控制' })
+  await expect(markAllRead).toBeVisible()
+  await expect(controls).toBeVisible()
+  const buttonBox = await markAllRead.boundingBox()
+  const controlsBox = await controls.boundingBox()
+  expect(buttonBox).not.toBeNull()
+  expect(controlsBox).not.toBeNull()
+  expect(buttonBox!.y).toBeGreaterThanOrEqual(controlsBox!.y + controlsBox!.height + 8)
 })
 
 test('subscription news opens without a model and supports reading and topic feedback', async ({ page }) => {
@@ -484,4 +512,75 @@ test('the scan timeline wraps long tags within each responsive step', async ({ p
   }
   await steps.getByText('计划理由', { exact: true }).click()
   await expect(steps.getByText(rationale)).toBeVisible()
+})
+
+test('multimodal evidence workbench displays visual crops, structured readings, and decision trail', async ({ page }) => {
+  const png1x1 = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0sQAAAAASUVORK5CYII=',
+    'base64',
+  )
+  await setup(page, '', {
+    '/api/member/recommendations': {
+      total: 1, page: 1, page_size: 15, items: [{
+        id: 42, status: 'pushed', channel: 'digest', score: 94, reason: '命中 Transformer 机器翻译评测方向',
+        feedback_actions: [], recommended_at: '2026-12-06T09:00:00Z',
+        paper: {
+          id: 99, source: 'arxiv', title: 'Attention Is All You Need',
+          authors: ['Ashish Vaswani', 'Noam Shazeer'], categories: ['cs.CL'],
+          abstract: 'We propose a new simple network architecture, the Transformer.',
+          url: 'https://arxiv.org/abs/1706.03762',
+        },
+        decision: {
+          document_id: '10',
+          schema_version: 1, policy_version: 'minicpm-decision-v5', input_version: 'v1',
+          text_model: 'openbmb/minicpm-v4.7:1b', vision_model: 'openbmb/minicpm-v4.7:1b',
+          critic_model: 'openbmb/minicpm-v4.7:1b', proposed_tier: 'must_read', downgrade_reason: null,
+          deliverable: true, gate_reasons: [],
+          visual_review: [
+            { stage: 'overview', pages: [1, 8], action: 'inspect_page', target_page: 8, reason: '第 8 页包含 Table 2 实验结果表' },
+            { stage: 'followup', pages: [8], outcome: 'confirmed', reason: '已核对表格行、列与数值' },
+          ],
+          decision: {
+            tier: 'must_read', raw_relevance: 94, summary_zh: '提出完全基于注意力机制的 Transformer 架构。',
+            core_method: '多头自注意力机制替代循环与卷积结构', key_results: ['WMT14 EN-DE BLEU 27.3'],
+            must_read_reason: '实验对照直接支撑机器翻译评测基线', topic_fit: ['机器翻译', 'BLEU 评测'],
+            evidence: [
+              { source_id: 'document-1', page: 8, locator: 'Table 2', observed: 'Transformer (base model) · BLEU / EN-DE = 27.3' },
+            ],
+            critic_passed: true, critic_reason: '图表读数与 PDF 文字层一致',
+          },
+        },
+      }],
+    },
+  })
+  const imageViews: string[] = []
+  await page.route('**/api/member/radar/readings/42/evidence-image*', async route => {
+    imageViews.push(new URL(route.request().url()).searchParams.get('view') ?? '')
+    await route.fulfill({ contentType: 'image/png', body: png1x1 })
+  })
+  await page.setViewportSize({ width: 1280, height: 820 })
+  await page.goto('/')
+
+  // Quick goal preset fills the input
+  await page.getByRole('button', { name: '临床 PET · PubMed' }).click()
+  await expect(page.getByRole('textbox', { name: '本次研究目标' })).toHaveValue('Search in PubMed for clinical PET imaging.')
+
+  const strip = page.getByRole('region', { name: 'MiniCPM 多模态取证摘要' })
+  await expect(strip).toBeVisible()
+  await expect(strip.getByText('27.3', { exact: true })).toBeVisible()
+  await expect(strip.getByText('选页 P.8', { exact: true })).toBeVisible()
+  await strip.getByRole('button', { name: '多模态取证核验' }).click()
+
+  const drawer = page.getByRole('dialog', { name: 'MiniCPM 多模态取证核验' })
+  await expect(drawer).toBeVisible()
+  await expect(drawer.getByText('Transformer (base model)')).toBeVisible()
+  await expect(drawer.getByText('文字层交叉校验')).toBeVisible()
+  await drawer.getByText('整页原貌', { exact: true }).click()
+  await expect.poll(() => imageViews).toContain('page')
+
+  const controls = page.getByRole('group', { name: '窗口控制' })
+  const noteBtn = drawer.getByRole('button', { name: '打开阅读笔记' })
+  const noteBox = await noteBtn.boundingBox()
+  const controlsBox = await controls.boundingBox()
+  expect(noteBox!.y).toBeGreaterThanOrEqual(controlsBox!.y + controlsBox!.height + 8)
 })

@@ -8,6 +8,7 @@ import type { ZoteroCollectionsResponse } from '../types'
 import { LOCAL_MODELS_PATH, type LocalModelStatus } from './modelReadiness'
 import DesktopUpdateDetails from './DesktopUpdateDetails'
 import { noticeEndpoint, type DeliveryInboxState } from './DeliveryInbox'
+import InkSealMark from './BrandMark'
 import './TrayPanel.css'
 
 interface RecentScan {
@@ -94,8 +95,11 @@ export default function TrayPanel() {
   return <main className="tray-surface">
     <header className="tray-header">
       {updates && <Button type="text" size="small" aria-label="返回托盘概览" icon={<ArrowLeftOutlined />} onClick={() => setUpdates(false)} />}
-      <span className="tray-brand-mark"><RadarChartOutlined /></span>
-      <strong>{updates ? '检查更新' : 'PersonaRadar'}</strong>
+      <InkSealMark className="tray-brand-mark" />
+      <div className="tray-header-copy">
+        <strong>{updates ? '检查更新' : 'PersonaRadar'}</strong>
+        {!updates && <span>端侧科研雷达</span>}
+      </div>
     </header>
     <div className="tray-content">
       {updates ? <DesktopUpdateDetails /> : <div className="tray-status-stack">

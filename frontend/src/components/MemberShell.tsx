@@ -23,31 +23,29 @@ import {
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { useAppearance } from './appearance'
+import InkSealMark from './BrandMark'
+import { useModelReadiness } from './modelReadiness'
 import { guardedProfileNavigation } from './profileNavigation'
 import type { PortalMe } from '../types'
 import type { SupportMeta } from '../supportTypes'
 import { supportCreateLink } from '../supportTypes'
 import './SingleUserShell.css'
 
-/** Vermilion seal with a quarter radar sweep (Ink & Vermilion brand mark). */
-function InkSealMark() {
-  return <svg className="radar-mark" viewBox="0 0 34 34" aria-hidden="true" focusable="false">
-    <rect x="1" y="1" width="32" height="32" rx="3" fill="#C8372D" />
-    <rect x="3.5" y="3.5" width="27" height="27" rx="1.5" fill="none" stroke="#FFFDF8" strokeOpacity="0.5" strokeWidth="1" />
-    <g fill="none" stroke="#FFFDF8" strokeLinecap="square" strokeWidth="1.8">
-      <path d="M8 26V8M8 26H26" />
-      <path d="M8 20A6 6 0 0 1 14 26" />
-      <path d="M8 14A12 12 0 0 1 20 26" />
-      <path d="M8 8A18 18 0 0 1 26 26" strokeOpacity="0.7" />
-      <path d="M8 26L20.5 13.5" strokeWidth="1.4" />
-    </g>
-    <rect x="17.5" y="11" width="3.4" height="3.4" fill="#FFFDF8" />
-  </svg>
-}
-
 export function SingleUserShell({ embeddingAvailable, children }: { embeddingAvailable: boolean; children?: ReactNode }) {
   const { pathname } = useLocation()
   const { palette, motion, reducedMotion } = useAppearance()
+  const { readiness, settings } = useModelReadiness()
+  const engineTone = readiness.canRunModel ? 'ready' : readiness.state === 'downloading' || readiness.state === 'checking' ? 'busy' : 'warn'
+  const engineModel = settings.data?.llm_provider === 'ollama'
+    ? (settings.data.minicpm_vision_model || settings.data.minicpm_text_model || 'MiniCPM')
+    : (settings.data?.openai_model || '模型服务')
+  const engineLabel = readiness.canRunModel
+    ? (readiness.usesCustomService ? '远端模型就绪' : '端侧模型就绪')
+    : readiness.state === 'downloading'
+      ? `下载中 ${readiness.percent ?? 0}%`
+      : readiness.state === 'checking'
+        ? '检测本地模型…'
+        : '模型待配置'
   // Drawers and modals render outside the shell, so palette and motion are mirrored on <html>.
   useEffect(() => {
     const root = document.documentElement
@@ -77,6 +75,15 @@ export function SingleUserShell({ embeddingAvailable, children }: { embeddingAva
           <NavLink to="/search"><SearchOutlined />主题检索与探索</NavLink>
           <NavLink to="/settings" className="radar-settings-link"><SettingOutlined />设置</NavLink>
         </nav>
+        {readiness.state !== 'not_managed' && (
+          <Link to="/settings?tab=connections" className="radar-sidebar-status" aria-label={`模型状态：${engineLabel}`}>
+            <span className="radar-status-dot" data-tone={engineTone} aria-hidden="true" />
+            <div className="radar-status-copy">
+              <strong>{engineLabel}</strong>
+              <span title={engineModel}>{engineModel}</span>
+            </div>
+          </Link>
+        )}
       </aside>
       <div className="radar-body" key={pathname} onScroll={event => showScrolling(event.currentTarget)}>
         <div className="radar-top-fade" aria-hidden="true" />

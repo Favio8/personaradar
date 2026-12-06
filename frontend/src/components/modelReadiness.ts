@@ -26,6 +26,7 @@ export interface WorkspaceModelSettings {
   ollama_base_url: string
   minicpm_text_model?: string
   minicpm_vision_model?: string
+  openai_model?: string
 }
 
 export type ReadinessState =
