@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, App, Button, Collapse, Drawer, Empty, List, Modal, Select, Space, Spin, Tag, Typography } from 'antd'
 import { api } from '../api'
+import { resolveApiUrl } from '../desktopBridge'
+import { safeHttpUrl } from './safeUrl'
 import { reviewLabels } from './paperInsightLabels'
 
 export interface PaperInsight {
@@ -105,8 +107,8 @@ export function PaperReviewDrawer({ paperId, member = true, onClose }: {
       <Space wrap>
         <Tag color={data.review_status === 'ready' ? 'green' : 'gold'}>{reviewLabels[data.review_status] ?? data.review_status}</Tag>
         {data.quality_score != null && <Tag color="blue">质量分 {data.quality_score.toFixed(1)}</Tag>}
-        <Typography.Link href={data.url} target="_blank" rel="noreferrer">原文</Typography.Link>
-        {data.document_url && <Typography.Link href={`${prefix}/papers/${paperId}/review/document`}>下载评审全文</Typography.Link>}
+        {safeHttpUrl(data.url) && <Typography.Link href={safeHttpUrl(data.url)} target="_blank" rel="noopener noreferrer">原文</Typography.Link>}
+        {data.document_url && <Typography.Link href={resolveApiUrl(`${prefix}/papers/${paperId}/review/document`)}>下载评审全文</Typography.Link>}
         {data.features.review && <Button loading={retry.isPending} disabled={['queued', 'fetching', 'reviewing'].includes(data.review_status)} onClick={() => retry.mutate()}>请求评审 / 重试</Button>}
       </Space>
       {data.review_error && <Alert type="warning" showIcon title={data.review_error} />}
@@ -134,7 +136,7 @@ export function PaperReviewDrawer({ paperId, member = true, onClose }: {
           {data.review.assets.length ? <List dataSource={data.review.assets} renderItem={(asset, index) => <List.Item key={index}>
             <Space direction="vertical" style={{ width: '100%', overflowWrap: 'anywhere' }}>
               <Space wrap><Tag>{assetLabels[asset.kind] ?? asset.kind}</Tag><Tag>{ownershipLabels[asset.ownership]}</Tag><Tag>{accessLabels[asset.access_status] ?? asset.access_status}</Tag></Space>
-              <Typography.Link href={asset.url} target="_blank" rel="noreferrer">{asset.url}</Typography.Link>
+              {safeHttpUrl(asset.url) ? <Typography.Link href={safeHttpUrl(asset.url)} target="_blank" rel="noopener noreferrer">{asset.url}</Typography.Link> : <Typography.Text code>{asset.url}</Typography.Text>}
               <Typography.Text>{asset.purpose}</Typography.Text>
               <EvidenceLocation locator={asset.evidence.locator} sources={data.review?.sources} />
               <Typography.Text type="secondary">{asset.evidence.quote}</Typography.Text>
@@ -153,7 +155,7 @@ function EvidenceLocation({ locator, sources }: { locator: string; sources?: { l
   if (locator.startsWith('pdf:')) label = `PDF 第 ${locator.slice(4)} 页`
   if (locator.startsWith('html:')) label = `HTML 段落 ${locator.slice(5)}`
   if (locator.startsWith('meta:')) label = `论文元数据 · ${locator.slice(5)}`
-  if (source) return <Typography.Link href={source.url} target="_blank" rel="noreferrer">资源页面依据</Typography.Link>
+  if (source && safeHttpUrl(source.url)) return <Typography.Link href={safeHttpUrl(source.url)} target="_blank" rel="noopener noreferrer">资源页面依据</Typography.Link>
   return <Typography.Text type="secondary">{label}</Typography.Text>
 }
 

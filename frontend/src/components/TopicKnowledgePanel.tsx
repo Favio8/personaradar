@@ -2,7 +2,9 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, App, Button, Card, Drawer, Empty, Input, Select, Space, Spin, Table, Tag, Typography, Upload } from 'antd'
 import { api } from '../api'
+import { resolveApiUrl } from '../desktopBridge'
 import Markdown from './Markdown'
+import { safeHttpUrl } from './safeUrl'
 
 interface Resource { id: string; source_id: number; title: string; kind: string; status: string; url: string; final_url?: string; file_format?: string; has_file: boolean; error?: string; content?: string; pages?: number; metadata?: { doi?: string; authors?: string[] | string; year?: number | string; venue?: string } }
 interface Citation { resource_id: string; source_id: number; title: string; locator: string; excerpt?: string }
@@ -73,7 +75,7 @@ export default function TopicKnowledgePanel({ reportId, base, reportStatus, expe
         { title: '类型', dataIndex: 'kind', width: 80, render: value => types[value] ?? value },
         { title: '资料', dataIndex: 'title', render: (value, row) => <Button type="link" style={{ whiteSpace: 'normal', height: 'auto', textAlign: 'left' }} onClick={() => openResource(row.id)}>{value}</Button> },
         { title: '内容状态', dataIndex: 'status', width: 150, render: value => <Tag color={value === 'pdf' || value === 'html' ? 'green' : value === 'failed' ? 'red' : 'default'}>{statuses[value] ?? value}</Tag> },
-        { title: '操作', key: 'actions', width: 200, render: (_, row) => <Space wrap><Button size="small" onClick={() => openResource(row.id)}>打开</Button>{row.has_file && <a href={`${path}/resources/${row.id}/file`}>{row.file_format === 'pdf' ? '下载 PDF' : '下载已存内容'}</a>}{row.url && <a href={row.url} target="_blank" rel="noopener noreferrer">原站</a>}</Space> },
+        { title: '操作', key: 'actions', width: 200, render: (_, row) => { const external = safeHttpUrl(row.url); return <Space wrap><Button size="small" onClick={() => openResource(row.id)}>打开</Button>{row.has_file && <a href={resolveApiUrl(`${path}/resources/${row.id}/file`)}>{row.file_format === 'pdf' ? '下载 PDF' : '下载已存内容'}</a>}{external && <a href={external} target="_blank" rel="noopener noreferrer">原站</a>}</Space> } },
       ]} />
       <Card size="small" title="基于本库资料提问">
         <Select allowClear aria-label="提问范围" placeholder="整个知识库" value={scopeId} onChange={setScopeId} style={{ width: '100%', marginBottom: 10 }} options={data.resources.map(r => ({ value: r.id, label: r.title }))} />
@@ -89,12 +91,12 @@ export default function TopicKnowledgePanel({ reportId, base, reportStatus, expe
     <Drawer width="min(100vw, 1000px)" title={resource.data?.title || '知识库资料'} open={!!selected} onClose={() => setSelected(undefined)}>
       {resource.isPending && <Spin />}{resource.isError && <Alert type="error" title={resource.error.message} />}
       {resource.data && <>
-        <Space wrap><Tag>{statuses[resource.data.status] ?? resource.data.status}</Tag>{resource.data.url && <a href={resource.data.url} target="_blank" rel="noopener noreferrer">访问原站</a>}{resource.data.has_file && <a href={`${path}/resources/${resource.data.id}/file`}>下载{resource.data.file_format === 'pdf' ? ' PDF' : '已存正文/摘要'}</a>}</Space>
+        <Space wrap><Tag>{statuses[resource.data.status] ?? resource.data.status}</Tag>{safeHttpUrl(resource.data.url) && <a href={safeHttpUrl(resource.data.url)} target="_blank" rel="noopener noreferrer">访问原站</a>}{resource.data.has_file && <a href={resolveApiUrl(`${path}/resources/${resource.data.id}/file`)}>下载{resource.data.file_format === 'pdf' ? ' PDF' : '已存正文/摘要'}</a>}</Space>
         <Button style={{ marginTop: 10 }} onClick={() => { setScopeId(resource.data?.id); setSelected(undefined) }}>针对这篇资料提问</Button>
         <Typography.Paragraph type="secondary" style={{ marginTop: 10 }}>{[Array.isArray(resource.data.metadata?.authors) ? resource.data.metadata.authors.join('、') : resource.data.metadata?.authors, resource.data.metadata?.year, resource.data.metadata?.venue, resource.data.metadata?.doi && `DOI：${resource.data.metadata.doi}`].filter(Boolean).join(' · ')}</Typography.Paragraph>
         {resource.data.error && <Alert style={{ margin: '12px 0' }} type="warning" title={resource.data.error} />}
         {data.can_manage && data.enabled && !busy(current?.status) && <div style={{ margin: '12px 0' }}><Upload showUploadList={false} accept="application/pdf,.pdf" beforeUpload={file => { upload.mutate(file); return false }}><Button loading={upload.isPending}>补传此资料的 PDF</Button></Upload><Typography.Text type="secondary"> 请核对文件与此资料一致，并在有权使用的范围内上传。</Typography.Text></div>}
-        {resource.data.file_format === 'pdf' && resource.data.has_file ? <iframe title="论文预览" src={`${path}/resources/${resource.data.id}/file?inline=true${page ? `#page=${page}` : ''}`} style={{ width: '100%', height: '75vh', border: '1px solid #ddd', marginTop: 12 }} /> : <div style={{ marginTop: 16 }}><Markdown>{resource.data.content || '尚未取得可阅读正文，可访问原站或补传 PDF。'}</Markdown></div>}
+        {resource.data.file_format === 'pdf' && resource.data.has_file ? <iframe title="论文预览" src={resolveApiUrl(`${path}/resources/${resource.data.id}/file?inline=true${page ? `#page=${page}` : ''}`)} style={{ width: '100%', height: '75vh', border: '1px solid #ddd', marginTop: 12 }} /> : <div style={{ marginTop: 16 }}><Markdown>{resource.data.content || '尚未取得可阅读正文，可访问原站或补传 PDF。'}</Markdown></div>}
       </>}
     </Drawer>
   </Space>

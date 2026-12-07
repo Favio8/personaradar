@@ -1,12 +1,15 @@
 import { useState } from 'react'
-import { Button, Drawer, Segmented, Space, Tag, Typography } from 'antd'
+import { Button, Drawer, Modal, Segmented, Space, Spin, Tag, Typography } from 'antd'
 import {
   CheckCircleOutlined,
+  CopyOutlined,
   EyeOutlined,
   FilePdfOutlined,
   ReadOutlined,
+  ReloadOutlined,
   SafetyCertificateOutlined,
   WarningOutlined,
+  ZoomInOutlined,
 } from '@ant-design/icons'
 import type { PaperDecisionEvidence, PaperDecisionSnapshot } from '../types'
 import {
@@ -25,12 +28,47 @@ interface EvidenceStripProps {
   onOpenPdf?: (page?: number | null) => void
 }
 
+function buildAuditMarkdown(paperTitle: string, snapshot: PaperDecisionSnapshot): string {
+  const { decision } = snapshot
+  const trail = buildDecisionTrail(snapshot)
+  const lines = [
+    `# MiniCPM 多模态取证核验记录`,
+    ``,
+    `- **论文标题**：${paperTitle}`,
+    `- **分级结论**：${decision.tier === 'must_read' ? '值得精读 (must_read)' : '每日速览 (daily_digest)'}`,
+    `- **独立质检**：${decision.critic_passed ? '通过' : '未通过'}${decision.critic_reason ? `（${decision.critic_reason}）` : ''}`,
+    `- **原始相关分**：${decision.raw_relevance}`,
+    `- **使用模型**：${formatDecisionModels(snapshot).join(' · ') || '本地 MiniCPM'}`,
+    `- **策略版本**：${snapshot.policy_version}`,
+  ]
+  if (snapshot.downgrade_reason) {
+    lines.push(`- **防幻觉降级原因**：${snapshot.downgrade_reason}`)
+  }
+  lines.push(``, `## 结构化核验读数`)
+  if (decision.evidence.length) {
+    for (const ev of decision.evidence) {
+      const loc = ev.page != null ? `第 ${ev.page} 页 · ${ev.locator}` : ev.locator
+      lines.push(`- [${loc}] ${ev.observed}`)
+    }
+  } else {
+    lines.push(`- 无可引用的数值或图表读数`)
+  }
+  lines.push(``, `## MiniCPM Agent 决策轨迹`)
+  for (const step of trail) {
+    lines.push(`1. **${step.label}**${step.model ? ` (\`${step.model}\`)` : ''}：${step.detail}`)
+  }
+  if (snapshot.gate_reasons.length) {
+    lines.push(``, `## 硬门记录`, `- ${snapshot.gate_reasons.join(', ')}`)
+  }
+  return lines.join('\n')
+}
+
 /**
  * Compact above-the-fold MiniCPM multimodal grounding strip shown directly on paper cards.
  * Keeps cards scannable while making autonomous model steps & verified table readings unmistakable.
  */
 export function EvidenceStrip({ recId, snapshot, embedded, onInspect, onOpenPdf }: EvidenceStripProps) {
-  const [thumbFailed, setThumbFailed] = useState(false)
+  const [failedThumbUrl, setFailedThumbUrl] = useState<string | null>(null)
   const { decision } = snapshot
   const visual = primaryVisualEvidence(snapshot)
   const hasTrace = Boolean(
@@ -43,7 +81,9 @@ export function EvidenceStrip({ recId, snapshot, embedded, onInspect, onOpenPdf 
   const thumbUrl = embedded && snapshot.document_id && visual
     ? evidenceImageUrl(recId, visual, 'crop')
     : null
+  const thumbFailed = Boolean(thumbUrl && failedThumbUrl === thumbUrl)
   const downgraded = Boolean(snapshot.downgrade_reason)
+  const corroborated = Boolean(decision.critic_passed && !downgraded)
 
   return (
     <section
@@ -80,9 +120,15 @@ export function EvidenceStrip({ recId, snapshot, embedded, onInspect, onOpenPdf 
                 <span className="ink-reading-row">{reading.row}</span>
                 <span className="ink-reading-metric">{reading.metric}</span>
                 <strong className="ink-reading-value">{reading.value}</strong>
-                <span className="ink-verified-badge">
-                  <CheckCircleOutlined aria-hidden /> 原文核验
-                </span>
+                {corroborated ? (
+                  <span className="ink-verified-badge">
+                    <CheckCircleOutlined aria-hidden /> 原文核验
+                  </span>
+                ) : (
+                  <span className="ink-verified-badge" data-tone="warn">
+                    <WarningOutlined aria-hidden /> 待复核
+                  </span>
+                )}
               </div>
             ) : (
               <span className="ink-reading-text">{visual.observed}</span>
@@ -120,7 +166,7 @@ export function EvidenceStrip({ recId, snapshot, embedded, onInspect, onOpenPdf 
             src={thumbUrl}
             alt={`${visual?.locator ?? '图表'} 第 ${visual?.page ?? ''} 页裁剪图`}
             loading="lazy"
-            onError={() => setThumbFailed(true)}
+            onError={() => setFailedThumbUrl(thumbUrl)}
           />
           <span className="ink-evidence-thumb-caption">
             <EyeOutlined aria-hidden /> {visual?.locator} · P.{visual?.page}
@@ -170,15 +216,31 @@ export function EvidenceAuditDrawer({
     return Math.max(0, idx)
   })
   const [viewMode, setViewMode] = useState<'crop' | 'page'>('crop')
-  const [imgErrorKey, setImgErrorKey] = useState<string | null>(null)
+  const [imgState, setImgState] = useState<{ url: string; status: 'loaded' | 'error' } | null>(null)
+  const [retryCount, setRetryCount] = useState(0)
+  const [zoomOpen, setZoomOpen] = useState(false)
+  const [copied, setCopied] = useState(false)
 
   const activeEvidence: PaperDecisionEvidence | null = pagedEvidence[selectedIdx] ?? pagedEvidence[0] ?? null
-  const imageUrl = open && embedded && snapshot.document_id && activeEvidence
+  const baseImageUrl = open && embedded && snapshot.document_id && activeEvidence
     ? evidenceImageUrl(recId, activeEvidence, viewMode)
     : null
-  const imageFailed = Boolean(imageUrl && imgErrorKey === imageUrl)
+  const imageUrl = baseImageUrl && retryCount > 0 ? `${baseImageUrl}&_r=${retryCount}` : baseImageUrl
+  const imageFailed = Boolean(imageUrl && imgState?.url === imageUrl && imgState.status === 'error')
+  const imageLoading = Boolean(imageUrl && imgState?.url !== imageUrl)
   const trail = buildDecisionTrail(snapshot)
   const downgraded = Boolean(snapshot.downgrade_reason)
+  const corroborated = Boolean(decision.critic_passed && !downgraded)
+
+  const copyAudit = () => {
+    const markdown = buildAuditMarkdown(paperTitle, snapshot)
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(markdown).then(() => {
+        setCopied(true)
+        window.setTimeout(() => setCopied(false), 2000)
+      })
+    }
+  }
 
   return (
     <Drawer
@@ -189,6 +251,9 @@ export function EvidenceAuditDrawer({
       rootClassName="ink-audit-drawer-root"
       extra={
         <Space wrap size={8}>
+          <Button size="small" icon={<CopyOutlined />} onClick={copyAudit}>
+            {copied ? '已复制审计记录' : '复制审计记录'}
+          </Button>
           {embedded && snapshot.document_id && activeEvidence?.page && onOpenPdf && (
             <Button size="small" icon={<FilePdfOutlined />} onClick={() => onOpenPdf(activeEvidence.page)}>
               定位 PDF 第 {activeEvidence.page} 页
@@ -237,17 +302,24 @@ export function EvidenceAuditDrawer({
           <section className="ink-audit-visual" aria-label="PDF 视觉取证原图">
             <div className="ink-audit-panel-head">
               <strong>视觉取证原图</strong>
-              {activeEvidence && snapshot.document_id && (
-                <Segmented
-                  size="small"
-                  value={viewMode}
-                  onChange={val => setViewMode(val as 'crop' | 'page')}
-                  options={[
-                    { label: '表格特写', value: 'crop' },
-                    { label: '整页原貌', value: 'page' },
-                  ]}
-                />
-              )}
+              <Space size={8}>
+                {imageUrl && !imageFailed && (
+                  <Button size="small" type="text" icon={<ZoomInOutlined />} onClick={() => setZoomOpen(true)}>
+                    放大原图
+                  </Button>
+                )}
+                {embedded && activeEvidence && snapshot.document_id && (
+                  <Segmented
+                    size="small"
+                    value={viewMode}
+                    onChange={val => setViewMode(val as 'crop' | 'page')}
+                    options={[
+                      { label: '表格特写', value: 'crop' },
+                      { label: '整页原貌', value: 'page' },
+                    ]}
+                  />
+                )}
+              </Space>
             </div>
 
             {pagedEvidence.length > 1 && (
@@ -269,14 +341,18 @@ export function EvidenceAuditDrawer({
             <div className="ink-audit-canvas">
               {imageUrl && !imageFailed ? (
                 <figure className="ink-audit-figure">
+                  {imageLoading && <div className="ink-audit-loading"><Spin size="small" /> 正在渲染 PDF 证据图…</div>}
                   <img
                     src={imageUrl}
                     alt={`${activeEvidence?.locator ?? '证据'} 第 ${activeEvidence?.page ?? ''} 页`}
-                    onError={() => setImgErrorKey(imageUrl)}
+                    style={{ cursor: 'zoom-in' }}
+                    onClick={() => setZoomOpen(true)}
+                    onLoad={() => setImgState({ url: imageUrl, status: 'loaded' })}
+                    onError={() => setImgState({ url: imageUrl, status: 'error' })}
                   />
                   <figcaption>
                     <span>{activeEvidence?.source_id} · 第 {activeEvidence?.page} 页 · {activeEvidence?.locator}</span>
-                    <span>{viewMode === 'crop' ? '表格局部裁剪视图' : '完整页面视图'}</span>
+                    <span>{viewMode === 'crop' ? '表格局部裁剪视图（点击放大）' : '完整页面视图（点击放大）'}</span>
                   </figcaption>
                 </figure>
               ) : (
@@ -284,11 +360,16 @@ export function EvidenceAuditDrawer({
                   <FilePdfOutlined style={{ fontSize: 28, color: 'var(--ink-muted)' }} />
                   <Typography.Text type="secondary">
                     {activeEvidence
-                      ? snapshot.document_id
-                        ? '当前预览不可用，可点击右上角直接打开本地 PDF 核对对应页码。'
+                      ? embedded && snapshot.document_id
+                        ? '当前预览暂不可用，可重试加载或点击右上角打开本地 PDF 核对对应页码。'
                         : '本次推荐未归档本地 PDF 原图，仅保留结构化文本证据。'
                       : '本次推荐仅使用摘要级证据，未触发 PDF 页面视觉核查。'}
                   </Typography.Text>
+                  {embedded && snapshot.document_id && activeEvidence && (
+                    <Button size="small" icon={<ReloadOutlined />} onClick={() => setRetryCount(c => c + 1)}>
+                      重新加载证据图
+                    </Button>
+                  )}
                 </div>
               )}
             </div>
@@ -305,15 +386,21 @@ export function EvidenceAuditDrawer({
                   {decision.evidence.map((ev, index) => {
                     const parsed = parseEvidenceReading(ev.observed)
                     return (
-                      <li key={index} className="ink-audit-reading-card">
+                      <li key={`${ev.source_id}-${ev.page ?? 'abs'}-${ev.locator}-${index}`} className="ink-audit-reading-card">
                         <div className="ink-audit-reading-head">
                           <span className="ink-evidence-pill">
                             {ev.page != null ? `第 ${ev.page} 页 · ` : ''}{ev.locator}
                           </span>
                           {ev.page != null && (
-                            <span className="ink-verified-badge">
-                              <CheckCircleOutlined aria-hidden /> 文字层交叉校验
-                            </span>
+                            corroborated ? (
+                              <span className="ink-verified-badge">
+                                <CheckCircleOutlined aria-hidden /> 文字层交叉校验
+                              </span>
+                            ) : (
+                              <span className="ink-verified-badge" data-tone="warn">
+                                <WarningOutlined aria-hidden /> {downgraded ? '已触发防幻觉降级' : '质检待复核'}
+                              </span>
+                            )
                           )}
                         </div>
                         {parsed ? (
@@ -365,6 +452,25 @@ export function EvidenceAuditDrawer({
           </section>
         </div>
       </div>
+
+      <Modal
+        open={zoomOpen && Boolean(imageUrl && !imageFailed)}
+        onCancel={() => setZoomOpen(false)}
+        footer={null}
+        width="min(96vw, 1280px)"
+        title={`${activeEvidence?.locator ?? '视觉证据'} · 第 ${activeEvidence?.page ?? ''} 页`}
+        zIndex={1020}
+      >
+        {imageUrl && (
+          <div style={{ textAlign: 'center', maxHeight: '78vh', overflow: 'auto' }}>
+            <img
+              src={imageUrl}
+              alt={`${activeEvidence?.locator ?? '证据'} 放大原图`}
+              style={{ maxWidth: '100%', height: 'auto', borderRadius: 6 }}
+            />
+          </div>
+        )}
+      </Modal>
     </Drawer>
   )
 }

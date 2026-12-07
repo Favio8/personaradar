@@ -6,6 +6,7 @@ import { RightOutlined } from '@ant-design/icons'
 import { useAppearance, type Palette, type Motion } from '../components/appearance'
 import { api } from '../api'
 import LocalModelSetup from '../components/LocalModelSetup'
+import { LOCAL_MODELS_KEY } from '../components/modelReadiness'
 import DesktopUpdateDetails from '../components/DesktopUpdateDetails'
 import DeliverySettings from '../components/DeliverySettings'
 import { isManagedWorkspace, isTauriDesktop, probeLocalServices } from '../desktopBridge'
@@ -58,6 +59,7 @@ function ModelForm({ provider, data }: { provider: Provider; data: Connections }
     onSuccess: result => {
       client.setQueryData(['workspace-settings'], result)
       void client.invalidateQueries({ queryKey: ['configured-model-status'] })
+      void client.invalidateQueries({ queryKey: LOCAL_MODELS_KEY })
       form.setFieldValue('api_key', undefined)
       void message.success('已保存，新扫描将使用此配置')
     },
@@ -249,7 +251,7 @@ export default function RadarSettingsPage() {
     {settings.isPending && <Spin />}
     {settings.error && <Alert type="error" title={settings.error.message} action={<Button onClick={() => void settings.refetch()}>重试</Button>} />}
     {settings.error && isTauriDesktop() && <DesktopDiagnostics />}
-    {data && <Tabs destroyOnHidden activeKey={['general','appearance','connections','delivery'].includes(tab) ? tab : 'general'}
+    {data && <Tabs destroyOnHidden activeKey={(isManagedWorkspace() ? ['general','appearance','connections','delivery'] : ['general','appearance','connections']).includes(tab) ? tab : 'general'}
       onChange={key => setParams(key === 'general' ? {} : { tab: key }, { replace: true })} items={[
       { key: 'general', label: '通用', children: <div className="radar-panel">
         <GeneralSettings />

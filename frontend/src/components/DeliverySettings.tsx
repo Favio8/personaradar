@@ -39,7 +39,14 @@ export type DeliveryStatus = {
 type RuleEdit = { enabled: boolean; direction?: number; collection?: string }
 
 export function deliveryTime(value: string | null, timezone: string) {
-  return value ? new Date(value).toLocaleString('zh-CN', { timeZone: timezone, hour12: false }) : '—'
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  try {
+    return date.toLocaleString('zh-CN', { timeZone: timezone || undefined, hour12: false })
+  } catch {
+    return date.toLocaleString('zh-CN', { hour12: false })
+  }
 }
 
 export default function DeliverySettings() {
@@ -126,7 +133,7 @@ export default function DeliverySettings() {
   const change = (next: Partial<Preferences>) => setDraft({ ...selected, ...next })
   const dirs = data.directions.map(item => ({ value: item.direction_id, label: item.name }))
   const canSave = desiredRule !== undefined && (draft || ruleEdit) &&
-    /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(selected.news_time)
+    (!selected.news_enabled || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(selected.news_time))
 
   return <div className="radar-panel">
     {error && <Alert type="warning" showIcon title={error.message} />}

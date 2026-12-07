@@ -17,8 +17,8 @@ interface RecentScan {
 }
 
 const scanLabels: Record<string, string> = {
-  queued: '已排队', waiting_for_worker: '等待任务服务', running: '扫描中',
-  prepared: '已准备，待推送', completed: '已完成', partial: '部分完成', failed: '扫描失败', expired: '扫描超时',
+  queued: '已排队', waiting_for_worker: '等待任务服务', running: '扫描中', cancel_requested: '正在停止',
+  prepared: '已准备，待推送', completed: '已完成', partial: '部分完成', cancelled: '已停止', failed: '扫描失败', expired: '扫描超时',
 }
 
 function StatusRow({ title, detail, icon, tone }: {
@@ -77,7 +77,7 @@ export default function TrayPanel() {
   }, [])
 
   const scanStatus = scan.data?.status ?? ''
-  const scanning = ['queued', 'waiting_for_worker', 'running', 'prepared'].includes(scanStatus)
+  const scanning = ['queued', 'waiting_for_worker', 'running', 'cancel_requested', 'prepared'].includes(scanStatus)
   const scanCount = scan.data?.phases.papers.published
   const scanDetail = scan.error ? '读取失败' : scan.data
     ? [scanLabels[scanStatus] ?? scanStatus, scanCount === undefined ? '' : '新增 ' + scanCount + ' 篇'].filter(Boolean).join(' · ')

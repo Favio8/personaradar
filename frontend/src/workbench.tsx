@@ -6,6 +6,7 @@ import zhCN from 'antd/locale/zh_CN'
 import dayjs from 'dayjs'
 import 'dayjs/locale/zh-cn'
 import App from './App'
+import AppErrorBoundary from './components/AppErrorBoundary'
 import WorkspaceStartup from './components/WorkspaceStartup'
 import TrayPanel from './components/TrayPanel'
 import DeliveryPopup from './components/DeliveryPopup'
@@ -59,9 +60,11 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
       }}
     >
       <AntApp>
-        <QueryClientProvider client={queryClient}>
-          {surface === 'tray' ? <TrayPanel /> : surface === 'notice' ? <DeliveryPopup /> : <WorkspaceStartup><App /></WorkspaceStartup>}
-        </QueryClientProvider>
+        <AppErrorBoundary>
+          <QueryClientProvider client={queryClient}>
+            {surface === 'tray' ? <TrayPanel /> : surface === 'notice' ? <DeliveryPopup /> : <WorkspaceStartup><App /></WorkspaceStartup>}
+          </QueryClientProvider>
+        </AppErrorBoundary>
       </AntApp>
     </ConfigProvider>
   </React.StrictMode>,

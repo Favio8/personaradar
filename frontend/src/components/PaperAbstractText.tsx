@@ -4,6 +4,7 @@ import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import 'katex/dist/katex.min.css'
+import { safeHttpUrl } from './safeUrl'
 
 function normalizeMathDelimiters(source: string) {
   // Keep Markdown code spans and fences intact while accepting arXiv's TeX delimiters.
@@ -61,6 +62,14 @@ export default function PaperAbstractText({ text, lang }: { text: string; lang?:
       remarkPlugins={[remarkGfm, remarkMath, remarkTexProse]}
       rehypePlugins={[[rehypeKatex, { trust: false, strict: 'ignore', maxSize: 20 }]]}
       disallowedElements={['img']}
+      components={{
+        a: ({ href, children: content }) => {
+          const safe = safeHttpUrl(href)
+          return safe
+            ? <a href={safe} target="_blank" rel="noopener noreferrer">{content}</a>
+            : <span>{content}</span>
+        },
+      }}
     >{normalizeMathDelimiters(text)}</ReactMarkdown>
   </div>
 }

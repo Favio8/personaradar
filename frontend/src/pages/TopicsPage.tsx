@@ -5,6 +5,7 @@ import { useSearchParams } from 'react-router-dom'
 import { Alert, App, Button, Card, Checkbox, Collapse, Drawer, Dropdown, Empty, Form, Input, InputNumber, Modal, Pagination, Radio, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography, Upload } from 'antd'
 import { DownloadOutlined, PlusOutlined, SearchOutlined, SendOutlined, UploadOutlined } from '@ant-design/icons'
 import { api, formatApiDetail, queryString } from '../api'
+import { resolveApiUrl } from '../desktopBridge'
 import { PageTitle, RefreshButton } from '../components/Common'
 import Markdown from '../components/Markdown'
 import './TopicsPage.css'
@@ -149,7 +150,7 @@ export default function TopicsPage({ member = false, personalWorkspace = false }
   })
   const create = useMutation({
     mutationFn: (values: CreateValues) => api<Report>(base, { method: 'POST', body: JSON.stringify(values) }),
-    onSuccess: row => { setCreateOpen(false); form.resetFields(); setImportedDocs([]); setImportErrors([]); setParams({ report: row.id }); void invalidate() },
+    onSuccess: row => { setCreateOpen(false); form.resetFields(); setImportJobId(undefined); setImportedDocs([]); setImportErrors([]); setParams({ report: row.id }); void invalidate() },
     onError: (error: Error) => message.error(error.message),
   })
   const importFile = async (file: File) => {
@@ -225,7 +226,7 @@ export default function TopicsPage({ member = false, personalWorkspace = false }
         { title: '操作', width: 75, render: (_, row) => <Button type="link" onClick={() => setParams({ report: row.id })}>查看</Button> },
       ]} />
     </Card>
-    <Modal title="新建主题调研" open={createOpen} onCancel={() => setCreateOpen(false)} onOk={() => form.submit()} okText="开始调研" confirmLoading={create.isPending}>
+    <Modal title="新建主题调研" open={createOpen} onCancel={() => { setCreateOpen(false); setImportJobId(undefined) }} onOk={() => form.submit()} okText="开始调研" confirmLoading={create.isPending}>
       <Form form={form} layout="vertical" initialValues={{ source_types: example.source_types, mode: 'web', academic: { max_documents: 40, year_from: 2018, year_to: new Date().getFullYear() } }} onFinish={submitCreate}>
         <Space wrap>
           <Button type="link" icon={<SearchOutlined />} onClick={() => form.setFieldsValue(example)}>使用感算一体示例</Button>
@@ -305,10 +306,14 @@ function TopicDetail({ id, base, member, personalWorkspace, onClose }: { id: str
     if (exporting) return
     setExporting(true)
     try {
-      const response = await fetch(`${base}/${id}/export?format=${format}`, { credentials: 'include' })
+      const response = await fetch(resolveApiUrl(`${base}/${id}/export?format=${format}`), { credentials: 'include' })
       if (!response.ok) {
         const error = await response.json().catch(() => null)
         throw new Error(formatApiDetail(error?.detail, '报告导出失败，请稍后重试'))
+      }
+      const contentType = response.headers.get('Content-Type') ?? ''
+      if (contentType.includes('text/html')) {
+        throw new Error('导出接口未返回文档文件，请确认本地后端已就绪')
       }
       const blob = await response.blob()
       const url = URL.createObjectURL(blob)

@@ -110,12 +110,20 @@ function LearningPanels({ data }: { data: ProfileEvents }) {
   return <>
     {layers.length > 0 && <div className="radar-layers">
       {layers.map(({ key, title, rows }) => <Card key={key} title={title} size="small" className="ink-layer">
-        <ul className="ink-weights">{rows.map(interest => <li key={`${interest.name}:${interest.negative}`}
-          data-negative={interest.negative} title={interest.expires_at ? `到期于 ${interest.expires_at}` : undefined}>
-          <span className="ink-weight-name">{interest.name}</span>
-          <span className="ink-weight-bar" aria-hidden="true"><i style={{ width: `${Math.min(100, Math.abs(interest.weight) * 100)}%` }} /></span>
-          <span className="ink-weight-value">{interest.negative ? '−' : '+'}{Math.abs(interest.weight).toFixed(2)}</span>
-        </li>)}</ul>
+        <ul className="ink-weights">{rows.map(interest => {
+          const daysLeft = interest.expires_at
+            ? Math.max(0, Math.ceil((new Date(`${interest.expires_at.slice(0, 10)}T23:59:59`).getTime() - Date.now()) / 86_400_000))
+            : null
+          return <li key={`${interest.name}:${interest.negative}`}
+            data-negative={interest.negative} title={interest.expires_at ? `到期于 ${interest.expires_at}` : undefined}>
+            <span className="ink-weight-name">
+              {interest.name}
+              {daysLeft !== null && <span className="ink-expiry-pill">剩余 {daysLeft} 天</span>}
+            </span>
+            <span className="ink-weight-bar" aria-hidden="true"><i style={{ width: `${Math.min(100, Math.abs(interest.weight) * 100)}%` }} /></span>
+            <span className="ink-weight-value">{interest.negative ? '−' : '+'}{Math.abs(interest.weight).toFixed(2)}</span>
+          </li>
+        })}</ul>
       </Card>)}
     </div>}
     {data.events.length > 0 && <Card title="近期行为与权重变化" className="ink-card">

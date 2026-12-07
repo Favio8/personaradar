@@ -199,7 +199,8 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
   const [commentPanels, setCommentPanels] = useState<Record<number, boolean>>({})
 
   const [reading, setReading] = useState<{ title: string; url: string } | null>(null)
-  const [auditItem, setAuditItem] = useState<PortalRecommendation | null>(null)
+  const [auditRecId, setAuditRecId] = useState<number | null>(null)
+  const [tierFilter, setTierFilter] = useState<'all' | 'must_read' | 'visual' | 'downgraded'>('all')
   const [abstractPaper, setAbstractPaper] = useState<PortalRecommendation | null>(null)
   const [zoteroPaper, setZoteroPaper] = useState<{
     id: number; recommendationId: number; title: string; retryKey?: string
@@ -435,18 +436,59 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
           />
         </Space>
       </Card>}
+      {embedded && listQuery.data && listQuery.data.items.length > 0 && (() => {
+        const allItems = listQuery.data.items
+        const mustCount = allItems.filter(it => it.decision?.decision.tier === 'must_read').length
+        const visualCount = allItems.filter(it => Boolean(it.decision?.visual_review?.length || it.decision?.decision.evidence.some(e => e.page != null))).length
+        const downgradedCount = allItems.filter(it => Boolean(it.decision?.downgrade_reason)).length
+        if (mustCount === 0 && visualCount === 0 && downgradedCount === 0) return null
+        return (
+          <div className="ink-tier-filter-bar" role="group" aria-label="按核验分级筛选">
+            <button type="button" className="ink-tier-pill" data-active={tierFilter === 'all' || undefined} onClick={() => setTierFilter('all')}>
+              全部 ({allItems.length})
+            </button>
+            <button type="button" className="ink-tier-pill" data-active={tierFilter === 'must_read' || undefined} onClick={() => setTierFilter('must_read')}>
+              精读 ({mustCount})
+            </button>
+            {visualCount > 0 && (
+              <button type="button" className="ink-tier-pill" data-active={tierFilter === 'visual' || undefined} onClick={() => setTierFilter('visual')}>
+                含图表核验 ({visualCount})
+              </button>
+            )}
+            {downgradedCount > 0 && (
+              <button type="button" className="ink-tier-pill" data-tone="warn" data-active={tierFilter === 'downgraded' || undefined} onClick={() => setTierFilter('downgraded')}>
+                防幻觉降级 ({downgradedCount})
+              </button>
+            )}
+          </div>
+        )
+      })()}
       {listQuery.isPending ? (
         <div className="boot-screen"><Spin size="large" /></div>
       ) : listQuery.isError ? (
         <Alert type="error" showIcon message="加载论文列表失败" description={(listQuery.error as Error).message} />
-      ) : listQuery.data.items.length === 0 ? (
-        <Card><Empty description={search || filters.range ? '当前筛选条件下没有推荐记录'
-          : embedded ? emptyHint ?? '还没有论文推荐。填写研究目标即可开始扫描。' : '没有符合条件的推荐记录'}>
-          {embedded && emptyHint && <Link to="/search">前往主题检索</Link>}
-        </Empty></Card>
-      ) : (
+      ) : (() => {
+        const visibleItems = embedded && tierFilter !== 'all'
+          ? listQuery.data.items.filter(item => {
+            if (tierFilter === 'must_read') return item.decision?.decision.tier === 'must_read'
+            if (tierFilter === 'downgraded') return Boolean(item.decision?.downgrade_reason)
+            return Boolean(item.decision?.visual_review?.length || item.decision?.decision.evidence.some(e => e.page != null))
+          })
+          : listQuery.data.items
+        const auditItem = auditRecId != null ? listQuery.data.items.find(item => item.id === auditRecId) ?? null : null
+        const hasActiveFilter = Boolean(filters.q || filters.range || direction || filters.channel || filters.status || tierFilter !== 'all')
+        if (visibleItems.length === 0) {
+          return (
+            <Card><Empty description={hasActiveFilter ? '当前筛选条件下没有推荐记录'
+              : embedded ? emptyHint ?? '还没有论文推荐。填写研究目标即可开始扫描。' : '没有符合条件的推荐记录'}>
+              {tierFilter !== 'all' && <Button size="small" onClick={() => setTierFilter('all')}>查看全部推荐</Button>}
+              {embedded && emptyHint && tierFilter === 'all' && <Link to="/search">前往主题检索</Link>}
+            </Empty></Card>
+          )
+        }
+        return (
         <>
-          <Drawer title={reading?.title} open={!!reading} onClose={() => setReading(null)} size="min(960px, 100vw)" destroyOnHidden>
+          <Drawer title={reading?.title} open={!!reading} onClose={() => setReading(null)} size="min(960px, 100vw)" zIndex={1010} destroyOnHidden>
             {reading && <iframe className="radar-reading-frame" title={reading.title} src={reading.url} />}
           </Drawer>
           {auditItem?.decision && (
@@ -457,7 +499,7 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
               paperTitle={auditItem.paper.title}
               snapshot={auditItem.decision}
               embedded={embedded}
-              onClose={() => setAuditItem(null)}
+              onClose={() => setAuditRecId(null)}
               onOpenPdf={page => {
                 markRead(auditItem)
                 setReading({
@@ -475,7 +517,7 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
             />
           )}
           <List
-            dataSource={listQuery.data.items}
+            dataSource={visibleItems}
             renderItem={(item) => {
               const snapshot = item.decision
               const decision = snapshot?.decision
@@ -569,7 +611,7 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
                     recId={item.id}
                     snapshot={snapshot}
                     embedded={embedded}
-                    onInspect={() => { markRead(item); setAuditItem(item) }}
+                    onInspect={() => { markRead(item); setAuditRecId(item.id) }}
                     onOpenPdf={page => openReading('pdf', page)}
                   />
                 )}
@@ -617,7 +659,7 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
                   </div>}
                   {!!snapshot.visual_review?.length && <details>
                     <summary className="ink-label">图表核查过程</summary>
-                    <ol className="radar-detail-list">{snapshot.visual_review.map(step => <li key={step.stage}>
+                    <ol className="radar-detail-list">{snapshot.visual_review.map((step, stepIndex) => <li key={`${step.stage}-${stepIndex}`}>
                       <strong>{step.stage === 'overview' ? '检查页面概览' : '补查图表'} · 第 {step.pages.join('、')} 页</strong>
                       {step.target_page && <span> · 选中第 {step.target_page} 页补查</span>}
                       {step.action === 'stop' && <span> · 停止补查</span>}
@@ -739,7 +781,8 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
             />
           </div>
         </>
-      )}
+        )
+      })()}
     </div>
   )
 }

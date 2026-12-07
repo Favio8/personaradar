@@ -508,6 +508,7 @@ a.ink-paper-title.ant-typography:hover { color: var(--ink-indigo); }
   .radar-sidebar .radar-settings-link { margin: 0; }
   .radar-settings-link::before { display: none; }
   .radar-sidebar { padding: 12px; }
+  body:has(.desktop-controls) .radar-sidebar { padding-top: 38px; }
   .radar-brand { margin: 0 4px 10px; font-size: 18px; }
   .radar-sidebar nav { display: flex; flex-wrap: wrap; gap: 2px; }
   .radar-sidebar nav a { padding: 8px; gap: 5px; }
@@ -1148,6 +1149,34 @@ html[data-radar-motion='reduced'] .ink-scan-sweep { width: 100%; opacity: .6; tr
 .ink-timeline-head strong { font-size: 13px; }
 .ink-timeline-content p { margin: 0; font-size: 12.5px; color: var(--ink-muted); line-height: 1.6; overflow-wrap: anywhere; }
 .ink-audit-gates { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 8px; border-top: 1px dashed var(--ink-line); }
+.ink-verified-badge[data-tone='warn'] { color: #9C6B16; background: #FDF4E3; border-color: #EAD3A2; }
+.ink-audit-loading { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink-muted); padding: 12px 0; }
+.ink-tier-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.ink-tier-pill {
+  border: 1px solid var(--ink-line);
+  background: var(--ink-surface);
+  color: var(--ink-text);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.ink-tier-pill:hover { border-color: var(--ink-indigo); color: var(--ink-indigo); }
+.ink-tier-pill[data-active='true'] { background: var(--ink-indigo); border-color: var(--ink-indigo); color: #FFFDF8; }
+.ink-tier-pill[data-tone='warn'][data-active='true'] { background: #B7832F; border-color: #B7832F; color: #FFFDF8; }
+.ink-expiry-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: #7D5A1C;
+  background: #F6ECD6;
+  border: 1px solid #E8D5AE;
+}
 
 @media (max-width: 860px) {
   .ink-grounding-strip { grid-template-columns: minmax(0, 1fr); }

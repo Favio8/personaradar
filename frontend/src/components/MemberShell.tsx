@@ -32,15 +32,22 @@ import { supportCreateLink } from '../supportTypes'
 import './SingleUserShell.css'
 
 export function SingleUserShell({ embeddingAvailable, children }: { embeddingAvailable: boolean; children?: ReactNode }) {
-  const { pathname } = useLocation()
   const { palette, motion, reducedMotion } = useAppearance()
-  const { readiness, settings } = useModelReadiness()
+  const { readiness, settings, status } = useModelReadiness()
   const engineTone = readiness.canRunModel ? 'ready' : readiness.state === 'downloading' || readiness.state === 'checking' ? 'busy' : 'warn'
-  const engineModel = settings.data?.llm_provider === 'ollama'
-    ? (settings.data.minicpm_vision_model || settings.data.minicpm_text_model || 'MiniCPM')
+  const isOllama = settings.data?.llm_provider === 'ollama'
+  const textModel = settings.data?.minicpm_text_model || 'MiniCPM'
+  const visionModel = settings.data?.minicpm_vision_model || ''
+  const visionReady = status.data?.configured_vision_ready === true
+  const engineModel = isOllama
+    ? (visionReady && visionModel ? `${textModel} + ${visionModel}` : textModel)
     : (settings.data?.openai_model || '模型服务')
   const engineLabel = readiness.canRunModel
-    ? (readiness.usesCustomService ? '远端模型就绪' : '端侧模型就绪')
+    ? (readiness.usesCustomService
+      ? '远端模型就绪'
+      : visionReady
+        ? '端侧文本 + 视觉就绪'
+        : '端侧文本就绪 · 视觉未装')
     : readiness.state === 'downloading'
       ? `下载中 ${readiness.percent ?? 0}%`
       : readiness.state === 'checking'
@@ -85,7 +92,7 @@ export function SingleUserShell({ embeddingAvailable, children }: { embeddingAva
           </Link>
         )}
       </aside>
-      <div className="radar-body" key={pathname} onScroll={event => showScrolling(event.currentTarget)}>
+      <div className="radar-body" onScroll={event => showScrolling(event.currentTarget)}>
         <div className="radar-top-fade" aria-hidden="true" />
         <main className="radar-workspace">{children ?? <Outlet context={embeddingAvailable} />}</main>
         <footer className="radar-footer">PersonaRadar</footer>

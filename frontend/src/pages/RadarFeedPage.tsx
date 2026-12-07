@@ -304,9 +304,14 @@ export default function RadarFeedPage() {
   useEffect(() => {
     if (paperStatus === 'completed' || paperStatus === 'partial') {
       void client.invalidateQueries({ queryKey: ['portal-recommendations'] })
+      void client.invalidateQueries({ queryKey: ['zotero-exports'] })
+      void client.invalidateQueries({ queryKey: ['desktop-notices'] })
+      void client.invalidateQueries({ queryKey: ['radar-profile-events'] })
     }
     if (newsStatus === 'completed' || newsStatus === 'partial') {
       void client.invalidateQueries({ queryKey: ['portal-news'] })
+      void client.invalidateQueries({ queryKey: ['subscription-news'] })
+      void client.invalidateQueries({ queryKey: ['desktop-notices'] })
     }
   }, [client, scan.data?.id, paperStatus, newsStatus])
 

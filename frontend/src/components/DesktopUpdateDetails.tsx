@@ -71,10 +71,8 @@ export default function DesktopUpdateDetails() {
   const releasePage = useMutation({ mutationFn: openReleasePage })
 
   const release = check.data
-  if (check.isPending) return <p role="status"><Spin size="small" /> 正在检查更新…</p>
-
   const progress = progressQuery.data
-  const sameTag = Boolean(release?.tag && progress?.tag === release.tag)
+  const sameTag = Boolean(release?.tag ? progress?.tag === release.tag : progress && ACTIVE_PHASES.has(progress.phase))
   const activeProgress = sameTag ? progress : undefined
   const phase = activeProgress?.phase ?? 'idle'
   const notes = normalizeReleaseNotes(release?.notes)
@@ -89,6 +87,10 @@ export default function DesktopUpdateDetails() {
   const progressPercent = phase === 'verifying'
     ? 100
     : Math.max(0, Math.min(100, Math.round(activeProgress?.percent ?? 0)))
+
+  if (check.isPending && !isBusyDownload && phase !== 'ready' && phase !== 'installing') {
+    return <p role="status"><Spin size="small" /> 正在检查更新…</p>
+  }
 
   return <div className="desktop-update-details">
     {check.error && <Alert type="warning" showIcon title={check.error.message}
@@ -105,10 +107,15 @@ export default function DesktopUpdateDetails() {
       </div>
       {release.status === 'current' && <p className="desktop-update-status-line" role="status">已是最新版本</p>}
       {release.status === 'unpublished' && <p className="desktop-update-status-line" role="status">发布渠道暂无可下载版本</p>}
-      {release.status === 'installer_missing' && <p className="desktop-update-status-line" role="status">
-        版本 {release.latest_version} 已发布，可到发布页查看 Windows 安装包。
-        <Button type="link" size="small" onClick={() => releasePage.mutate()}>打开发布页</Button>
-      </p>}
+      {release.status === 'installer_missing' && <>
+        <p className="desktop-update-status-line" role="status">
+          版本 {release.latest_version} 已发布，可到发布页查看 Windows 安装包。
+          <Button type="link" size="small" onClick={() => releasePage.mutate()}>打开发布页</Button>
+        </p>
+        {notes && <div className="desktop-update-notes" role="region" aria-label="版本变更">
+          <Markdown>{notes}</Markdown>
+        </div>}
+      </>}
       {release.tag && <>
         {notes && <div className="desktop-update-notes" role="region" aria-label="版本变更">
           <Markdown>{notes}</Markdown>
@@ -186,6 +193,7 @@ export default function DesktopUpdateDetails() {
         </Space>
       </>}
     </>}
+    {cancelDownload.error && <Alert type="error" showIcon title={cancelDownload.error.message} />}
     {installNow.error && <Alert type="error" showIcon title={installNow.error.message} />}
     {revealFile.error && <Alert type="error" showIcon title={revealFile.error.message} />}
     {releasePage.error && <Alert type="error" showIcon title={releasePage.error.message} />}
