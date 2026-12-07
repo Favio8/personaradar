@@ -7,6 +7,7 @@ import { deliveryKey, deliveryTime, type DeliveryStatus } from '../components/De
 import { Alert, Button, Drawer, Input, List, Space, Tabs, Tag } from 'antd'
 import { api } from '../api'
 import { PageTitle } from '../components/Common'
+import { DisclosureChevron } from '../components/DisclosureChevron'
 import { buildRunScanInit, SOURCE_DISPLAY_NAMES } from '../components/paperDecisionDisplay'
 import type { RadarScanPlan } from '../types'
 import type { PortalProfileBundle } from '../types'
@@ -134,7 +135,7 @@ function ScanTaskBar({ scan, history, actions }: { scan: Scan; history?: boolean
         </ol>}
         {tagGroup('检索短语', plan.queries)}
         {plan.rationale && <details className="ink-scan-rationale">
-          <summary>计划理由</summary>
+          <summary><DisclosureChevron /><span>计划理由</span></summary>
           <p>{plan.rationale}</p>
         </details>}
       </> : <span className="ink-step-muted">{running ? '正在生成检索计划…' : '本次扫描未记录检索计划'}</span>,
@@ -205,7 +206,7 @@ function ScanTaskBar({ scan, history, actions }: { scan: Scan; history?: boolean
         : papers.stage === 'matching' ? `已发现 ${papers.candidates ?? 0} 篇候选，已匹配 ${papers.matched ?? 0} 篇`
           : `已完成相关性匹配，正在核查 · 已核查 ${papers.reviewed ?? 0} 篇 · ${papers.eligible ?? 0} 篇通过核查`}</span>
       {!!papers.previews?.length && <details className="ink-scan-rationale">
-        <summary>查看已发现候选</summary>
+        <summary><DisclosureChevron /><span>查看已发现候选</span></summary>
         <ul className="radar-detail-list">{papers.previews.map(paper => <li key={paper.id}>
           {/^https?:\/\//i.test(paper.url) ? <a href={paper.url} target="_blank" rel="noreferrer">{paper.title}</a> : paper.title}
           {paper.abstract && <p>{paper.abstract}</p>}

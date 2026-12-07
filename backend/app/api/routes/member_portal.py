@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import ColumnElement, String, cast, func, or_, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.security import MemberPrincipal, require_member
@@ -799,17 +799,9 @@ def list_recommendations(
         cutoff = recent_paper_cutoff(recent_days, get_settings().schedule_timezone)
         conditions.append(delivery_date >= cutoff)
     if desktop and recommendation_id is None and read_state != "all":
-        from app.db.models import DesktopReadingState
+        from app.services.desktop_reading import paper_is_read_expr
 
-        is_read_expr = (
-            select(DesktopReadingState.id)
-            .where(
-                DesktopReadingState.kind == "papers",
-                DesktopReadingState.identity == cast(MemberRecommendation.id, String),
-                DesktopReadingState.read_at.is_not(None),
-            )
-            .exists()
-        )
+        is_read_expr = paper_is_read_expr(MemberRecommendation.id)
         conditions.append(is_read_expr if read_state == "read" else ~is_read_expr)
     if desktop and direction_id is not None:
         conditions.append(

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import { DisclosureChevron } from '../components/DisclosureChevron'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Alert,
@@ -723,7 +724,7 @@ export default function PortalPapersPage({
                     </li>)}</ul>
                   </div>}
                   {!!snapshot.visual_review?.length && <details>
-                    <summary className="ink-label">图表核查过程</summary>
+                    <summary className="ink-label"><DisclosureChevron /><span>图表核查过程</span></summary>
                     <ol className="radar-detail-list">{snapshot.visual_review.map((step, stepIndex) => <li key={`${step.stage}-${stepIndex}`}>
                       <strong>{step.stage === 'overview' ? '检查页面概览' : '补查图表'} · 第 {step.pages.join('、')} 页</strong>
                       {step.target_page && <span> · 选中第 {step.target_page} 页补查</span>}

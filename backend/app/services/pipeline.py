@@ -1091,6 +1091,13 @@ class PipelineService:
                             goal_plan.queries, candidate_limit,
                             lookback_days=goal_plan.lookback_days,
                         )
+                        if not papers:
+                            papers = self._arxiv.search(
+                                goal_plan.queries,
+                                candidate_limit,
+                                lookback_days=goal_plan.lookback_days,
+                                relaxed=True,
+                            )
                     except (httpx.HTTPError, OSError, RuntimeError, TimeoutError) as exc:
                         errors.append(f"{name}: {exc}")
                         failed_sources.add(name)
@@ -1127,14 +1134,15 @@ class PipelineService:
                         failed_sources.add("arxiv_rss")
                 continue
             provider = self._goal_source(name)
+            source_hits = 0
             for query in goal_plan.queries:
                 self._check_cancelled()
                 try:
-                    hits.extend(
-                        provider.search_window(
-                            query, cutoff, max_results=per_query_limit
-                        )
+                    batch = provider.search_window(
+                        query, cutoff, max_results=per_query_limit
                     )
+                    hits.extend(batch)
+                    source_hits += len(batch)
                 except (httpx.HTTPError, OSError, RuntimeError, TimeoutError, ValueError) as exc:
                     errors.append(f"{name}: {exc}")
                     failed_sources.add(name)
@@ -1144,11 +1152,18 @@ class PipelineService:
                     ):
                         break
             if (
-                not retry_sources and name == "semantic_scholar" and not hits and errors
-                and "crossref" not in sources
+                not retry_sources
+                and name == "semantic_scholar"
+                and source_hits == 0
+                and name in failed_sources
             ):
-                sources.append("crossref")
-                fallback_reason = "Semantic Scholar 暂不可用，已改查 Crossref"
+                added: list[str] = []
+                for backup in ("arxiv", "crossref"):
+                    if backup not in sources:
+                        sources.append(backup)
+                        added.append("arXiv" if backup == "arxiv" else "Crossref")
+                if added:
+                    fallback_reason = f"Semantic Scholar 暂不可用，已改查 {' 和 '.join(added)}"
         pool = dedupe_by_doi(
             [p for p in hits if p.published_at is None or p.published_at >= cutoff]
         )

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { DisclosureChevron } from './DisclosureChevron'
 import { Alert, App, Button, Card, Checkbox, Input, Select, Space, Spin, Switch, Tag, Typography } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api'
@@ -222,7 +223,7 @@ export default function DeliverySettings() {
           </div>
         ))}
         {data.sources.some(source => !source.preset && !source.enabled && source.feed_enabled) && (
-          <details><summary>其他可启用来源</summary>
+          <details><summary><DisclosureChevron /><span>其他可启用来源</span></summary>
             <Space wrap>{data.sources.filter(source => !source.preset && !source.enabled && source.feed_enabled)
               .map(source => <Button key={source.id} disabled={updateFeeds.isPending}
                 onClick={() => updateFeeds.mutate({ toggle: source.id })}>启用 {source.name}</Button>)}</Space>

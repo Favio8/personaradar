@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from datetime import UTC, datetime
 from difflib import SequenceMatcher
 
@@ -11,11 +12,14 @@ from app.services.sources.base import PaperCandidate, PaperSource
 
 logger = logging.getLogger(__name__)
 
+_SEARCH_SELECT = "DOI,title,author,abstract,container-title,issued,URL,type"
+_RETRYABLE_STATUSES = {429, 502, 503, 504}
+
 
 class CrossrefSource(PaperSource):
     source_type = "crossref"
 
-    def __init__(self, mailto: str = "", timeout: float = 10.0) -> None:
+    def __init__(self, mailto: str = "", timeout: float = 20.0) -> None:
         self.base_url = "https://api.crossref.org"
         self.timeout = timeout
         self.headers = {"User-Agent": f"ResearchRadar/1.0 (mailto:{mailto or 'radar@example.com'})"}
@@ -28,14 +32,35 @@ class CrossrefSource(PaperSource):
             params["filter"] = (
                 f"from-pub-date:{since:%Y-%m-%d},until-pub-date:{datetime.now(UTC):%Y-%m-%d},has-abstract:true"
             )
-        response = httpx.get(
-            f"{self.base_url}/works",
-            params=params,
-            headers=self.headers,
-            timeout=self.timeout,
-        )
+            params["select"] = _SEARCH_SELECT
+        response = self._get_with_retry(f"{self.base_url}/works", params=params)
         response.raise_for_status()
         return self._parse_works(response)
+
+    def _get_with_retry(
+        self, url: str, *, params: dict[str, str | int], attempts: int = 2
+    ) -> httpx.Response:
+        last_exc: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                response = httpx.get(
+                    url,
+                    params=params,
+                    headers=self.headers,
+                    timeout=self.timeout,
+                )
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
+                if attempt + 1 >= attempts:
+                    raise
+                time.sleep(1.2 * (attempt + 1))
+                continue
+            if response.status_code in _RETRYABLE_STATUSES and attempt + 1 < attempts:
+                time.sleep(1.2 * (attempt + 1))
+                continue
+            return response
+        assert last_exc is not None
+        raise last_exc
 
     def search_window(self, query: str, since: datetime, max_results: int) -> list[PaperCandidate]:
         return [

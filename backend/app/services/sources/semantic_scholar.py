@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
@@ -13,10 +14,13 @@ from app.services.sources.base import PaperCandidate, PaperSource
 logger = logging.getLogger(__name__)
 
 
+_RETRYABLE_STATUSES = {429, 502, 503, 504}
+
+
 class SemanticScholarSource(PaperSource):
     source_type = "semantic_scholar"
 
-    def __init__(self, api_key: str = "", timeout: float = 10.0) -> None:
+    def __init__(self, api_key: str = "", timeout: float = 15.0) -> None:
         self.api_key = api_key
         self.base_url = "https://api.semanticscholar.org/graph/v1"
         self.headers = {"x-api-key": api_key} if api_key else {}
@@ -47,12 +51,7 @@ class SemanticScholarSource(PaperSource):
             params["year"] = year
         if since is not None:
             params["publicationDateOrYear"] = f"{since:%Y-%m-%d}:{datetime.now(UTC):%Y-%m-%d}"
-        response = httpx.get(
-            f"{self.base_url}/paper/search",
-            params=params,
-            headers=self.headers,
-            timeout=self.timeout,
-        )
+        response = self._get_with_retry(f"{self.base_url}/paper/search", params=params)
         response.raise_for_status()
         payload = response.json()
         rows = payload.get("data") if isinstance(payload, dict) else None
@@ -146,10 +145,43 @@ class SemanticScholarSource(PaperSource):
             paper.raw["tldr"] = tldr
         return paper
 
+    def _get_with_retry(
+        self, url: str, *, params: dict[str, str | int], attempts: int = 3
+    ) -> httpx.Response:
+        last_exc: Exception | None = None
+        for attempt in range(attempts):
+            if attempt > 0:
+                self._rate_limit()
+            try:
+                response = httpx.get(
+                    url,
+                    params=params,
+                    headers=self.headers,
+                    timeout=self.timeout,
+                )
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
+                if attempt + 1 >= attempts:
+                    raise
+                time.sleep(min(3.0, 1.5 * (attempt + 1)))
+                continue
+            if response.status_code in _RETRYABLE_STATUSES and attempt + 1 < attempts:
+                retry_after = response.headers.get("Retry-After")
+                delay = min(3.0, 1.5 * (attempt + 1))
+                if retry_after:
+                    with suppress(ValueError):
+                        delay = max(0.5, min(float(retry_after), 3.0))
+                time.sleep(delay)
+                continue
+            return response
+        assert last_exc is not None
+        raise last_exc
+
     def _rate_limit(self) -> None:
+        min_interval = 0.35 if self.api_key else 1.1
         elapsed = time.monotonic() - self._last_request
-        if elapsed < 0.35:
-            time.sleep(0.35 - elapsed)
+        if elapsed < min_interval:
+            time.sleep(min_interval - elapsed)
         self._last_request = time.monotonic()
 
     def _parse(self, data: dict[str, Any]) -> PaperCandidate:

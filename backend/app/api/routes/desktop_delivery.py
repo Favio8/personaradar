@@ -45,6 +45,7 @@ from app.services.desktop_reading import (
     get_news_topics,
     news_identity,
     news_payload,
+    paper_is_read_expr,
     save_reading_state,
     subscribed_news,
     summary_key,
@@ -491,6 +492,7 @@ def mark_all_papers_read(
     conditions = [
         MemberRecommendation.status == "pushed",
         MemberProfile.open_id == principal.open_id,
+        ~paper_is_read_expr(MemberRecommendation.id),
     ]
     if recent_days is not None:
         cutoff = recent_paper_cutoff(recent_days, get_settings().schedule_timezone)

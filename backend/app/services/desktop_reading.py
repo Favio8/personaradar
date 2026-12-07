@@ -5,8 +5,9 @@ import re
 import unicodedata
 from collections.abc import Generator
 from datetime import UTC, datetime
+from typing import Any
 
-from sqlalchemy import String, and_, cast, func, select
+from sqlalchemy import ColumnElement, String, and_, cast, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -51,6 +52,18 @@ def get_news_topics(session: Session) -> list[DesktopNewsTopic]:
 
 def news_identity(item: NewsItem) -> str:
     return item.desktop_key or f"id:{item.id}"
+
+
+def paper_is_read_expr(recommendation_id_col: Any) -> ColumnElement[bool]:
+    return (
+        select(DesktopReadingState.identity)
+        .where(
+            DesktopReadingState.kind == "papers",
+            DesktopReadingState.identity == cast(recommendation_id_col, String),
+            DesktopReadingState.read_at.is_not(None),
+        )
+        .exists()
+    )
 
 
 def save_reading_state(session: Session, kind: str, identity: str, **changes: object) -> None:

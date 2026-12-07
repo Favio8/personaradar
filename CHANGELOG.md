@@ -2,6 +2,16 @@
 
 All notable changes to **PersonaRadar** are documented in this file.
 
+## [0.2.23] - 2026-12-07
+
+### 修复与检索稳定性提升
+- **修复「论文推荐」默认「未读」视图加载报错（`Failed to fetch`）**：修正 `list_recommendations` 过滤阅读状态时误引用不存在列 `DesktopReadingState.id` 的 SQL 异常，改为复用复合主键字段 `DesktopReadingState.identity`（同时优化「全部已读」仅标记未读论文并准确统计数量），并补齐基于真实 SQLAlchemy 数据表的回归测试。
+- **显著提升文献扫描多源获取成功率**：
+  - 为 `Crossref` 时间窗检索补齐精简字段选择（`select`）、将超时由 10s 提升至 20s 并加入瞬时超时/限流自动重试，大幅降低扫描超时导致的「部分完成」；
+  - 为 `Semantic Scholar` 加入 429 限流退避重试与匿名请求间隔保护；当 `Semantic Scholar` 触发限流失败时自动改查 `arXiv`（短语严格匹配为空时自动降级为词项宽松检索）与 `Crossref`，不再受其他来源零星命中阻断；
+  - 优化检索规划提示词，引导端侧小模型为 AI/CS/LLM 主题优先选择 `arXiv`、仅在生物医学主题使用 `PubMed`。
+- **将全部原生黑色展开三角替换为矢量 SVG 图标**：统一替换「计划理由」「查看已发现候选」「图表核查过程」「其他可启用来源」「安装包 SHA-256」的浏览器默认黑色三角为随展开平滑旋转的矢量 SVG 折叠箭头。
+
 ## [0.2.22] - 2026-12-07
 
 ### 核心体验升级

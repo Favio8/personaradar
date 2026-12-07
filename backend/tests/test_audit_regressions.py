@@ -192,7 +192,11 @@ def test_summarize_subscription_news_enforces_chinese_and_full_article_mode(
     replies = iter(
         [
             "OpenAI's chief scientist warned about an AI arms race.",
-            "**核心结论**：OpenAI 首席科学家呼吁为前沿 AI 设立安全停止点。\n- 担忧无序军备竞赛带来失控风险。\n- 建议建立可验证的安全边界。",
+            (
+                "**核心结论**：OpenAI 首席科学家呼吁为前沿 AI 设立安全停止点。\n"
+                "- 担忧无序军备竞赛带来失控风险。\n"
+                "- 建议建立可验证的安全边界。"
+            ),
         ]
     )
     monkeypatch.setattr(llm, "_create_completion", lambda *a, **kw: next(replies))
@@ -226,3 +230,358 @@ def test_fetch_news_article_text_extracts_full_html_body(
     assert body is not None
     assert "Jakub Pachocki" in body
     assert len(body) >= 360
+
+
+def test_desktop_paper_read_state_filtering_and_mark_all_read_against_real_tables(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from sqlalchemy import JSON, BigInteger, Column, Integer, MetaData, Table, create_engine
+    from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+    from sqlalchemy.orm import Session
+
+    from app.api.routes import desktop_delivery, member_portal
+    from app.api.security import MemberPrincipal
+    from app.db.models import (
+        DesktopReadingState,
+        FeishuChat,
+        MemberBookmark,
+        MemberChatSubscription,
+        MemberFeedback,
+        MemberProfile,
+        MemberRecommendation,
+        Paper,
+        PaperComment,
+        PaperSummary,
+    )
+
+    engine = create_engine("sqlite://")
+    engine.dialect.colspecs = {**engine.dialect.colspecs, ARRAY: JSON, JSONB: JSON}
+    meta = MetaData()
+    for model in (
+        FeishuChat,
+        MemberProfile,
+        MemberChatSubscription,
+        Paper,
+        PaperSummary,
+        MemberRecommendation,
+        MemberFeedback,
+        MemberBookmark,
+        PaperComment,
+        DesktopReadingState,
+    ):
+        table = model.__table__.to_metadata(meta)
+        for col in table.columns:
+            if isinstance(col.type, (ARRAY, JSONB)):
+                col.type = JSON()
+            elif isinstance(col.type, BigInteger):
+                col.type = Integer()
+    for name in ("member_digest_runs", "job_runs", "paper_reviews"):
+        Table(name, meta, Column("id", Integer, primary_key=True))
+
+    try:
+        meta.create_all(engine)
+
+        now = datetime.now(UTC)
+        with Session(engine) as session:
+            session.add(FeishuChat(chat_id="local", chat_name="Local", enabled=True))
+            session.add(
+                MemberProfile(
+                    id=1,
+                    primary_chat_id="local",
+                    open_id="local-scholar",
+                    name="Scholar",
+                    research_direction="AI",
+                    keywords=["llm"],
+                    negative_keywords=[],
+                    profile_data={},
+                    enabled=True,
+                )
+            )
+            session.add_all(
+                [
+                    Paper(
+                        id=11,
+                        source="arxiv",
+                        external_id="2601.00011",
+                        title="Unread Paper",
+                        abstract="Unread abstract",
+                        authors=["Alice"],
+                        url="https://arxiv.org/abs/2601.00011",
+                        categories=["cs.AI"],
+                        published_at=now,
+                        raw={},
+                    ),
+                    Paper(
+                        id=12,
+                        source="arxiv",
+                        external_id="2601.00012",
+                        title="Read Paper",
+                        abstract="Read abstract",
+                        authors=["Bob"],
+                        url="https://arxiv.org/abs/2601.00012",
+                        categories=["cs.AI"],
+                        published_at=now,
+                        raw={},
+                    ),
+                ]
+            )
+            session.add_all(
+                [
+                    MemberRecommendation(
+                        id=101,
+                        chat_id="local",
+                        member_profile_id=1,
+                        paper_id=11,
+                        score=90,
+                        reason="Relevant",
+                        rank=1,
+                        channel="digest",
+                        status="pushed",
+                        recommended_at=now,
+                        pushed_at=now,
+                    ),
+                    MemberRecommendation(
+                        id=102,
+                        chat_id="local",
+                        member_profile_id=1,
+                        paper_id=12,
+                        score=88,
+                        reason="Relevant too",
+                        rank=2,
+                        channel="digest",
+                        status="pushed",
+                        recommended_at=now,
+                        pushed_at=now,
+                    ),
+                ]
+            )
+            session.add(
+                DesktopReadingState(kind="papers", identity="102", read_at=now)
+            )
+            session.commit()
+
+            desktop_settings = Settings(desktop_managed=True, single_user_mode=True)
+            monkeypatch.setattr(member_portal, "get_settings", lambda: desktop_settings)
+            monkeypatch.setattr(desktop_delivery, "get_settings", lambda: desktop_settings)
+            principal = MemberPrincipal(
+                account_id=1,
+                username="local-scholar",
+                open_id="local-scholar",
+            )
+
+            unread = member_portal.list_recommendations(
+                principal,
+                session,
+                q=None,
+                status="pushed",
+                recommendation_id=None,
+                recent_days=7,
+                read_state="unread",
+                direction_id=None,
+                page=1,
+                page_size=20,
+            )
+            assert unread["total"] == 1
+            assert [item["id"] for item in unread["items"]] == [101]
+            assert unread["items"][0]["read_at"] is None
+
+            read = member_portal.list_recommendations(
+                principal,
+                session,
+                q=None,
+                status="pushed",
+                recommendation_id=None,
+                recent_days=7,
+                read_state="read",
+                direction_id=None,
+                page=1,
+                page_size=20,
+            )
+            assert read["total"] == 1
+            assert [item["id"] for item in read["items"]] == [102]
+            assert read["items"][0]["read_at"] is not None
+
+            all_papers = member_portal.list_recommendations(
+                principal,
+                session,
+                q=None,
+                status="pushed",
+                recommendation_id=None,
+                recent_days=7,
+                read_state="all",
+                direction_id=None,
+                page=1,
+                page_size=20,
+            )
+            assert all_papers["total"] == 2
+
+            marked_identities: list[str] = []
+
+            def fake_save_reading_state(db: Session, kind: str, identity: str, **changes: object):
+                marked_identities.append(identity)
+                db.merge(DesktopReadingState(kind=kind, identity=identity, **changes))
+
+            monkeypatch.setattr(desktop_delivery, "save_reading_state", fake_save_reading_state)
+            first_mark = desktop_delivery.mark_all_papers_read(principal, session, recent_days=7)
+            assert first_mark == {"marked": 1}
+            assert marked_identities == ["101"]
+
+            second_mark = desktop_delivery.mark_all_papers_read(principal, session, recent_days=7)
+            assert second_mark == {"marked": 0}
+    finally:
+        engine.dispose()
+
+
+def test_crossref_window_search_uses_select_and_retries_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+
+    import httpx
+
+    from app.services.sources import crossref as crossref_mod
+
+    monkeypatch.setattr(crossref_mod.time, "sleep", lambda _s: None)
+    ok = httpx.Response(
+        200,
+        request=httpx.Request("GET", "https://api.crossref.org/works"),
+        json={
+            "message": {
+                "items": [
+                    {
+                        "DOI": "10.1000/test",
+                        "title": ["Memory Management for LLMs"],
+                        "abstract": "We study efficient memory decay.",
+                        "issued": {"date-parts": [[2026, 12, 1]]},
+                    }
+                ]
+            }
+        },
+    )
+    calls: list[dict[str, object]] = []
+
+    def fake_get(url: str, **kwargs: object) -> httpx.Response:
+        calls.append(kwargs)
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("timed out")
+        return ok
+
+    with patch("app.services.sources.crossref.httpx.get", side_effect=fake_get):
+        hits = CrossrefSource().search_window("LLM memory", datetime(2026, 11, 7, tzinfo=UTC), 5)
+
+    assert len(calls) == 2
+    assert "select" in calls[0]["params"]  # type: ignore[operator]
+    assert len(hits) == 1
+    assert hits[0].external_id == "10.1000/test"
+
+
+def test_semantic_scholar_search_retries_429_then_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import patch
+
+    import httpx
+
+    from app.services.sources import semantic_scholar as s2_mod
+
+    monkeypatch.setattr(s2_mod.time, "sleep", lambda _s: None)
+    req = httpx.Request("GET", "https://api.semanticscholar.org/graph/v1/paper/search")
+    responses = iter(
+        [
+            httpx.Response(429, request=req, headers={"Retry-After": "1"}),
+            httpx.Response(
+                200,
+                request=req,
+                json={
+                    "data": [
+                        {
+                            "paperId": "s2-1",
+                            "title": "Efficient Agent Memory",
+                            "abstract": "Summary",
+                            "year": 2026,
+                        }
+                    ]
+                },
+            ),
+        ]
+    )
+
+    with patch(
+        "app.services.sources.semantic_scholar.httpx.get",
+        side_effect=lambda *a, **k: next(responses),
+    ):
+        hits = s2_mod.SemanticScholarSource().search("agent memory", max_results=5)
+
+    assert len(hits) == 1
+    assert hits[0].external_id == "s2-1"
+
+
+def test_goal_plan_s2_429_falls_back_to_arxiv_and_crossref_with_pubmed_hits() -> None:
+    from datetime import UTC, datetime
+    from unittest.mock import Mock, patch
+
+    import httpx
+
+    from app.schemas.llm import GoalPlan
+    from app.services.arxiv_service import ArxivPaper
+    from app.services.pipeline import PipelineService
+    from app.services.sources.base import PaperCandidate
+
+    arxiv = Mock()
+    arxiv.search.side_effect = [
+        [],
+        [
+            ArxivPaper(
+                external_id="2612.01234",
+                title="Efficient LLM Memory",
+                abstract="Memory management for LLMs.",
+                authors=["Alice"],
+                url="https://arxiv.org/abs/2612.01234",
+                pdf_url=None,
+                categories=["cs.AI"],
+                published_at=datetime.now(UTC),
+                raw={},
+            )
+        ],
+    ]
+    service = PipelineService(
+        Mock(),
+        Settings(_env_file=None),
+        arxiv_service=arxiv,
+        llm_service=Mock(),
+    )
+    pubmed = Mock()
+    pubmed.search_window.return_value = [
+        PaperCandidate("pubmed", "pm1", "Unrelated memory study", [], "Abstract", "")
+    ]
+    s2 = Mock()
+    req = httpx.Request("GET", "https://api.semanticscholar.org/graph/v1/paper/search")
+    s2.search_window.side_effect = httpx.HTTPStatusError(
+        "429", request=req, response=httpx.Response(429, request=req)
+    )
+    crossref = Mock()
+    crossref.search_window.return_value = [
+        PaperCandidate("crossref", "10.1/mem", "Decay Memory Control", [], "Abstract", "")
+    ]
+    service._sources = {"pubmed": pubmed, "semantic_scholar": s2, "crossref": crossref}
+    plan = GoalPlan(
+        sources=["pubmed", "semantic_scholar"],
+        queries=["LLM lightweight memory management"],
+        lookback_days=30,
+        rationale="test",
+    )
+    with patch.object(
+        service,
+        "_shortlist_and_screen",
+        side_effect=lambda pool, *_, **kw: (pool, {}, [], len(pool)),
+    ):
+        discovery = service._discover_from_goal_plan(plan, [], 5)
+
+    assert discovery.source == "goal_plan:pubmed,semantic_scholar,arxiv,crossref"
+    assert {"pm1", "2612.01234", "10.1/mem"} == {item.external_id for item in discovery.candidates}
+    assert arxiv.search.call_count == 2
+    assert arxiv.search.call_args_list[1].kwargs.get("relaxed") is True
+    assert discovery.fallback_reason == "Semantic Scholar 暂不可用，已改查 arXiv 和 Crossref"

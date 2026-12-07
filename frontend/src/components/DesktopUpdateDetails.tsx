@@ -11,6 +11,7 @@ import {
   type DesktopUpdateProgress,
 } from '../desktopBridge'
 import Markdown from './Markdown'
+import { DisclosureChevron } from './DisclosureChevron'
 import { formatBytes, formatSpeed, normalizeReleaseNotes } from './desktopUpdateFormat'
 import './DesktopUpdateDetails.css'
 
@@ -121,7 +122,7 @@ export default function DesktopUpdateDetails() {
           <Markdown>{notes}</Markdown>
         </div>}
         {release.sha256 && <details className="desktop-update-checksum">
-          <summary>安装包 SHA-256</summary>
+          <summary><DisclosureChevron /><span>安装包 SHA-256</span></summary>
           <Typography.Text code copyable>{release.sha256}</Typography.Text>
         </details>}
 
