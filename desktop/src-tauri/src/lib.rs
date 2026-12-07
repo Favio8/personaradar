@@ -97,6 +97,11 @@ pub fn run() -> tauri::Result<()> {
             updates::desktop_check_update,
             updates::desktop_open_release_page,
             updates::desktop_open_update,
+            updates::desktop_update_status,
+            updates::desktop_start_update,
+            updates::desktop_cancel_update,
+            updates::desktop_install_update,
+            updates::desktop_reveal_update,
             delivery::desktop_autostart,
             delivery::desktop_delivery_popup,
         ])
@@ -109,6 +114,7 @@ pub fn run() -> tauri::Result<()> {
                     eprintln!("{error}");
                 }
             });
+            app.manage(updates::UpdateManager::default());
             app.manage(delivery::PopupState::default());
             delivery::start(app.handle());
             if let Some(window) = app.get_webview_window("main") {

@@ -1,0 +1,174 @@
+.desktop-update-details {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.desktop-update-version-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.desktop-update-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #F8E8E4;
+  border: 1px solid #EBC6BE;
+  color: #9C2E22;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.desktop-update-notes {
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid #E4DCCB;
+  background: #FFFDF8;
+  color: #1B1D22;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.desktop-update-notes .topic-markdown {
+  margin-top: 0;
+  line-height: 1.7;
+}
+
+.desktop-update-notes .topic-markdown > :first-child {
+  margin-top: 0;
+}
+
+.desktop-update-notes .topic-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.desktop-update-notes .topic-markdown :is(h1, h2, h3, h4) {
+  margin: 12px 0 6px;
+  font-family: 'Source Serif 4', 'Noto Serif SC', 'Songti SC', Georgia, serif;
+  font-weight: 600;
+  color: #1B1D22;
+  line-height: 1.45;
+}
+
+.desktop-update-notes .topic-markdown h1 { font-size: 16px; }
+.desktop-update-notes .topic-markdown h2 { font-size: 14.5px; }
+.desktop-update-notes .topic-markdown :is(h3, h4) { font-size: 13.5px; }
+
+.desktop-update-notes .topic-markdown p {
+  margin: 0 0 8px;
+}
+
+.desktop-update-notes .topic-markdown :is(ul, ol) {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+
+.desktop-update-notes .topic-markdown li {
+  margin-bottom: 4px;
+}
+
+.desktop-update-notes .topic-markdown li > p {
+  margin-bottom: 4px;
+}
+
+.desktop-update-notes .topic-markdown strong {
+  color: #1B1D22;
+  font-weight: 600;
+}
+
+.desktop-update-notes .topic-markdown code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #F1EBDD;
+  color: #7D261D;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+}
+
+.desktop-update-notes .topic-markdown pre {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: #F5F1E8;
+  overflow-x: auto;
+}
+
+.desktop-update-notes .topic-markdown pre code {
+  padding: 0;
+  background: none;
+  color: inherit;
+}
+
+.desktop-update-notes .topic-markdown blockquote {
+  margin: 8px 0;
+  padding: 4px 10px;
+  border-left: 3px solid #D9CBB2;
+  color: #5C574E;
+}
+
+.desktop-update-notes .topic-markdown a {
+  color: #B5382A;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.desktop-update-checksum {
+  font-size: 12px;
+  color: #6B665C;
+}
+
+.desktop-update-checksum summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.desktop-update-checksum .ant-typography {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
+.desktop-update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #E4DCCB;
+  background: #FFFDF8;
+}
+
+.desktop-update-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #1B1D22;
+}
+
+.desktop-update-progress-stats {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: #6B665C;
+  white-space: nowrap;
+}
+
+.desktop-update-progress .ant-progress {
+  margin-bottom: 0;
+}
+
+.desktop-update-status-line {
+  margin: 0;
+  color: #4F4B43;
+}

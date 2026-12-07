@@ -464,13 +464,77 @@ test('topic search sends the chosen strategy and displays the profile match', as
   await expect(page.getByText('匹配「个人知识库」 · 检索增强')).toHaveCount(0)
 })
 
-test('tray exposes the main actions and checks without starting a download', async ({ page }) => {
+test('tray renders markdown release notes and completes in-app update with progress bar', async ({ page }) => {
   await page.addInitScript(() => {
-    window.__TAURI_INTERNALS__ = { invoke: async <T,>(command: string) => {
-      if (command === 'desktop_open_update') throw new Error('Unexpected download')
-      return (command === 'desktop_check_update'
-        ? { status: 'available', current_version: '0.2.4', latest_version: '0.2.5', tag: 'v0.2.5', notes: '改进分类保存' }
-        : { phase: 'starting' }) as T
+    let pollStep = 0
+    let installCalled = false
+    let releasePageCalled = false
+    let progress = {
+      phase: 'idle',
+      tag: null as string | null,
+      version: null as string | null,
+      downloaded: 0,
+      total: null as number | null,
+      percent: null as number | null,
+      speed_bps: null as number | null,
+      installer_path: null as string | null,
+      error: null as string | null,
+    }
+    ;(window as unknown as Record<string, unknown>).__UPDATE_STATE__ = () => ({ installCalled, releasePageCalled })
+    window.__TAURI_INTERNALS__ = { invoke: async <T,>(command: string, args?: Record<string, unknown>) => {
+      if (command === 'desktop_open_release_page') {
+        releasePageCalled = true
+        throw new Error('Unexpected browser navigation')
+      }
+      if (command === 'desktop_check_update') {
+        return {
+          status: 'available',
+          current_version: '0.2.4',
+          latest_version: '0.2.5',
+          tag: 'v0.2.5',
+          notes: '## 重点更新\n\n- **改进分类保存**\n- 支持 `SHA-256` 校验',
+          sha256: 'a'.repeat(64),
+        } as T
+      }
+      if (command === 'desktop_start_update') {
+        pollStep = 1
+        progress = {
+          phase: 'downloading',
+          tag: String(args?.tag ?? 'v0.2.5'),
+          version: '0.2.5',
+          downloaded: 64 * 1024 * 1024,
+          total: 128 * 1024 * 1024,
+          percent: 50,
+          speed_bps: 12 * 1024 * 1024,
+          installer_path: null,
+          error: null,
+        }
+        return progress as T
+      }
+      if (command === 'desktop_update_status') {
+        if (pollStep === 1) {
+          pollStep = 2
+          return progress as T
+        }
+        if (pollStep === 2) {
+          pollStep = 3
+          progress = {
+            ...progress,
+            phase: 'ready',
+            downloaded: 128 * 1024 * 1024,
+            percent: 100,
+            speed_bps: null,
+            installer_path: 'C:\\Users\\demo\\AppData\\Local\\PersonaRadar\\updates\\v0.2.5\\PersonaRadar-0.2.5-Windows-x64-Setup.exe',
+          }
+        }
+        return progress as T
+      }
+      if (command === 'desktop_install_update') {
+        installCalled = true
+        progress = { ...progress, phase: 'installing' }
+        return undefined as T
+      }
+      return { phase: 'starting' } as T
     } }
   })
   await page.goto('/?surface=tray')
@@ -479,8 +543,20 @@ test('tray exposes the main actions and checks without starting a download', asy
   await expect(page.getByRole('button', { name: '退出', exact: true })).toBeEnabled()
   await page.getByRole('button', { name: '检查更新' }).click()
   await expect(page.getByText('新版本 0.2.5')).toBeVisible()
-  await expect(page.getByText('改进分类保存')).toBeVisible()
-  await expect(page.getByRole('button', { name: '下载 Windows 安装包' })).toBeVisible()
+
+  const notesRegion = page.getByRole('region', { name: '版本变更' })
+  await expect(notesRegion.locator('h2')).toHaveText('重点更新')
+  await expect(notesRegion.locator('strong')).toHaveText('改进分类保存')
+  await expect(notesRegion.locator('code')).toHaveText('SHA-256')
+  await expect(notesRegion.locator('pre')).toHaveCount(0)
+
+  await page.getByRole('button', { name: '立即下载更新' }).click()
+  await expect(page.getByText('64.0 MB / 128.0 MB · 12.0 MB/s')).toBeVisible()
+  await expect(page.getByText('v0.2.5 安装包已就绪并通过 SHA-256 校验')).toBeVisible()
+  await page.getByRole('button', { name: '立即重启并安装' }).click()
+  await expect(page.getByText('正在退出并自动安装更新，完成后将自动重启 PersonaRadar…')).toBeVisible()
+  const state = await page.evaluate(() => (window as unknown as { __UPDATE_STATE__: () => { installCalled: boolean; releasePageCalled: boolean } }).__UPDATE_STATE__())
+  expect(state).toEqual({ installCalled: true, releasePageCalled: false })
 })
 
 test('the scan timeline wraps long tags within each responsive step', async ({ page }) => {

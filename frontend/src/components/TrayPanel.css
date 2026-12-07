@@ -93,13 +93,4 @@ html:has(.tray-surface) body { min-width: 0; overflow: hidden; background: #F5F1
 }
 
 .tray-actions > button { min-width: 0; padding-inline: 6px; }
-.desktop-update-details { overflow-wrap: anywhere; }
-.desktop-update-details details { margin-block: 8px; }
-.desktop-update-notes {
-  max-height: 210px;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font: inherit;
-  font-size: 13px;
-}
+.tray-content .desktop-update-notes { max-height: 170px; padding: 10px 12px; }

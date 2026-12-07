@@ -77,6 +77,28 @@ export interface DesktopUpdate {
   sha256: string | null
 }
 
+export type DesktopUpdatePhase =
+  | 'idle'
+  | 'preparing'
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'installing'
+  | 'error'
+  | 'cancelled'
+
+export interface DesktopUpdateProgress {
+  phase: DesktopUpdatePhase
+  tag: string | null
+  version: string | null
+  downloaded: number
+  total: number | null
+  percent: number | null
+  speed_bps: number | null
+  installer_path: string | null
+  error: string | null
+}
+
 async function invokeDesktop<T>(operation: string, args?: Record<string, unknown>): Promise<T> {
   const bridge = window.__TAURI_INTERNALS__
   if (!bridge) throw new Error('桌面 IPC 未就绪')
@@ -89,6 +111,26 @@ async function invokeDesktop<T>(operation: string, args?: Record<string, unknown
 
 export function checkDesktopUpdate() {
   return invokeDesktop<DesktopUpdate>('desktop_check_update')
+}
+
+export function getDesktopUpdateStatus() {
+  return invokeDesktop<DesktopUpdateProgress>('desktop_update_status')
+}
+
+export function startDesktopUpdate(tag: string) {
+  return invokeDesktop<DesktopUpdateProgress>('desktop_start_update', { tag })
+}
+
+export function cancelDesktopUpdate() {
+  return invokeDesktop<DesktopUpdateProgress>('desktop_cancel_update')
+}
+
+export function installDesktopUpdate() {
+  return invokeDesktop<void>('desktop_install_update')
+}
+
+export function revealDesktopUpdate() {
+  return invokeDesktop<void>('desktop_reveal_update')
 }
 
 export function openDesktopUpdate(tag: string) {

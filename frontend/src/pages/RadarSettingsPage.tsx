@@ -243,7 +243,7 @@ export default function RadarSettingsPage() {
       <Typography.Title level={2}>设置</Typography.Title>
       {isTauriDesktop() && <Button onClick={() => setUpdateOpen(true)}>检查更新</Button>}
     </div>
-    {updateOpen && <Modal title="检查更新" open footer={null} onCancel={() => setUpdateOpen(false)}>
+    {updateOpen && <Modal title="检查更新" width={560} open footer={null} onCancel={() => setUpdateOpen(false)}>
       <DesktopUpdateDetails />
     </Modal>}
     {settings.isPending && <Spin />}

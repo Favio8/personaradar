@@ -60,15 +60,23 @@ VIAddVersionKey "LegalCopyright" "PersonaRadar contributors"
 
 !macro CheckClosed
   check_window:
-  System::Call 'kernel32::OpenMutexW(i 0x100000,i 0,w "cn.personaradar.standalone-sim")p.r0'
-  ${If} $0 != 0
+  StrCpy $1 0
+  ${Do}
+    System::Call 'kernel32::OpenMutexW(i 0x100000,i 0,w "cn.personaradar.standalone-sim")p.r0'
+    ${If} $0 == 0
+      ${ExitDo}
+    ${EndIf}
     System::Call 'kernel32::CloseHandle(p r0)'
-    IfSilent busy
-    MessageBox MB_RETRYCANCEL "请从系统托盘退出 PersonaRadar 独立版，再点击重试。" IDRETRY check_window
-    busy:
-    SetErrorLevel 32
-    Abort
-  ${EndIf}
+    IntOp $1 $1 + 1
+    ${If} $1 > 50
+      IfSilent busy
+      MessageBox MB_RETRYCANCEL "请从系统托盘退出 PersonaRadar 独立版，再点击重试。" IDRETRY check_window
+      busy:
+      SetErrorLevel 32
+      Abort
+    ${EndIf}
+    Sleep 300
+  ${Loop}
 !macroend
 Function .onInit
   ${IfNot} ${RunningX64}

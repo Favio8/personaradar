@@ -119,6 +119,17 @@ impl Runtime {
             .map(str::to_string)
             .ok_or_else(|| "工作台仍在启动".to_string())
     }
+
+    #[allow(dead_code)]
+    pub fn supervisor_pid(&self) -> Option<u32> {
+        let mut child = self.child.lock().ok()?;
+        let process = child.as_mut()?;
+        if process.try_wait().ok()?.is_none() {
+            Some(process.id())
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
