@@ -428,7 +428,12 @@ def test_parse_rss_entry_drops_javascript_and_loopback_links() -> None:
 def _stub_public_http(monkeypatch: Any, response: httpx.Response) -> None:
     monkeypatch.setattr("app.services.news_rss.assert_public_http_url", lambda url, **_kwargs: url)
     monkeypatch.setattr("app.services.safe_http.assert_public_http_url", lambda url, **_kwargs: url)
-    monkeypatch.setattr(httpx, "get", lambda *_args, **_kwargs: response)
+    monkeypatch.setattr(
+        "app.services.safe_http._client",
+        lambda timeout: httpx.Client(
+            transport=httpx.MockTransport(lambda _request: response), timeout=timeout
+        ),
+    )
 
 
 def test_rss_fetch_skips_duplicate_guid(monkeypatch: Any) -> None:
@@ -471,14 +476,19 @@ def test_rss_fetch_rejects_html_landing_page(monkeypatch: Any) -> None:
         b'<!DOCTYPE html>\n<html lang="zh-CN"><head><title>data service</title>'
         b"<style>*{box-sizing:border-box}</style></head><body>no rss</body></html>"
     )
-    request = httpx.Request("GET", "https://example.com/landing")
-    response = httpx.Response(
-        200,
-        content=html,
-        headers={"content-type": "text/html; charset=utf-8"},
-        request=request,
+    def site(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rss":
+            return httpx.Response(302, headers={"location": "/landing"})
+        return httpx.Response(
+            200, content=html, headers={"content-type": "text/html; charset=utf-8"}
+        )
+
+    monkeypatch.setattr("app.services.news_rss.assert_public_http_url", lambda url, **_kwargs: url)
+    monkeypatch.setattr("app.services.safe_http.assert_public_http_url", lambda url, **_kwargs: url)
+    monkeypatch.setattr(
+        "app.services.safe_http._client",
+        lambda timeout: httpx.Client(transport=httpx.MockTransport(site), timeout=timeout),
     )
-    _stub_public_http(monkeypatch, response)
     try:
         NewsRssService("test-agent").fetch_feed("https://example.com/rss")
         raise AssertionError("expected NewsRssError")

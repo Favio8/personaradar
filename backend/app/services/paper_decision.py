@@ -339,6 +339,9 @@ def evaluate_paper_decision(
                         visual_pages = matched_pages
             except paper_documents.FulltextUnavailable as exc:
                 failure = str(exc)
+            except OSError as exc:
+                # A locked or full disk while caching the PDF downgrades instead of dropping it.
+                failure = f"PDF 暂时无法保存：{exc.__class__.__name__}"
         pages = visual_pages or []
         try:
             if followup_enabled:

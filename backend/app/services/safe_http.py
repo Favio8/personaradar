@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import time
+import urllib.request
 from collections.abc import Callable
 from urllib.parse import urljoin, urlparse
 
@@ -11,6 +13,7 @@ import httpx
 
 MAX_REDIRECTS = 3
 MAX_BODY_BYTES = 2 * 1024 * 1024
+TOTAL_TIMEOUT_FACTOR = 4
 
 _BLOCKED_HOSTS = {
     "localhost",
@@ -174,6 +177,77 @@ def assert_public_http_url(url: str, *, resolve: bool = True) -> str:
     return raw
 
 
+def _client(timeout: float) -> httpx.Client:
+    """Build the outbound client. Tests replace this with a MockTransport client."""
+    return httpx.Client(timeout=timeout, follow_redirects=False)
+
+
+def _proxy_ips() -> set[str]:
+    """Addresses of configured proxies, which may legitimately be local."""
+    ips: set[str] = set()
+    for proxy in urllib.request.getproxies().values():
+        host = urlparse(proxy if "://" in proxy else f"http://{proxy}").hostname
+        if not host:
+            continue
+        try:
+            ips.update(str(info[4][0]) for info in socket.getaddrinfo(host, None))
+        except OSError:
+            continue
+    return ips
+
+
+def _assert_public_peer(response: httpx.Response) -> None:
+    """Reject a connection that DNS rebinding pointed at a private address.
+
+    The URL check resolves the host once; the HTTP client resolves it again.
+    Checking the connected peer closes that gap unless the peer is a proxy.
+    """
+    stream = response.extensions.get("network_stream")
+    if stream is None:
+        return
+    server = stream.get_extra_info("server_addr")
+    if not server:
+        return
+    try:
+        peer = ipaddress.ip_address(str(server[0]).split("%", 1)[0])
+    except ValueError:
+        return
+    if is_blocked_ip(peer) and str(peer) not in _proxy_ips():
+        raise UnsafeUrlError("不允许访问内网或本机地址")
+
+
+def _read_limited(response: httpx.Response, max_bytes: int, deadline: float) -> bytes:
+    length = response.headers.get("content-length")
+    if length and length.isdigit() and int(length) > max_bytes:
+        raise UnsafeUrlError("响应内容过大")
+    chunks: list[bytes] = []
+    size = 0
+    for chunk in response.iter_bytes():
+        size += len(chunk)
+        if size > max_bytes:
+            raise UnsafeUrlError("响应内容过大")
+        if time.monotonic() > deadline:
+            raise httpx.ReadTimeout("响应读取超时", request=response.request)
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _detached(response: httpx.Response, body: bytes) -> httpx.Response:
+    # The body is already decoded, so drop headers that describe the wire encoding.
+    headers = [
+        (key, value)
+        for key, value in response.headers.multi_items()
+        if key.lower() not in {"content-encoding", "content-length", "transfer-encoding"}
+    ]
+    return httpx.Response(
+        response.status_code,
+        headers=headers,
+        content=body,
+        request=response.request,
+        extensions={"http_version": response.extensions.get("http_version", b"HTTP/1.1")},
+    )
+
+
 def fetch_public_http(
     url: str,
     *,
@@ -183,35 +257,32 @@ def fetch_public_http(
     allow_not_modified: bool = False,
     validate_url: Callable[[str], str] | None = None,
 ) -> httpx.Response:
+    """GET a public URL with redirect, address, size and wall-clock limits.
+
+    ``timeout`` bounds each network operation and, multiplied by
+    ``TOTAL_TIMEOUT_FACTOR``, the whole request including redirects, so a
+    server that trickles bytes cannot hold a worker indefinitely.
+    """
     current = url.strip()
-    for _ in range(MAX_REDIRECTS + 1):
-        assert_public_http_url(current, resolve=True)
-        if validate_url is not None:
-            validate_url(current)
-        response = httpx.get(
-            current,
-            headers=headers,
-            timeout=timeout,
-            follow_redirects=False,
-        )
-        if allow_not_modified and response.status_code == 304:
-            return response
-        if response.is_redirect:
-            location = response.headers.get("location")
-            if not location:
-                raise UnsafeUrlError("重定向缺少 Location")
-            current = urljoin(str(response.url), location)
-            continue
-        response.raise_for_status()
-        body = response.content
-        if len(body) > max_bytes:
-            raise UnsafeUrlError("RSS 内容过大")
-        length = response.headers.get("content-length")
-        if length:
-            try:
-                if int(length) > max_bytes:
-                    raise UnsafeUrlError("RSS 内容过大")
-            except ValueError:
-                pass
-        return response
+    deadline = time.monotonic() + timeout * TOTAL_TIMEOUT_FACTOR
+    with _client(timeout) as client:
+        for _ in range(MAX_REDIRECTS + 1):
+            assert_public_http_url(current, resolve=True)
+            if validate_url is not None:
+                validate_url(current)
+            with client.stream("GET", current, headers=headers) as response:
+                _assert_public_peer(response)
+                if allow_not_modified and response.status_code == 304:
+                    return _detached(response, b"")
+                if response.is_redirect:
+                    location = response.headers.get("location")
+                    if not location:
+                        raise UnsafeUrlError("重定向缺少 Location")
+                    current = urljoin(str(response.url), location)
+                    continue
+                if response.is_error:
+                    response.read()
+                    response.raise_for_status()
+                body = _read_limited(response, max_bytes, deadline)
+                return _detached(response, body)
     raise UnsafeUrlError("重定向次数过多")

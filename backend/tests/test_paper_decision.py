@@ -137,6 +137,15 @@ def test_complete_and_missing_visuals(llm):
     assert evaluate(llm)["decision"]["tier"] == "daily_digest"
 
 
+def test_pdf_cache_os_error_downgrades_instead_of_dropping(llm):
+    load_pdf = Mock(side_effect=PermissionError("file is locked"))
+    result = evaluate(llm, load_pdf=load_pdf)
+    load_pdf.assert_called_once()
+    assert result["decision"]["tier"] == "daily_digest"
+    assert result["deliverable"]
+    assert "PermissionError" in result["downgrade_reason"]
+
+
 @pytest.mark.parametrize("tier", ["daily_digest", "discard"])
 def test_abstract_tiers(llm, tier):
     llm.assess_paper_decision.return_value["tier"] = tier
