@@ -54,11 +54,8 @@ fn mark_and_take_unacked(
     app: &AppHandle,
     expected_token: Option<&str>,
 ) -> Result<(Option<Popup>, Option<Popup>), String> {
-    let mut guard = app
-        .state::<PopupState>()
-        .0
-        .lock()
-        .map_err(|_| "无法读取提醒")?;
+    let state = app.state::<PopupState>();
+    let mut guard = state.0.lock().map_err(|_| "无法读取提醒")?;
     let mut to_ack = None;
     if let Some(item) = guard.as_mut() {
         let token_matches =
