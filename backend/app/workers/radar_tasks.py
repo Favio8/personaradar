@@ -49,7 +49,7 @@ def run_subscription_news_summary(job_id: str, attempt: str) -> None:
     from sqlalchemy import select
 
     from app.db.models import JobRun, JobStatus, NewsItem
-    from app.services.desktop_reading import summary_key
+    from app.services.desktop_reading import fetch_news_article_text, summary_key
     from app.services.jobs import mark_job_completed, mark_job_failed, mark_job_running
     from app.services.llm_service import LlmService
 
@@ -62,26 +62,51 @@ def run_subscription_news_summary(job_id: str, attempt: str) -> None:
             mark_job_failed(job, "资讯内容已更新")
             session.commit()
             return
+        title = item.title
+        rss_summary = (item.summary or "").strip()
+        article_url = item.original_url or item.url
         mark_job_running(job)
         session.commit()
         try:
-            summary = LlmService(get_settings()).summarize_subscription_news(
-                item.title, item.summary
+            settings = get_settings()
+            article_text: str | None = None
+            if article_url:
+                try:
+                    article_text = fetch_news_article_text(article_url, settings.news_user_agent)
+                except Exception:
+                    article_text = None
+            if article_text and len(article_text) >= max(360, len(rss_summary) + 120):
+                content, scope = article_text, "full_article"
+            elif rss_summary:
+                content, scope = rss_summary, "rss_excerpt"
+            elif article_text:
+                content, scope = article_text, "full_article"
+            else:
+                raise ValueError("No readable news content")
+            summary = LlmService(settings).summarize_subscription_news(
+                title, content, full_article=(scope == "full_article")
             )
             session.expire_all()
             locked = session.scalar(
                 select(NewsItem).where(NewsItem.id == item.id).with_for_update()
             )
-            if locked is None or summary_key(locked) != job.dedupe_key:
+            locked_job = session.scalar(select(JobRun).where(JobRun.id == job_id).with_for_update())
+            if locked is None or locked_job is None or summary_key(locked) != locked_job.dedupe_key:
                 raise ValueError("News source changed")
-            if job.parameters.get("attempt") == attempt:
-                locked.raw = {**locked.raw, "desktop_summary": summary}
-                mark_job_completed(job, {})
+            if locked_job.parameters.get("attempt") == attempt:
+                locked.raw = {
+                    **(locked.raw or {}),
+                    "desktop_summary": summary,
+                    "desktop_summary_scope": scope,
+                    "desktop_summary_version": 2,
+                }
+                mark_job_completed(locked_job, {"scope": scope})
                 session.commit()
         except Exception:
             session.rollback()
-            if job.parameters.get("attempt") == attempt:
-                mark_job_failed(job, "AI 摘要暂未完成，仍可阅读来源摘要")
+            locked_job = session.scalar(select(JobRun).where(JobRun.id == job_id).with_for_update())
+            if locked_job and locked_job.parameters.get("attempt") == attempt:
+                mark_job_failed(locked_job, "AI 摘要暂未完成，仍可阅读来源摘要")
                 session.commit()
 
 

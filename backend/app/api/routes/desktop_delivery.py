@@ -399,15 +399,25 @@ def set_news_topic(values: TopicUpdate, _: Local, session: Db) -> dict[str, str]
 
 @router.get("/news/{item_id}/summary")
 @router.post("/news/{item_id}/summary")
-def news_summary(item_id: int, request: Request, _: Local, session: Db) -> dict[str, object]:
+def news_summary(
+    item_id: int,
+    request: Request,
+    _: Local,
+    session: Db,
+    force: bool = False,
+) -> dict[str, object]:
     item, _feed, _state = _news_row(session, item_id)
-    summary = (item.raw or {}).get("desktop_summary")
-    if summary:
-        return {"status": "completed", "summary": summary}
+    raw = item.raw or {}
+    summary = raw.get("desktop_summary")
+    scope = raw.get("desktop_summary_scope")
+    stale = bool(summary and raw.get("desktop_summary_version") != 2)
+    if summary and (request.method == "GET" or not force):
+        return {"status": "completed", "summary": summary, "scope": scope, "stale": stale}
     key = summary_key(item)
+    article_url = item.original_url or item.url
     if request.method == "POST":
-        if not get_settings().desktop_managed or not item.summary.strip():
-            raise HTTPException(422, "这条资讯没有可用于 AI 摘要的原文摘录")
+        if not get_settings().desktop_managed or not (item.summary.strip() or article_url):
+            raise HTTPException(422, "这条资讯没有可用于 AI 摘要的原文内容")
         session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
     job = session.scalar(select(JobRun).where(JobRun.dedupe_key == key))
     now = datetime.now(UTC)
@@ -437,6 +447,25 @@ def news_summary(item_id: int, request: Request, _: Local, session: Db) -> dict[
     return {"status": "pending"}
 
 
+@router.post("/news/read-all")
+def mark_all_news_read(_: Local, session: Db) -> dict[str, int]:
+    now = datetime.now(UTC)
+    topics = get_news_topics(session)
+    count = 0
+    with closing(
+        subscribed_news(session, now=now, published_since=now - timedelta(days=30))
+    ) as rows:
+        for item, _feed, state in rows:
+            if not visible_news(item, state, topics):
+                continue
+            if state and state.read_at is not None:
+                continue
+            save_reading_state(session, "news", news_identity(item), read_at=now)
+            count += 1
+    session.commit()
+    return {"marked": count}
+
+
 @router.post("/news/{item_id}/introduction")
 def news_introduction(item_id: int, _: Local, session: Db) -> dict[str, str | None]:
     item, _feed, _state = _news_row(session, item_id)
@@ -448,6 +477,36 @@ def news_introduction(item_id: int, _: Local, session: Db) -> dict[str, str | No
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         raise HTTPException(502, "暂时无法读取原文简介，可以打开原文查看。") from exc
     return {"introduction": introduction}
+
+
+@router.post("/papers/read-all")
+def mark_all_papers_read(
+    principal: Local,
+    session: Db,
+    recent_days: int | None = Query(default=None, ge=1, le=30),
+) -> dict[str, int]:
+    from app.services.desktop_reading import recent_paper_cutoff
+
+    now = datetime.now(UTC)
+    conditions = [
+        MemberRecommendation.status == "pushed",
+        MemberProfile.open_id == principal.open_id,
+    ]
+    if recent_days is not None:
+        cutoff = recent_paper_cutoff(recent_days, get_settings().schedule_timezone)
+        delivery_date = func.coalesce(
+            MemberRecommendation.pushed_at, MemberRecommendation.recommended_at
+        )
+        conditions.append(delivery_date >= cutoff)
+    rec_ids = list(
+        session.scalars(
+            select(MemberRecommendation.id).join(MemberProfile).where(*conditions)
+        )
+    )
+    for rec_id in rec_ids:
+        save_reading_state(session, "papers", str(rec_id), read_at=now)
+    session.commit()
+    return {"marked": len(rec_ids)}
 
 
 @router.put("/papers/{recommendation_id}/reading")

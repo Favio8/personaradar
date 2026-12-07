@@ -390,6 +390,8 @@ export default function RadarFeedPage() {
       <Tabs activeKey={tab} onChange={key => setParams(key === 'papers' ? {} : { tab: key })} items={[
         { key: 'papers', label: '论文推荐', children: <PortalPapersPage embedded
           initialFeed={managed && tab === 'papers' && !prefs.isPending}
+          defaultReadState={managed ? 'unread' : 'all'}
+          onOpenHistory={managed ? () => setParams({ tab: 'history' }) : undefined}
           recentDays={managed ? prefs.data?.preferences?.paper_history_days ?? 7 : undefined} emptyHint={
           scan.data?.phases.papers.published === 0 ? (
             scan.data.phases.papers.candidates
@@ -397,7 +399,7 @@ export default function RadarFeedPage() {
               : '本轮没有取得候选论文。可扩大检索范围，或稍后重试来源。'
           ) : managed && !!(prefs.data?.preferences?.paper_history_days ?? 7) ? '近期暂无新的论文推荐，可查看推送历史。' : undefined
         } /> },
-        ...(managed ? [{ key: 'history', label: '推送历史', children: <PortalPapersPage embedded directions={prefs.data?.directions ?? []} /> }] : []),
+        ...(managed ? [{ key: 'history', label: '推送历史', children: <PortalPapersPage embedded defaultReadState="all" directions={prefs.data?.directions ?? []} /> }] : []),
         { key: 'news', label: '研究资讯', children: managed ? <SubscriptionNews /> : <PortalNewsPage embedded /> },
       ]} />
     </div>

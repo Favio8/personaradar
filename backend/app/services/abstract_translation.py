@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.db.models import JobRun, JobStatus, Paper
 from app.services.jobs import create_job, mark_job_completed, mark_job_failed, mark_job_running
-from app.services.llm_service import LlmService
+from app.services.llm_service import LlmService, LlmUnavailableError
 from app.services.single_user import LOCAL_CHAT
 
 logger = logging.getLogger(__name__)
@@ -156,12 +156,22 @@ def run_translation(session: Session, settings: Settings, job_id: str, attempt: 
     session.commit()
 
     translation = None
+    failure_message = MODEL_ERROR
     try:
         model = LlmService(settings)
         parts = translation_parts(source)
         translation = "\n\n".join(model.translate_abstract_part(part) for part in parts)
+    except LlmUnavailableError as exc:
+        logger.warning("Abstract translation unavailable job=%s error=%s", job_id, exc)
+        failure_message = MODEL_ERROR
     except Exception as exc:
-        logger.warning("Abstract translation failed job=%s error=%s", job_id, type(exc).__name__)
+        logger.warning(
+            "Abstract translation failed job=%s error=%s detail=%s",
+            job_id,
+            type(exc).__name__,
+            exc,
+        )
+        failure_message = "中文翻译未完成：模型未能生成有效中文译文，请重试。"
 
     current = _locked_attempt(session, job_id, attempt)
     if not current or current.status != JobStatus.RUNNING:
@@ -169,5 +179,5 @@ def run_translation(session: Session, settings: Settings, job_id: str, attempt: 
     if translation:
         mark_job_completed(current, {"translation": translation})
     else:
-        mark_job_failed(current, MODEL_ERROR)
+        mark_job_failed(current, failure_message)
     session.commit()

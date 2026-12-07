@@ -243,7 +243,7 @@ test('saved news can be read while its background services are unavailable', asy
   await page.getByRole('button', { name: '查看完整摘要' }).click()
   const detail = page.getByRole('dialog')
   await expect(detail).toContainText(item.summary)
-  await expect(detail.getByRole('button', { name: '生成 AI 简摘' })).toBeDisabled()
+  await expect(detail.getByRole('button', { name: '生成 AI 全文速览' })).toBeDisabled()
 })
 
 test('paper history skips the homepage cutoff', async ({ page }) => {
@@ -252,9 +252,12 @@ test('paper history skips the homepage cutoff', async ({ page }) => {
   await page.goto('/')
   const homepage = await sample
   expect(new URL(homepage.url()).searchParams.get('status')).toBe('pushed')
+  expect(new URL(homepage.url()).searchParams.get('read_state')).toBe('unread')
   const request = page.waitForRequest(request => request.url().includes('/recommendations?') && !request.url().includes('recent_days='))
   await page.getByRole('tab', { name: '推送历史' }).click()
-  expect(new URL((await request).url()).searchParams.get('status')).toBe('pushed')
+  const historyUrl = new URL((await request).url())
+  expect(historyUrl.searchParams.get('status')).toBe('pushed')
+  expect(historyUrl.searchParams.get('read_state')).toBeNull()
 })
 
 test('legacy interests can be reviewed as drafts', async ({ page }) => {

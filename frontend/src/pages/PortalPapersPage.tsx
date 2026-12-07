@@ -13,6 +13,7 @@ import {
   Modal,
   Pagination,
   Drawer,
+  Segmented,
   Select,
   Space,
   Spin,
@@ -173,10 +174,22 @@ function PaperCommentSection({
   )
 }
 
-export default function PortalPapersPage({ embedded = false, emptyHint, recentDays, directions, initialFeed }: {
-  embedded?: boolean; emptyHint?: string; recentDays?: number
+export default function PortalPapersPage({
+  embedded = false,
+  emptyHint,
+  recentDays,
+  directions,
+  initialFeed,
+  defaultReadState = 'all',
+  onOpenHistory,
+}: {
+  embedded?: boolean
+  emptyHint?: string
+  recentDays?: number
   directions?: { direction_id: number; name: string }[]
   initialFeed?: boolean
+  defaultReadState?: 'all' | 'unread' | 'read'
+  onOpenHistory?: () => void
 }) {
   const [searchParams, setSearchParams] = useSearchParams()
   const [libraryPaper, setLibraryPaper] = useState<number | null>(null)
@@ -201,6 +214,7 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
   const [reading, setReading] = useState<{ title: string; url: string } | null>(null)
   const [auditRecId, setAuditRecId] = useState<number | null>(null)
   const [tierFilter, setTierFilter] = useState<'all' | 'must_read' | 'visual' | 'downgraded'>('all')
+  const [readState, setReadState] = useState<'all' | 'unread' | 'read'>(defaultReadState)
   const [abstractPaper, setAbstractPaper] = useState<PortalRecommendation | null>(null)
   const [zoteroPaper, setZoteroPaper] = useState<{
     id: number; recommendationId: number; title: string; retryKey?: string
@@ -247,6 +261,7 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
   const focused = Number.isSafeInteger(linkedRecommendation) && linkedRecommendation > 0
   if (focused) params.set('recommendation_id', String(linkedRecommendation))
   if (!focused && recentDays) params.set('recent_days', String(recentDays))
+  if (!focused && embedded && readState !== 'all') params.set('read_state', readState)
   if (!focused && direction) params.set('direction_id', String(direction))
   if (filters.chatId) params.set('chat_id', filters.chatId)
   if (filters.q) params.set('q', filters.q)
@@ -265,12 +280,40 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
   useEffect(() => {
     if (initialFeed && !listQuery.isPending) finishStartupPreview()
   }, [initialFeed, listQuery.isPending])
-  const readingState = useMutation({ mutationFn: ({ id, read }: { id: number; read: boolean }) =>
-    api(`/api/member/radar/delivery/papers/${id}/reading`, { method: 'PUT', body: JSON.stringify({ read }) }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] }),
-    onError: error => void message.error(error.message) })
+  const readingState = useMutation({
+    mutationFn: ({ id, read }: { id: number; read: boolean; deferRefresh?: boolean }) =>
+      api(`/api/member/radar/delivery/papers/${id}/reading`, { method: 'PUT', body: JSON.stringify({ read }) }),
+    onSuccess: (_, variables) => {
+      if (variables.deferRefresh) {
+        const stamp = variables.read ? new Date().toISOString() : null
+        queryClient.setQueryData<PageResult<PortalRecommendation>>(
+          ['portal-recommendations', params.toString()],
+          old => old ? {
+            ...old,
+            items: old.items.map(it => it.id === variables.id ? { ...it, read_at: stamp } : it),
+          } : old,
+        )
+      } else {
+        void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] })
+      }
+    },
+    onError: error => void message.error(error.message),
+  })
+  const markAllPapersRead = useMutation({
+    mutationFn: () => api<{ marked: number }>(
+      `/api/member/radar/delivery/papers/read-all${recentDays ? `?recent_days=${recentDays}` : ''}`,
+      { method: 'POST' },
+    ),
+    onSuccess: res => {
+      void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] })
+      void message.success(res.marked > 0 ? `已将 ${res.marked} 篇论文标为已读` : '当前没有未读论文')
+    },
+    onError: error => void message.error(error.message),
+  })
   const markRead = (item: PortalRecommendation) => {
-    if (embedded && !item.read_at && 'read_at' in item) readingState.mutate({ id: item.id, read: true })
+    if (embedded && !item.read_at && 'read_at' in item) {
+      readingState.mutate({ id: item.id, read: true, deferRefresh: true })
+    }
   }
   const recent = exportsQuery.data?.items
   const latest = latestExportByPaper(recent ?? [])
@@ -388,6 +431,16 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
         onChange={(key) => setFilters((prev) => ({ ...prev, chatId: key, page: 1 }))}
       />}
       {embedded ? <div className="ink-paper-filters" role="search">
+        <Segmented<'unread' | 'all' | 'read'>
+          aria-label="阅读状态筛选"
+          value={readState}
+          options={[
+            { label: '未读', value: 'unread' },
+            { label: '全部', value: 'all' },
+            { label: '已读', value: 'read' },
+          ]}
+          onChange={value => { setReadState(value); setFilters(prev => ({ ...prev, page: 1 })) }}
+        />
         <Input.Search
           allowClear
           aria-label="搜索推荐论文"
@@ -404,6 +457,11 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
         {directions && <Select allowClear aria-label="按研究方向筛选" placeholder="全部研究方向" value={direction}
           options={directions.map(item => ({ label: item.name, value: item.direction_id }))}
           onChange={value => { setDirection(value); setFilters(previous => ({ ...previous, page: 1 })) }} />}
+        {listQuery.data?.items.some(item => !item.read_at && 'read_at' in item) && (
+          <Button onClick={() => markAllPapersRead.mutate()} loading={markAllPapersRead.isPending}>
+            全部标为已读
+          </Button>
+        )}
       </div> : <Card style={{ marginBottom: 16 }}>
         <Space wrap>
           <Input.Search
@@ -478,11 +536,18 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
         const auditItem = auditRecId != null ? listQuery.data.items.find(item => item.id === auditRecId) ?? null : null
         const hasActiveFilter = Boolean(filters.q || filters.range || direction || filters.channel || filters.status || tierFilter !== 'all')
         if (visibleItems.length === 0) {
+          const unreadEmpty = embedded && readState === 'unread' && !hasActiveFilter
           return (
-            <Card><Empty description={hasActiveFilter ? '当前筛选条件下没有推荐记录'
+            <Card><Empty description={unreadEmpty
+              ? '近期推荐论文已全部阅读完毕，已读论文可在「推送历史」中随时回看。'
+              : hasActiveFilter ? '当前筛选条件下没有推荐记录'
               : embedded ? emptyHint ?? '还没有论文推荐。填写研究目标即可开始扫描。' : '没有符合条件的推荐记录'}>
-              {tierFilter !== 'all' && <Button size="small" onClick={() => setTierFilter('all')}>查看全部推荐</Button>}
-              {embedded && emptyHint && tierFilter === 'all' && <Link to="/search">前往主题检索</Link>}
+              <Space wrap>
+                {unreadEmpty && <Button size="small" onClick={() => setReadState('all')}>显示全部（含已读）</Button>}
+                {unreadEmpty && onOpenHistory && <Button size="small" type="primary" onClick={onOpenHistory}>查看推送历史</Button>}
+                {tierFilter !== 'all' && <Button size="small" onClick={() => setTierFilter('all')}>查看全部推荐</Button>}
+                {embedded && emptyHint && tierFilter === 'all' && !unreadEmpty && <Link to="/search">前往主题检索</Link>}
+              </Space>
             </Empty></Card>
           )
         }
@@ -705,6 +770,7 @@ export default function PortalPapersPage({ embedded = false, emptyHint, recentDa
                     <Button size="small" type="link" icon={<LinkOutlined />} href={item.paper.url} target="_blank" rel="noreferrer" onClick={() => markRead(item)}>原文</Button>
                     {embedded && <Button size="small" onClick={() => { markRead(item); setAbstractPaper(item) }}>查看中英文摘要</Button>}
                     {embedded && item.read_at && <Button size="small" type="link" onClick={() => readingState.mutate({ id: item.id, read: false })}>标为未读</Button>}
+                    {embedded && !item.read_at && 'read_at' in item && <Button size="small" type="link" onClick={() => readingState.mutate({ id: item.id, read: true })}>标为已读</Button>}
                     {item.paper.pdf_url && (
                       <Button size="small" type="link" icon={<LinkOutlined />} href={item.paper.pdf_url} target="_blank" rel="noreferrer" onClick={() => markRead(item)}>PDF</Button>
                     )}

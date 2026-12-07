@@ -139,14 +139,20 @@ def news_payload(
 ) -> dict[str, object]:
     from app.services.safe_http import safe_article_url
 
+    raw = item.raw or {}
+    article_url = safe_article_url(item.original_url or item.url)
     return {
         "id": item.id,
         "title": item.title,
         "source": feed.name,
         "summary": item.summary,
-        "ai_summary": (item.raw or {}).get("desktop_summary"),
-        "can_summarize": bool(item.summary.strip()),
-        "url": safe_article_url(item.original_url or item.url),
+        "ai_summary": raw.get("desktop_summary"),
+        "ai_summary_scope": raw.get("desktop_summary_scope"),
+        "ai_summary_stale": bool(
+            raw.get("desktop_summary") and raw.get("desktop_summary_version") != 2
+        ),
+        "can_summarize": bool(item.summary.strip() or article_url),
+        "url": article_url,
         "published_at": item.published_at,
         "read_at": state.read_at if state else None,
         "feedback": state.feedback if state else None,
@@ -155,8 +161,41 @@ def news_payload(
 
 
 def summary_key(item: NewsItem) -> str:
-    digest = hashlib.sha256(f"{item.title}\n{item.summary}".encode()).hexdigest()
-    return f"desktop-news-summary:{item.id}:{digest}"
+    url = item.original_url or item.url or ""
+    digest = hashlib.sha256(f"{item.title}\n{item.summary}\n{url}".encode()).hexdigest()
+    return f"desktop-news-summary:v2:{item.id}:{digest}"
+
+
+def fetch_news_article_text(url: str, user_agent: str) -> str | None:
+    """Fetch and extract readable full-article text from a publisher page."""
+    import trafilatura
+
+    from app.services.lab_ingestion import parse_html
+
+    response = fetch_public_http(
+        assert_public_http_shape(url),
+        headers={"User-Agent": user_agent, "Accept": "text/html,application/xhtml+xml"},
+        timeout=12,
+        validate_url=assert_public_http_shape,
+    )
+    content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type and content_type not in ("text/html", "application/xhtml+xml"):
+        return None
+    extracted = trafilatura.extract(
+        response.text,
+        include_comments=False,
+        include_tables=False,
+        favor_precision=True,
+    )
+    if not extracted:
+        parsed = parse_html(response.text)
+        extracted = parsed.get("text") or parsed.get("description")
+    if not isinstance(extracted, str):
+        return None
+    cleaned = re.sub(r"\n{3,}", "\n\n", extracted.strip())
+    if len(cleaned) < 180:
+        return None
+    return cleaned[:6000]
 
 
 def fetch_news_introduction(url: str, user_agent: str) -> str | None:

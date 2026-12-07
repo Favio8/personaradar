@@ -161,3 +161,68 @@ def test_crossref_parse_works_survives_malformed_date_parts() -> None:
     items = source._parse_works(response)  # noqa: SLF001
     assert len(items) == 1
     assert items[0].raw["date_precision"] == "year"
+
+
+def test_translate_abstract_part_handles_latex_without_json_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.llm_service import LlmService
+
+    llm = LlmService(Settings(llm_provider="ollama", minicpm_text_model="openbmb/minicpm5-2b:2b"))
+    replies = iter(
+        [
+            "We optimize $\\mathcal{L}(\\alpha)$ with 98.4% accuracy.",
+            "我们优化了损失函数 $\\mathcal{L}(\\alpha)$，准确率达到 98.4%。",
+        ]
+    )
+    monkeypatch.setattr(llm, "_create_completion", lambda *a, **kw: next(replies))
+    translated = llm.translate_abstract_part(
+        "We optimize $\\mathcal{L}(\\alpha)$ with 98.4% accuracy."
+    )
+    assert "损失函数" in translated
+    assert "\\mathcal{L}(\\alpha)" in translated
+
+
+def test_summarize_subscription_news_enforces_chinese_and_full_article_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.llm_service import LlmService
+
+    llm = LlmService(Settings(llm_provider="ollama", minicpm_text_model="openbmb/minicpm5-2b:2b"))
+    replies = iter(
+        [
+            "OpenAI's chief scientist warned about an AI arms race.",
+            "**核心结论**：OpenAI 首席科学家呼吁为前沿 AI 设立安全停止点。\n- 担忧无序军备竞赛带来失控风险。\n- 建议建立可验证的安全边界。",
+        ]
+    )
+    monkeypatch.setattr(llm, "_create_completion", lambda *a, **kw: next(replies))
+    summary = llm.summarize_subscription_news(
+        "OpenAI chief scientist warning",
+        "Full article content " * 40,
+        full_article=True,
+    )
+    assert "核心结论" in summary
+    assert "安全停止点" in summary
+
+
+def test_fetch_news_article_text_extracts_full_html_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import desktop_reading
+
+    long_para = (
+        "OpenAI chief scientist Jakub Pachocki discussed safety thresholds and compute governance "
+        "in an extended interview covering frontier reasoning models, verification benchmarks, and "
+        "international coordination to avoid unchecked AI arms races across leading laboratories. "
+    ) * 4
+    html = f"<html><body><article><h1>Stopping Point</h1><p>{long_para}</p></article></body></html>"
+
+    class FakeResp:
+        headers = {"content-type": "text/html; charset=utf-8"}
+        text = html
+
+    monkeypatch.setattr(desktop_reading, "fetch_public_http", lambda *a, **kw: FakeResp())
+    body = desktop_reading.fetch_news_article_text("https://example.org/story", "PersonaRadar/1.0")
+    assert body is not None
+    assert "Jakub Pachocki" in body
+    assert len(body) >= 360
