@@ -2,6 +2,12 @@
 
 All notable changes to **PersonaRadar** are documented in this file.
 
+## [0.2.21] - 2026-12-07
+
+### 修复与体验升级
+- **修复点击「立即重启并安装」后窗口消失且未执行升级的根因**：移除了在 Windows 上与 `CREATE_NO_WINDOW` 冲突的 `DETACHED_PROCESS` 进程标志（该组合会导致 `powershell.exe` 静默立即退出 0 而不执行安装脚本），改用 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` 并增加启动存活检测。
+- **新增桌面原生更新安装进度窗口**：点击「立即重启并安装」后立即弹出墨朱风格的 Windows 原生安装进度窗口，实时展示「安全退出本地服务 → 解压覆盖安装（含进度条、百分比与已用时） → 安装完成并自动重启 PersonaRadar」全过程；若静默安装返回异常码则自动回退弹出图形安装向导并保留诊断日志。
+
 ## [0.2.20] - 2026-12-07
 
 ### 核心稳定性与边界条件全面加固
