@@ -15,6 +15,7 @@ ShowInstDetails show
 SetCompressor zlib
 !define APPID "cn.personaradar.standalone"
 !define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPID}"
+InstallDirRegKey HKCU "${REGKEY}" "InstallLocation"
 !define WVKEY "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\app\PersonaRadar.exe"
@@ -149,13 +150,35 @@ Section "工作台"
   IfFileExists "$INSTDIR\app.new\runtime\supervisor.py" +2 failed
   Goto failed
   IfFileExists "$INSTDIR\app\standalone-v1.tag" 0 promote
-  ClearErrors
-  Rename "$INSTDIR\app" "$INSTDIR\app.previous"
-  IfErrors failed
+  StrCpy $1 0
+  ${Do}
+    ClearErrors
+    Rename "$INSTDIR\app" "$INSTDIR\app.previous"
+    ${IfNot} ${Errors}
+      ${ExitDo}
+    ${EndIf}
+    IntOp $1 $1 + 1
+    ${If} $1 > 20
+      Goto failed
+    ${EndIf}
+    Sleep 500
+  ${Loop}
   promote:
-  ClearErrors
-  Rename "$INSTDIR\app.new" "$INSTDIR\app"
-  IfErrors rollback
+  StrCpy $1 0
+  ${Do}
+    ClearErrors
+    Rename "$INSTDIR\app.new" "$INSTDIR\app"
+    ${IfNot} ${Errors}
+      ${ExitDo}
+    ${EndIf}
+    IntOp $1 $1 + 1
+    ${If} $1 > 20
+      Goto rollback
+    ${EndIf}
+    Sleep 500
+  ${Loop}
+  IfFileExists "$INSTDIR\app.previous\standalone-v1.tag" 0 +2
+  RMDir /r "$INSTDIR\app.previous"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$DESKTOP\PersonaRadar 独立版.lnk" "$INSTDIR\app\PersonaRadar.exe"
   CreateShortcut "$SMPROGRAMS\PersonaRadar 独立版.lnk" "$INSTDIR\app\PersonaRadar.exe"
@@ -172,6 +195,8 @@ Section "工作台"
   IfFileExists "$INSTDIR\app.previous\standalone-v1.tag" 0 failed
   Rename "$INSTDIR\app.previous" "$INSTDIR\app"
   failed:
+  IfFileExists "$INSTDIR\app.new\standalone-v1.tag" 0 +2
+  RMDir /r "$INSTDIR\app.new"
   MessageBox MB_ICONSTOP "安装未完成。请确认磁盘空间充足、工作台已退出，然后重试。" /SD IDOK
   SetErrorLevel 4
   Abort

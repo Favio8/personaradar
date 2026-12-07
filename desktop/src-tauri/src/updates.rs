@@ -80,18 +80,23 @@ struct StagedInstaller {
 }
 
 #[derive(Default)]
+struct UpdateState {
+    progress: UpdateProgress,
+    staged: Option<StagedInstaller>,
+    cancel: Option<Arc<AtomicBool>>,
+    run_id: u64,
+}
+
+#[derive(Default)]
 pub struct UpdateManager {
-    progress: Mutex<UpdateProgress>,
-    staged: Mutex<Option<StagedInstaller>>,
-    cancel: Mutex<Option<Arc<AtomicBool>>>,
-    run_id: AtomicU64,
+    state: Mutex<UpdateState>,
 }
 
 impl UpdateManager {
     pub fn snapshot(&self) -> UpdateProgress {
-        self.progress
+        self.state
             .lock()
-            .map(|guard| guard.clone())
+            .map(|guard| guard.progress.clone())
             .unwrap_or_default()
     }
 
@@ -99,11 +104,10 @@ impl UpdateManager {
     where
         F: FnOnce(&mut UpdateProgress),
     {
-        if self.run_id.load(Ordering::SeqCst) != job_id {
-            return;
-        }
-        if let Ok(mut guard) = self.progress.lock() {
-            updater(&mut guard);
+        if let Ok(mut guard) = self.state.lock() {
+            if guard.run_id == job_id {
+                updater(&mut guard.progress);
+            }
         }
     }
 
@@ -122,6 +126,34 @@ impl UpdateManager {
             progress.speed_bps = None;
             progress.error = None;
         });
+    }
+
+    fn finish_ready(
+        &self,
+        job_id: u64,
+        cancel_flag: &AtomicBool,
+        staged: StagedInstaller,
+        size: u64,
+    ) -> bool {
+        if cancel_flag.load(Ordering::Relaxed) {
+            return false;
+        }
+        if let Ok(mut guard) = self.state.lock() {
+            if guard.run_id != job_id || cancel_flag.load(Ordering::Relaxed) {
+                return false;
+            }
+            let path_text = staged.path.to_string_lossy().into_owned();
+            guard.staged = Some(staged);
+            guard.progress.phase = "ready".into();
+            guard.progress.downloaded = size;
+            guard.progress.total = Some(size);
+            guard.progress.percent = Some(100.0);
+            guard.progress.speed_bps = None;
+            guard.progress.installer_path = Some(path_text);
+            guard.progress.error = None;
+            return true;
+        }
+        false
     }
 }
 
@@ -180,48 +212,86 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-#[cfg(any(windows, test))]
-fn ps_single_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+fn rename_with_retry(src: &Path, dst: &Path) -> Result<(), String> {
+    for attempt in 0..6 {
+        if dst.exists() {
+            let _ = fs::remove_file(dst);
+        }
+        match fs::rename(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(_) if attempt < 5 => std::thread::sleep(Duration::from_millis(200)),
+            Err(_) => return Err("无法保存已验证的安装包".into()),
+        }
+    }
+    Err("无法保存已验证的安装包".into())
 }
 
 #[cfg(any(windows, test))]
-fn build_windows_update_script(
-    app_pid: u32,
-    supervisor_pid: Option<u32>,
-    installer_path: &Path,
-    relaunch_exe: &Path,
-) -> String {
+fn derive_install_dir(relaunch_exe: &Path) -> Option<PathBuf> {
+    let app_dir = relaunch_exe.parent()?;
+    if app_dir.file_name().and_then(|n| n.to_str()) == Some("app") {
+        app_dir.parent().map(Path::to_path_buf)
+    } else {
+        None
+    }
+}
+
+#[cfg(any(windows, test))]
+fn build_windows_update_script(app_pid: u32, supervisor_pid: Option<u32>) -> String {
     let sup_pid = supervisor_pid.unwrap_or(0);
-    let installer = ps_single_quote(&installer_path.to_string_lossy());
-    let relaunch = ps_single_quote(&relaunch_exe.to_string_lossy());
     format!(
         concat!(
-            "$ErrorActionPreference = 'SilentlyContinue'\r\n",
+            "$ErrorActionPreference = 'Continue'\r\n",
             "$appPid = {app_pid}\r\n",
             "$supPid = {sup_pid}\r\n",
-            "$installer = {installer}\r\n",
-            "$relaunch = {relaunch}\r\n",
-            "if ($appPid -gt 0) {{ Wait-Process -Id $appPid -Timeout 30 }}\r\n",
-            "if ($supPid -gt 0) {{ Wait-Process -Id $supPid -Timeout 45 }}\r\n",
-            "Start-Sleep -Milliseconds 1000\r\n",
-            "$proc = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru -Wait\r\n",
-            "if ($proc -and $proc.ExitCode -eq 0) {{\r\n",
-            "  if (Test-Path -LiteralPath $relaunch) {{\r\n",
+            "$installer = $env:PR_INSTALLER\r\n",
+            "$relaunch = $env:PR_RELAUNCH\r\n",
+            "$installDir = $env:PR_INSTALL_DIR\r\n",
+            "$logPath = $env:PR_UPDATE_LOG\r\n",
+            "function Write-Log([string]$msg) {{\r\n",
+            "  if ($logPath) {{\r\n",
+            "    try {{ Add-Content -LiteralPath $logPath -Value \"$(Get-Date -Format 's') $msg\" -Encoding UTF8 }} catch {{}}\r\n",
+            "  }}\r\n",
+            "}}\r\n",
+            "Write-Log \"Start update handoff appPid=$appPid supPid=$supPid\"\r\n",
+            "if ($appPid -gt 0) {{ try {{ Wait-Process -Id $appPid -Timeout 30 -ErrorAction SilentlyContinue }} catch {{}} }}\r\n",
+            "if ($supPid -gt 0) {{ try {{ Wait-Process -Id $supPid -Timeout 90 -ErrorAction SilentlyContinue }} catch {{}} }}\r\n",
+            "Start-Sleep -Milliseconds 1200\r\n",
+            "$nsisArgs = if ($installDir) {{ \"/S /D=$installDir\" }} else {{ '/S' }}\r\n",
+            "Write-Log \"Running silent installer args=$nsisArgs\"\r\n",
+            "$proc = Start-Process -FilePath $installer -ArgumentList $nsisArgs -PassThru -Wait\r\n",
+            "$exitCode = if ($proc) {{ $proc.ExitCode }} else {{ -1 }}\r\n",
+            "Write-Log \"Silent installer exited with code=$exitCode\"\r\n",
+            "if ($exitCode -eq 0) {{\r\n",
+            "  if ($relaunch -and (Test-Path -LiteralPath $relaunch)) {{\r\n",
             "    Start-Process -FilePath $relaunch\r\n",
             "  }} else {{\r\n",
             "    $fallback = Join-Path $env:LOCALAPPDATA 'Programs\\PersonaRadar Studio\\app\\PersonaRadar.exe'\r\n",
             "    if (Test-Path -LiteralPath $fallback) {{ Start-Process -FilePath $fallback }}\r\n",
             "  }}\r\n",
             "}} else {{\r\n",
+            "  Write-Log 'Silent upgrade failed; launching interactive installer fallback'\r\n",
             "  Start-Process -FilePath $installer\r\n",
             "}}\r\n"
         ),
         app_pid = app_pid,
         sup_pid = sup_pid,
-        installer = installer,
-        relaunch = relaunch,
     )
+}
+
+#[cfg(windows)]
+fn powershell_executable() -> PathBuf {
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let candidate = PathBuf::from(root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from("powershell.exe")
 }
 
 fn release_tag(url: &Url) -> Option<String> {
@@ -533,23 +603,14 @@ async fn download_update_job(
         if let Ok(actual) = existing_hash {
             if actual.eq_ignore_ascii_case(&expected) {
                 let size = fs::metadata(&target_path).map(|m| m.len()).unwrap_or(0);
-                if let Ok(mut staged) = manager.staged.lock() {
-                    *staged = Some(StagedInstaller {
-                        tag: tag.clone(),
-                        path: target_path.clone(),
-                        sha256: expected.clone(),
-                    });
+                let staged = StagedInstaller {
+                    tag: tag.clone(),
+                    path: target_path.clone(),
+                    sha256: expected.clone(),
+                };
+                if manager.finish_ready(job_id, &cancel_flag, staged, size) {
+                    cleanup_stale_update_dirs(&updates_root, &tag);
                 }
-                manager.update_if_current(job_id, |progress| {
-                    progress.phase = "ready".into();
-                    progress.downloaded = size;
-                    progress.total = Some(size);
-                    progress.percent = Some(100.0);
-                    progress.speed_bps = None;
-                    progress.installer_path = Some(target_path.to_string_lossy().into_owned());
-                    progress.error = None;
-                });
-                cleanup_stale_update_dirs(&updates_root, &tag);
                 return Ok(());
             }
         }
@@ -675,28 +736,19 @@ async fn download_update_job(
         return Err("安装包 SHA-256 校验失败，请重新下载。".into());
     }
 
-    if target_path.exists() {
-        let _ = fs::remove_file(&target_path);
+    if let Err(err) = rename_with_retry(&pending, &target_path) {
+        let _ = fs::remove_file(&pending);
+        return Err(err);
     }
-    fs::rename(&pending, &target_path).map_err(|_| "无法保存已验证的安装包")?;
 
-    if let Ok(mut staged) = manager.staged.lock() {
-        *staged = Some(StagedInstaller {
-            tag: tag.clone(),
-            path: target_path.clone(),
-            sha256: expected,
-        });
+    let staged = StagedInstaller {
+        tag: tag.clone(),
+        path: target_path.clone(),
+        sha256: expected,
+    };
+    if manager.finish_ready(job_id, &cancel_flag, staged, downloaded) {
+        cleanup_stale_update_dirs(&updates_root, &tag);
     }
-    manager.update_if_current(job_id, |progress| {
-        progress.phase = "ready".into();
-        progress.downloaded = downloaded;
-        progress.total = Some(downloaded);
-        progress.percent = Some(100.0);
-        progress.speed_bps = None;
-        progress.installer_path = Some(target_path.to_string_lossy().into_owned());
-        progress.error = None;
-    });
-    cleanup_stale_update_dirs(&updates_root, &tag);
     Ok(())
 }
 
@@ -738,45 +790,36 @@ pub async fn desktop_start_update(
     let version_str = format_version(version);
     let manager = app.state::<UpdateManager>();
 
-    {
-        let current = manager
-            .progress
-            .lock()
-            .map_err(|_| "更新状态暂不可用")?;
+    let (job_id, flag, initial) = {
+        let mut guard = manager.state.lock().map_err(|_| "更新状态暂不可用")?;
         if matches!(
-            current.phase.as_str(),
+            guard.progress.phase.as_str(),
             "preparing" | "downloading" | "verifying"
-        ) && current.tag.as_deref() == Some(tag.as_str())
+        ) && guard.progress.tag.as_deref() == Some(tag.as_str())
         {
-            return Ok(current.clone());
+            return Ok(guard.progress.clone());
         }
-        if current.phase == "installing" {
+        if guard.progress.phase == "installing" {
             return Err("正在安装更新，请稍候。".into());
         }
-        if current.phase == "ready" && current.tag.as_deref() == Some(tag.as_str()) {
-            let ready = manager
+        if guard.progress.phase == "ready"
+            && guard.progress.tag.as_deref() == Some(tag.as_str())
+            && guard
                 .staged
-                .lock()
-                .ok()
-                .and_then(|s| s.clone())
-                .is_some_and(|s| s.tag == tag && s.path.is_file());
-            if ready {
-                return Ok(current.clone());
-            }
+                .as_ref()
+                .is_some_and(|s| s.tag == tag && s.path.is_file())
+        {
+            return Ok(guard.progress.clone());
         }
-    }
 
-    if let Ok(mut cancel_guard) = manager.cancel.lock() {
-        if let Some(prev) = cancel_guard.take() {
+        if let Some(prev) = guard.cancel.take() {
             prev.store(true, Ordering::SeqCst);
         }
         let flag = Arc::new(AtomicBool::new(false));
-        *cancel_guard = Some(flag.clone());
-
-        if let Ok(mut staged) = manager.staged.lock() {
-            *staged = None;
-        }
-        let job_id = manager.run_id.fetch_add(1, Ordering::SeqCst) + 1;
+        guard.cancel = Some(flag.clone());
+        guard.staged = None;
+        guard.run_id = guard.run_id.saturating_add(1);
+        let job_id = guard.run_id;
         let initial = UpdateProgress {
             phase: "preparing".into(),
             tag: Some(tag.clone()),
@@ -788,42 +831,35 @@ pub async fn desktop_start_update(
             installer_path: None,
             error: None,
         };
-        if let Ok(mut guard) = manager.progress.lock() {
-            *guard = initial.clone();
+        guard.progress = initial.clone();
+        (job_id, flag, initial)
+    };
+
+    let task_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = download_update_job(task_app.clone(), tag, version, job_id, flag).await {
+            task_app.state::<UpdateManager>().set_error(job_id, err);
         }
-
-        let task_app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Err(err) =
-                download_update_job(task_app.clone(), tag, version, job_id, flag).await
-            {
-                task_app.state::<UpdateManager>().set_error(job_id, err);
-            }
-        });
-        return Ok(initial);
-    }
-
-    Err("无法启动更新下载".into())
+    });
+    Ok(initial)
 }
 
 #[tauri::command]
 pub fn desktop_cancel_update(state: tauri::State<'_, UpdateManager>) -> UpdateProgress {
-    if let Ok(mut cancel_guard) = state.cancel.lock() {
-        if let Some(flag) = cancel_guard.take() {
+    if let Ok(mut guard) = state.state.lock() {
+        if let Some(flag) = guard.cancel.take() {
             flag.store(true, Ordering::SeqCst);
         }
-    }
-    state.run_id.fetch_add(1, Ordering::SeqCst);
-    if let Ok(mut guard) = state.progress.lock() {
+        guard.run_id = guard.run_id.saturating_add(1);
         if matches!(
-            guard.phase.as_str(),
+            guard.progress.phase.as_str(),
             "preparing" | "downloading" | "verifying"
         ) {
-            guard.phase = "cancelled".into();
-            guard.speed_bps = None;
-            guard.error = None;
+            guard.progress.phase = "cancelled".into();
+            guard.progress.speed_bps = None;
+            guard.progress.error = None;
         }
-        return guard.clone();
+        return guard.progress.clone();
     }
     UpdateProgress::default()
 }
@@ -831,99 +867,130 @@ pub fn desktop_cancel_update(state: tauri::State<'_, UpdateManager>) -> UpdatePr
 #[tauri::command]
 pub async fn desktop_install_update(app: tauri::AppHandle) -> Result<(), String> {
     let manager = app.state::<UpdateManager>();
-    let staged = manager
-        .staged
-        .lock()
-        .map_err(|_| "无法读取安装包状态")?
-        .clone()
-        .ok_or("尚未下载完成安装包，请先下载更新。")?;
-
-    if !staged.path.is_file() {
-        return Err("安装包文件不存在，请重新下载。".into());
-    }
+    let staged = {
+        let mut guard = manager.state.lock().map_err(|_| "无法读取安装包状态")?;
+        if guard.progress.phase == "installing" {
+            return Err("正在启动安装程序，请勿重复点击。".into());
+        }
+        let staged = guard
+            .staged
+            .clone()
+            .ok_or("尚未下载完成安装包，请先下载更新。")?;
+        if !staged.path.is_file() {
+            guard.staged = None;
+            guard.progress.phase = "error".into();
+            guard.progress.error = Some("安装包文件不存在，请重新下载。".into());
+            return Err("安装包文件不存在，请重新下载。".into());
+        }
+        guard.progress.phase = "installing".into();
+        guard.progress.speed_bps = None;
+        guard.progress.error = None;
+        staged
+    };
 
     let verify_path = staged.path.clone();
-    let actual_hash = tauri::async_runtime::spawn_blocking(move || sha256_file(&verify_path))
+    let actual_hash = match tauri::async_runtime::spawn_blocking(move || sha256_file(&verify_path))
         .await
-        .map_err(|_| "校验任务异常中断")??;
-    if !actual_hash.eq_ignore_ascii_case(&staged.sha256) {
-        if let Ok(mut guard) = manager.staged.lock() {
-            *guard = None;
+        .map_err(|_| "校验任务异常中断".to_string())
+        .and_then(|res| res)
+    {
+        Ok(hash) => hash,
+        Err(err) => {
+            if let Ok(mut guard) = manager.state.lock() {
+                guard.progress.phase = "ready".into();
+                guard.progress.error = Some(err.clone());
+            }
+            return Err(err);
         }
-        if let Ok(mut guard) = manager.progress.lock() {
-            guard.phase = "error".into();
-            guard.error = Some("安装包完整性校验失败，请重新下载。".into());
+    };
+
+    if !actual_hash.eq_ignore_ascii_case(&staged.sha256) {
+        if let Ok(mut guard) = manager.state.lock() {
+            guard.staged = None;
+            guard.progress.phase = "error".into();
+            guard.progress.error = Some("安装包完整性校验失败，请重新下载。".into());
         }
         return Err("安装包完整性校验失败，请重新下载。".into());
     }
 
-    if let Ok(mut guard) = manager.progress.lock() {
-        guard.phase = "installing".into();
-        guard.speed_bps = None;
-        guard.error = None;
+    let launch_result: Result<(), String> = (|| {
+        #[cfg(windows)]
+        {
+            let app_pid = std::process::id();
+            let supervisor_pid = app.state::<crate::runtime::Runtime>().supervisor_pid();
+            let relaunch_exe = std::env::current_exe().map_err(|_| "无法定位当前程序路径")?;
+            let install_dir = derive_install_dir(&relaunch_exe);
+            let updates_root = app
+                .path()
+                .app_local_data_dir()
+                .map_err(|_| "无法定位应用数据目录")?
+                .join("updates");
+            fs::create_dir_all(&updates_root).map_err(|_| "无法准备更新脚本目录")?;
+            let script_path = updates_root.join("apply-update.ps1");
+            let log_path = updates_root.join("apply-update.log");
+            let script = build_windows_update_script(app_pid, supervisor_pid);
+            let mut bytes = vec![0xEF, 0xBB, 0xBF];
+            bytes.extend_from_slice(script.as_bytes());
+            fs::write(&script_path, bytes).map_err(|_| "无法写入自动安装脚本")?;
+
+            let mut cmd = Command::new(powershell_executable());
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&script_path)
+            .env("PR_INSTALLER", &staged.path)
+            .env("PR_RELAUNCH", &relaunch_exe)
+            .env("PR_UPDATE_LOG", &log_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x08000000 | 0x00000008);
+            if let Some(dir) = install_dir {
+                cmd.env("PR_INSTALL_DIR", dir);
+            }
+            cmd.spawn()
+                .map_err(|_| "无法启动安装程序，请尝试打开所在目录手动安装")?;
+
+            let exit_handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                exit_handle.exit(0);
+            });
+            Ok(())
+        }
+
+        #[cfg(not(windows))]
+        {
+            tauri_plugin_opener::reveal_item_in_dir(&staged.path)
+                .map_err(|_| "安装包已就绪，请手动运行安装程序".into())
+        }
+    })();
+
+    if let Err(err) = launch_result {
+        if let Ok(mut guard) = manager.state.lock() {
+            guard.progress.phase = "ready".into();
+            guard.progress.error = Some(err.clone());
+        }
+        return Err(err);
     }
 
-    #[cfg(windows)]
-    {
-        let app_pid = std::process::id();
-        let supervisor_pid = app.state::<crate::runtime::Runtime>().supervisor_pid();
-        let relaunch_exe = std::env::current_exe().map_err(|_| "无法定位当前程序路径")?;
-        let updates_root = app
-            .path()
-            .app_local_data_dir()
-            .map_err(|_| "无法定位应用数据目录")?
-            .join("updates");
-        fs::create_dir_all(&updates_root).map_err(|_| "无法准备更新脚本目录")?;
-        let script_path = updates_root.join("apply-update.ps1");
-        let script = build_windows_update_script(
-            app_pid,
-            supervisor_pid,
-            &staged.path,
-            &relaunch_exe,
-        );
-        let mut bytes = vec![0xEF, 0xBB, 0xBF];
-        bytes.extend_from_slice(script.as_bytes());
-        fs::write(&script_path, bytes).map_err(|_| "无法写入自动安装脚本")?;
-
-        let mut cmd = Command::new("powershell.exe");
-        cmd.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-        ])
-        .arg(&script_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(0x08000000 | 0x00000008);
-        cmd.spawn().map_err(|_| "无法启动安装程序，请尝试打开所在目录手动安装")?;
-
-        let exit_handle = app.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            exit_handle.exit(0);
-        });
-        Ok(())
-    }
-
-    #[cfg(not(windows))]
-    {
-        tauri_plugin_opener::reveal_item_in_dir(&staged.path)
-            .map_err(|_| "安装包已就绪，请手动运行安装程序".into())
-    }
+    Ok(())
 }
 
 #[tauri::command]
 pub fn desktop_reveal_update(app: tauri::AppHandle) -> Result<(), String> {
     let staged = app
         .state::<UpdateManager>()
-        .staged
+        .state
         .lock()
         .map_err(|_| "无法读取安装包状态")?
+        .staged
         .clone()
         .ok_or("尚未找到已下载的安装包")?;
     if !staged.path.is_file() {
@@ -994,17 +1061,42 @@ mod tests {
         assert_eq!(compute_percent(100, Some(0)), None);
         assert_eq!(compute_percent(100, None), None);
 
-        let script = build_windows_update_script(
-            4242,
-            Some(9001),
-            Path::new(r"C:\Users\O'Brien\updates\PersonaRadar-0.2.19-Windows-x64-Setup.exe"),
-            Path::new(r"C:\Users\O'Brien\PersonaRadar Studio\app\PersonaRadar.exe"),
-        );
+        let script = build_windows_update_script(4242, Some(9001));
         assert!(script.contains("$appPid = 4242"));
         assert!(script.contains("$supPid = 9001"));
-        assert!(script.contains("O''Brien"));
-        assert!(script.contains("-ArgumentList '/S'"));
-        assert!(script.contains("Wait-Process -Id $supPid"));
+        assert!(script.contains("$env:PR_INSTALLER"));
+        assert!(script.contains("$env:PR_INSTALL_DIR"));
+        assert!(script.contains("Wait-Process -Id $supPid -Timeout 90"));
+
+        let derived = derive_install_dir(Path::new(
+            r"D:\Apps\PersonaRadar Studio\app\PersonaRadar.exe",
+        ));
+        assert_eq!(
+            derived.as_deref(),
+            Some(Path::new(r"D:\Apps\PersonaRadar Studio"))
+        );
+        assert!(derive_install_dir(Path::new(r"D:\Custom\PersonaRadar.exe")).is_none());
+    }
+
+    #[test]
+    fn finish_ready_rejects_superseded_or_cancelled_jobs() {
+        let manager = UpdateManager::default();
+        {
+            let mut guard = manager.state.lock().unwrap();
+            guard.run_id = 2;
+        }
+        let cancel = AtomicBool::new(false);
+        let staged = StagedInstaller {
+            tag: "v0.2.19".into(),
+            path: PathBuf::from("a.exe"),
+            sha256: "a".repeat(64),
+        };
+        assert!(!manager.finish_ready(1, &cancel, staged.clone(), 100));
+        cancel.store(true, Ordering::Relaxed);
+        assert!(!manager.finish_ready(2, &cancel, staged.clone(), 100));
+        cancel.store(false, Ordering::Relaxed);
+        assert!(manager.finish_ready(2, &cancel, staged, 100));
+        assert_eq!(manager.snapshot().phase, "ready");
     }
 
     #[tokio::test]

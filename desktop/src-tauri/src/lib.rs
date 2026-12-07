@@ -77,8 +77,10 @@ fn open_main(app: &AppHandle) {
 
 pub fn run() -> tauri::Result<()> {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            open_main(app)
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !args.iter().any(|arg| arg == "--autostart") {
+                open_main(app);
+            }
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -122,9 +124,11 @@ pub fn run() -> tauri::Result<()> {
                     let area = monitor.work_area();
                     let width = (area.size.width as f64 * 0.77).round() as u32;
                     let height = (area.size.height as f64 * 0.84).round() as u32;
-                    window.set_min_size(Some(tauri::PhysicalSize::new(
-                        width.min((720.0 * monitor.scale_factor()) as u32),
-                        height.min((480.0 * monitor.scale_factor()) as u32),
+                    let logical_width = area.size.width as f64 / monitor.scale_factor();
+                    let logical_height = area.size.height as f64 / monitor.scale_factor();
+                    window.set_min_size(Some(tauri::LogicalSize::new(
+                        720.0_f64.min(logical_width * 0.77),
+                        480.0_f64.min(logical_height * 0.84),
                     )))?;
                     window.set_size(tauri::PhysicalSize::new(width, height))?;
                     let frame = window.outer_size()?;

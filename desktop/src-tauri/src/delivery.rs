@@ -28,10 +28,48 @@ pub struct Popup {
     lease_token: String,
     #[serde(skip_serializing)]
     notice_ids: Vec<i64>,
+    #[serde(skip_serializing)]
+    acked: bool,
 }
 
 #[derive(Default)]
 pub struct PopupState(Mutex<Option<Popup>>);
+
+fn spawn_acknowledge(app: &AppHandle, popup: &Popup) {
+    let target = app.clone();
+    let token = popup.lease_token.clone();
+    let ids = popup.notice_ids.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Ok(client) = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(6))
+            .build()
+        {
+            acknowledge(&client, &target, &token, &ids).await;
+        }
+    });
+}
+
+fn mark_and_take_unacked(
+    app: &AppHandle,
+    expected_token: Option<&str>,
+) -> Result<(Option<Popup>, Option<Popup>), String> {
+    let mut guard = app
+        .state::<PopupState>()
+        .0
+        .lock()
+        .map_err(|_| "无法读取提醒")?;
+    let mut to_ack = None;
+    if let Some(item) = guard.as_mut() {
+        let token_matches =
+            expected_token.is_none() || expected_token == Some(item.lease_token.as_str());
+        if token_matches && !item.acked {
+            item.acked = true;
+            to_ack = Some(item.clone());
+        }
+    }
+    Ok((guard.clone(), to_ack))
+}
 
 #[tauri::command]
 pub fn desktop_delivery_popup(
@@ -43,40 +81,39 @@ pub fn desktop_delivery_popup(
         return Err("该操作仅适用于桌面提醒".into());
     }
     let app = window.app_handle();
-    let payload = app
-        .state::<PopupState>()
-        .0
-        .lock()
-        .map_err(|_| "无法读取提醒")?
-        .clone();
-    match action.as_deref() {
-        None => {}
-        Some("close") => window.hide().map_err(|_| "无法关闭提醒")?,
+    let payload = match action.as_deref() {
+        None => app
+            .state::<PopupState>()
+            .0
+            .lock()
+            .map_err(|_| "无法读取提醒")?
+            .clone(),
+        Some("close") => {
+            window.hide().map_err(|_| "无法关闭提醒")?;
+            let (payload, to_ack) = mark_and_take_unacked(app, lease_token.as_deref())?;
+            if let Some(popup) = to_ack {
+                spawn_acknowledge(app, &popup);
+            }
+            payload
+        }
         Some("open") => {
             window.hide().map_err(|_| "无法关闭提醒")?;
+            let (payload, to_ack) = mark_and_take_unacked(app, lease_token.as_deref())?;
+            if let Some(popup) = to_ack {
+                spawn_acknowledge(app, &popup);
+            }
             open_inbox(app, payload.as_ref().and_then(|item| item.target));
+            payload
         }
         Some("shown") => {
-            if let Some(popup) = payload.as_ref().filter(|item| {
-                lease_token.as_deref() == Some(item.lease_token.as_str())
-                    && window.is_visible().unwrap_or(false)
-            }) {
-                let target = app.clone();
-                let token = popup.lease_token.clone();
-                let ids = popup.notice_ids.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Ok(client) = reqwest::Client::builder()
-                        .no_proxy()
-                        .timeout(Duration::from_secs(6))
-                        .build()
-                    {
-                        acknowledge(&client, &target, &token, &ids).await;
-                    }
-                });
+            let (payload, to_ack) = mark_and_take_unacked(app, lease_token.as_deref())?;
+            if let Some(popup) = to_ack {
+                spawn_acknowledge(app, &popup);
             }
+            payload
         }
         _ => return Err("未知提醒操作".into()),
-    }
+    };
     Ok(payload)
 }
 
@@ -85,16 +122,25 @@ async fn acknowledge(client: &reqwest::Client, app: &AppHandle, token: &str, ids
         return;
     }
     if let Ok(base) = app.state::<super::runtime::Runtime>().api_base() {
-        let _ = client
+        match client
             .post(format!("{base}/api/member/radar/delivery/notices/acknowledge"))
             .json(&serde_json::json!({"lease_token": token, "ids": ids}))
             .send()
-            .await;
+            .await
+        {
+            Ok(resp) if !resp.status().is_success() => {
+                eprintln!("桌面提醒确认返回异常状态：{}", resp.status());
+            }
+            Err(error) => {
+                eprintln!("桌面提醒确认请求失败：{error}");
+            }
+            _ => {}
+        }
     }
 }
 
 fn show_overlay(app: &AppHandle, popup: Popup) {
-    let id = popup.id;
+    let token = popup.lease_token.clone();
     let target = app.clone();
     let _ = app.run_on_main_thread(move || {
         let state = target.state::<PopupState>();
@@ -143,12 +189,12 @@ fn show_overlay(app: &AppHandle, popup: Popup) {
         let target = expires.clone();
         let _ = expires.run_on_main_thread(move || {
             let state = target.state::<PopupState>();
-            let current_id = state
+            let current_token = state
                 .0
                 .lock()
                 .ok()
-                .and_then(|value| value.as_ref().map(|v| v.id));
-            if current_id == Some(id) {
+                .and_then(|value| value.as_ref().map(|v| v.lease_token.clone()));
+            if current_token.as_deref() == Some(token.as_str()) {
                 if let Some(window) = target.get_webview_window(POPUP) {
                     let _ = window.hide();
                 }
@@ -251,6 +297,7 @@ pub fn start(app: &AppHandle) {
                         } else {
                             first.body.clone()
                         },
+                        acked: false,
                     },
                 );
                 continue;

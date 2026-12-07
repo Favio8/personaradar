@@ -26,10 +26,25 @@ PG = ROOT / "postgres/bin"
 LOG = logging.getLogger("desktop")
 
 
-def atomic_json(path, value):
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
-    os.replace(temp, path)
+def atomic_json(path, value, *, sync=False):
+    temp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    payload = json.dumps(value, ensure_ascii=False)
+    try:
+        with temp.open("w", encoding="utf-8") as stream:
+            stream.write(payload)
+            stream.flush()
+            if sync:
+                os.fsync(stream.fileno())
+        for attempt in range(10):
+            try:
+                os.replace(temp, path)
+                return
+            except PermissionError:
+                if attempt == 9:
+                    raise
+                time.sleep(0.04 * (attempt + 1))
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def signal_ready_file(signal):
@@ -324,15 +339,17 @@ def recover_workspace(redis):
                 )
 
 
-def supervise(data, state, parent, restore_backup=None):
+def supervise(data, state, parent, restore_backup=None, stopping=None):
     started_at = time.monotonic()
     os.chdir(data)
-    stopping = process_tree(parent)
+    stopping = stopping or process_tree(parent)
     sys.path.insert(0, str(BACKEND))
     config_path = data / "credentials.json"
     if not config_path.exists():
         atomic_json(
-            config_path, {key: secrets.token_hex(32) for key in ("db", "redis", "admin", "session")}
+            config_path,
+            {key: secrets.token_hex(32) for key in ("db", "redis", "admin", "session")},
+            sync=True,
         )
     creds = json.loads(config_path.read_text(encoding="utf-8"))
     pg_port, broker_port, api_port = ports(3)
@@ -429,7 +446,16 @@ def supervise(data, state, parent, restore_backup=None):
         deadline = time.monotonic() + limit
         while proc.poll() is None and time.monotonic() < deadline and not stopping():
             time.sleep(0.25)
-        if proc.poll() is None or proc.returncode:
+        if proc.poll() is None:
+            with contextlib.suppress(Exception):
+                proc.terminate()
+                proc.wait(timeout=5)
+            if proc.poll() is None:
+                with contextlib.suppress(Exception):
+                    proc.kill()
+                    proc.wait(timeout=3)
+            raise RuntimeError(name + " 未完成，请查看 " + str(log_dir / (name + ".log")))
+        if proc.returncode:
             raise RuntimeError(name + " 未完成，请查看 " + str(log_dir / (name + ".log")))
 
     def pg_ready():
@@ -464,9 +490,11 @@ def supervise(data, state, parent, restore_backup=None):
                 LOG.warning("Startup preview unavailable (HTTP %s)", response.status_code)
                 return
             snapshot = response.json()
+            if not isinstance(snapshot, dict):
+                return
             snapshot["workspace"] = workspace_fingerprint
             atomic_json(preview_path, snapshot)
-        except (httpx.RequestError, OSError, ValueError):
+        except (httpx.RequestError, OSError, ValueError, TypeError):
             LOG.warning("Could not refresh the startup preview")
 
     cluster = data / "postgres"
@@ -498,11 +526,13 @@ def supervise(data, state, parent, restore_backup=None):
                     ],
                     120,
                 )
+                if cluster.exists():
+                    shutil.rmtree(cluster, ignore_errors=True)
                 temp.rename(cluster)
             finally:
                 pw.unlink(missing_ok=True)
                 if temp.exists():
-                    shutil.rmtree(temp)
+                    shutil.rmtree(temp, ignore_errors=True)
         pg = start(
             "postgres", [PG / "postgres.exe", "-D", cluster, "-h", "127.0.0.1", "-p", str(pg_port),
                          "-c", "timezone=UTC"]
@@ -526,7 +556,7 @@ def supervise(data, state, parent, restore_backup=None):
             encoding="ascii",
         )
         redis = start("redis", [ROOT / "redis/redis-server.exe", "redis.conf"], cwd=broker)
-        r = Redis.from_url(redis_base + "/0", socket_connect_timeout=1)
+        r = Redis.from_url(redis_base + "/0", socket_connect_timeout=1, socket_timeout=3)
 
         def redis_ready():
             from redis.exceptions import ConnectionError, TimeoutError
@@ -547,11 +577,12 @@ def supervise(data, state, parent, restore_backup=None):
             host="127.0.0.1", port=pg_port, dbname="postgres", user="radar", password=creds["db"]
         ) as connection:
             exists = connection.execute("SELECT to_regclass('alembic_version')").fetchone()[0]
-            revision = (
-                connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+            revision_row = (
+                connection.execute("SELECT version_num FROM alembic_version").fetchone()
                 if exists
                 else None
             )
+            revision = revision_row[0] if revision_row else None
             database_bytes = connection.execute(
                 "SELECT pg_database_size(current_database())"
             ).fetchone()[0]
@@ -722,10 +753,8 @@ def supervise(data, state, parent, restore_backup=None):
                 next_preview_refresh = time.monotonic() + 60
             time.sleep(0.6)
     finally:
-        if "beat" in handles and handles["beat"].poll() is None:
-            handles["beat"].terminate()
-            handles["beat"].wait(timeout=8)
-        if "worker" in handles and handles["worker"].poll() is None:
+        worker_roles = ("worker", "interactive", "news")
+        if any(name in handles and handles[name].poll() is None for name in worker_roles):
             with contextlib.suppress(Exception):
                 from app.workers.celery_app import celery_app
 
@@ -736,27 +765,61 @@ def supervise(data, state, parent, restore_backup=None):
                         "news-" + os.environ["PERSONARADAR_WORKER"],
                     ]
                 )
-                handles["worker"].wait(timeout=10)
-        for name in ("api", "worker", "interactive", "news", "ollama"):
-            p = handles.get(name)
-            if p and p.poll() is None:
-                p.terminate()
-                p.wait(timeout=8)
+            grace = time.monotonic() + 8
+            while time.monotonic() < grace and any(
+                name in handles and handles[name].poll() is None for name in worker_roles
+            ):
+                time.sleep(0.25)
+
+        to_stop = [
+            handles[name]
+            for name in ("beat", "api", "worker", "interactive", "news", "ollama")
+            if name in handles and handles[name].poll() is None
+        ]
+        for proc in to_stop:
+            with contextlib.suppress(Exception):
+                proc.terminate()
+        stop_deadline = time.monotonic() + 8
+        while time.monotonic() < stop_deadline and any(proc.poll() is None for proc in to_stop):
+            time.sleep(0.2)
+        for proc in to_stop:
+            if proc.poll() is None:
+                with contextlib.suppress(Exception):
+                    proc.kill()
+                    proc.wait(timeout=3)
+
         if "redis" in handles and handles["redis"].poll() is None:
             with contextlib.suppress(Exception):
                 r.shutdown(nosave=True)
+            with contextlib.suppress(Exception):
+                handles["redis"].wait(timeout=3)
+            if handles["redis"].poll() is None:
+                with contextlib.suppress(Exception):
+                    handles["redis"].terminate()
+                    handles["redis"].wait(timeout=3)
+
         if "postgres" in handles and handles["postgres"].poll() is None:
-            subprocess.run(
-                [PG / "pg_ctl.exe", "stop", "-D", cluster, "-m", "fast", "-w", "-t", "20"],
-                capture_output=True,
-                creationflags=HIDDEN,
-                timeout=25,
-            )
+            try:
+                subprocess.run(
+                    [PG / "pg_ctl.exe", "stop", "-D", cluster, "-m", "fast", "-w", "-t", "20"],
+                    capture_output=True,
+                    creationflags=HIDDEN,
+                    timeout=25,
+                )
+            except Exception:
+                LOG.warning("pg_ctl stop did not complete cleanly; terminating postgres")
+                with contextlib.suppress(Exception):
+                    handles["postgres"].terminate()
+                    handles["postgres"].wait(timeout=5)
+
         for stream in files:
-            stream.close()
-        http.close()
+            with contextlib.suppress(Exception):
+                stream.close()
+        with contextlib.suppress(Exception):
+            http.close()
         for marker in service_markers.values():
-            marker.unlink(missing_ok=True)
+            with contextlib.suppress(Exception):
+                marker.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
@@ -784,10 +847,13 @@ if __name__ == "__main__":
         )
         logging.getLogger("httpx").setLevel(logging.WARNING)
         try:
+            stopping = process_tree(args.parent)
             with (args.data / "workspace.lock").open("a+b") as lock:
                 lock.seek(0)
                 # Allow the previous supervisor time to finish a graceful shutdown.
                 for attempt in range(80):
+                    if stopping():
+                        sys.exit(0)
                     try:
                         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
                         break
@@ -796,7 +862,11 @@ if __name__ == "__main__":
                             raise RuntimeError("此资料库仍被另一个工作台使用")
                         time.sleep(0.5)
                 supervise(
-                    args.data.resolve(), args.state.resolve(), args.parent, args.restore_backup,
+                    args.data.resolve(),
+                    args.state.resolve(),
+                    args.parent,
+                    args.restore_backup,
+                    stopping=stopping,
                 )
         except Exception as exc:
             LOG.exception("Workspace stopped")
