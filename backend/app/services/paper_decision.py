@@ -328,13 +328,15 @@ def evaluate_paper_decision(
                 max_pdf_pages = document.coverage.get("pages")
                 if requested_table:
                     caption = re.compile(
-                        rf"^\s*(?:table\s*|表\s*){re.escape(requested_table)}\s*[:.：]",
-                        re.I | re.M,
+                        rf"(?:table\s*|表\s*){re.escape(requested_table)}(?:\s*[:.：]|\b)",
+                        re.I,
                     )
-                    visual_pages = [
+                    matched_pages = [
                         segment["page"] for segment in document.segments
                         if caption.search(segment["text"])
                     ]
+                    if matched_pages:
+                        visual_pages = matched_pages
             except paper_documents.FulltextUnavailable as exc:
                 failure = str(exc)
         pages = visual_pages or []
@@ -385,40 +387,77 @@ def evaluate_paper_decision(
             if not abstract_evidence:
                 tier = "discard"
 
+    def _window_page_excerpt(page_text: str, figures: list[EvidenceItem], limit: int = 4500) -> str:
+        if len(page_text) <= limit:
+            return page_text
+        lowered = page_text.casefold()
+        for figure in figures:
+            anchors = [figure.locator]
+            if "·" in figure.observed:
+                anchors.append(figure.observed.split("·", 1)[0].strip())
+            for anchor in anchors:
+                needle = anchor.strip().casefold()
+                if not needle:
+                    continue
+                pos = lowered.find(needle)
+                if pos != -1:
+                    start = max(0, pos - 600)
+                    return page_text[start : start + limit]
+        return page_text[:limit]
+
     def review(tier: str) -> CriticResult:
-        nonlocal critic_model
-        if followup_enabled:
-            if tier == "must_read" and pdf_bytes and checked_figures:
-                figure = checked_figures[0]
-                assert figure.page is not None
-                text = paper_documents.visible_page_text(pdf_bytes, [figure.page])
-                excerpt = text.get(figure.page, "")[:4500]
-                observation = figure.observed
-            elif abstract_evidence:
-                quote = abstract_evidence[0]
-                excerpt = _quote_excerpt(paper.abstract or "", quote)
-                observation = quote.observed
-            else:
-                return CriticResult(critic_passed=False, critic_reason="没有可核对的原文依据")
-            result = llm.critic_grounded_evidence(
-                excerpt=excerpt, observations=[observation],
-                **({"focus": evidence_focus} if tier == "must_read" and evidence_focus else {}),
+        nonlocal critic_model, vision_retryable
+        try:
+            if followup_enabled:
+                if tier == "must_read" and pdf_bytes and checked_figures:
+                    pages_to_read = list(
+                        dict.fromkeys(
+                            figure.page for figure in checked_figures if figure.page is not None
+                        )
+                    )
+                    text = paper_documents.visible_page_text(pdf_bytes, pages_to_read)
+                    per_page = max(1500, 4500 // max(1, len(pages_to_read)))
+                    excerpt = "\n\n".join(
+                        _window_page_excerpt(
+                            text.get(p, ""),
+                            [f for f in checked_figures if f.page == p],
+                            limit=per_page,
+                        )
+                        for p in pages_to_read
+                        if text.get(p)
+                    )
+                    observations = [figure.observed for figure in checked_figures]
+                elif abstract_evidence:
+                    quote = abstract_evidence[0]
+                    excerpt = _quote_excerpt(paper.abstract or "", quote)
+                    observations = [quote.observed]
+                else:
+                    return CriticResult(critic_passed=False, critic_reason="没有可核对的原文依据")
+                result = llm.critic_grounded_evidence(
+                    excerpt=excerpt, observations=observations,
+                    **({"focus": evidence_focus} if tier == "must_read" and evidence_focus else {}),
+                )
+                critic_model = llm.last_call_metadata.get("model") or llm.model_in_use()
+                return CriticResult.model_validate(result)
+            verdict = CriticResult.model_validate(
+                llm.critic_paper_decision(
+                    {
+                        **context,
+                        "draft": {
+                            **base.model_dump(exclude={"critic_passed", "critic_reason"}),
+                            "tier": tier,
+                        },
+                    }
+                )
             )
             critic_model = llm.last_call_metadata.get("model") or llm.model_in_use()
-            return CriticResult.model_validate(result)
-        verdict = CriticResult.model_validate(
-            llm.critic_paper_decision(
-                {
-                    **context,
-                    "draft": {
-                        **base.model_dump(exclude={"critic_passed", "critic_reason"}),
-                        "tier": tier,
-                    },
-                }
-            )
-        )
-        critic_model = llm.last_call_metadata.get("model") or llm.model_in_use()
-        return verdict
+            return verdict
+        except LlmUnavailableError:
+            if tier == "must_read":
+                vision_retryable = True
+            return CriticResult(critic_passed=False, critic_reason="质检模型暂不可用，已保守降级")
+        except (LlmConfigurationError, ValueError):
+            return CriticResult(critic_passed=False, critic_reason="质检返回无效，已保守降级")
 
     verdict = (
         review(tier) if tier != "discard"

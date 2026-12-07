@@ -166,11 +166,11 @@ def record_zotero_saved_event(
     paper_id: int,
     topics: list[str] | None = None,
 ) -> ProfileEvent | None:
-    # Serialize simultaneous saves before checking the event and rebuilding this profile.
+    # Serialize simultaneous saves with an exclusive row lock before checking the event.
     session.execute(
         select(MemberProfile.id)
         .where(MemberProfile.id == member_profile_id)
-        .with_for_update(key_share=True)
+        .with_for_update()
     )
     existing = session.scalar(
         select(ProfileEvent.id).where(
@@ -197,6 +197,16 @@ def record_zotero_saved_event(
     return event
 
 
+def _load_profile_for_update(session: Session, member_profile_id: int) -> MemberProfile | None:
+    if isinstance(session, Session):
+        return session.scalar(
+            select(MemberProfile)
+            .where(MemberProfile.id == member_profile_id)
+            .with_for_update()
+        )
+    return session.get(MemberProfile, member_profile_id)
+
+
 def record_search_event(
     session: Session,
     member_profile_id: int,
@@ -213,19 +223,25 @@ def record_search_event(
             "weight_delta": W["search"],
         },
     )
-    profile = session.get(MemberProfile, member_profile_id)
+    profile = _load_profile_for_update(session, member_profile_id)
     if profile is not None and topics:
         data = ensure_profile_data(profile)
         expires = (datetime.now(UTC).date() + timedelta(days=int(W["temp_days"]))).isoformat()
-        temporary = list(data["temporary"]["directions"])
-        existing = {
-            str(item.get("name", "")).casefold() for item in temporary if isinstance(item, dict)
+        temporary = [
+            dict(item)
+            for item in data["temporary"]["directions"]
+            if isinstance(item, dict)
+        ]
+        existing_index = {
+            str(item.get("name", "")).casefold(): idx for idx, item in enumerate(temporary)
         }
         for topic in topics:
-            if topic.casefold() in existing:
+            folded = topic.casefold()
+            if folded in existing_index:
+                temporary[existing_index[folded]]["expires_at"] = expires
                 continue
+            existing_index[folded] = len(temporary)
             temporary.append({"name": topic, "weight": 0.6, "expires_at": expires})
-            existing.add(topic.casefold())
         data["temporary"]["directions"] = temporary[-20:]
         profile.profile_data = data
         _flag(profile)
@@ -243,7 +259,7 @@ def _clamp_inferred(weight: float) -> float:
 
 
 def update_inferred_profile(session: Session, member_profile_id: int) -> dict[str, Any]:
-    profile = session.get(MemberProfile, member_profile_id)
+    profile = _load_profile_for_update(session, member_profile_id)
     if profile is None:
         return {}
 
@@ -262,6 +278,8 @@ def update_inferred_profile(session: Session, member_profile_id: int) -> dict[st
 
     topic_weights: dict[str, float] = {}
     neg_topic_weights: dict[str, float] = {}
+    topic_labels: dict[str, str] = {}
+    neg_topic_labels: dict[str, str] = {}
     lam = math.log(2) / W["half_life_days"]
     now = datetime.now(UTC)
 
@@ -299,21 +317,25 @@ def update_inferred_profile(session: Session, member_profile_id: int) -> dict[st
         delta = base_delta * decay
         if delta <= 0:
             continue
-        target = neg_topic_weights if event.event_type in NEGATIVE_EVENT_TYPES else topic_weights
+        is_neg = event.event_type in NEGATIVE_EVENT_TYPES
+        target = neg_topic_weights if is_neg else topic_weights
+        labels = neg_topic_labels if is_neg else topic_labels
         for topic in topics:
-            target[topic] = target.get(topic, 0.0) + delta
+            key = topic.casefold()
+            labels.setdefault(key, topic)
+            target[key] = target.get(key, 0.0) + delta
 
     inferred_dirs_pairs = [
-        (name, round(_clamp_inferred(weight), 2))
-        for name, weight in topic_weights.items()
+        (topic_labels[key], round(_clamp_inferred(weight), 2))
+        for key, weight in topic_weights.items()
         if weight >= W["min_weight"]
     ]
     inferred_dirs_pairs.sort(key=lambda pair: pair[1], reverse=True)
     inferred_dirs = [{"name": name, "weight": weight} for name, weight in inferred_dirs_pairs[:20]]
 
     inferred_neg_pairs = [
-        (name, round(_clamp_inferred(weight), 2))
-        for name, weight in neg_topic_weights.items()
+        (neg_topic_labels[key], round(_clamp_inferred(weight), 2))
+        for key, weight in neg_topic_weights.items()
         if weight >= W["min_weight"]
     ]
     inferred_neg_pairs.sort(key=lambda pair: pair[1], reverse=True)
@@ -419,6 +441,8 @@ def build_context_keywords(
     positives: list[tuple[str, float]] = []
     negatives: list[tuple[str, float]] = []
 
+    today = datetime.now(UTC).date()
+
     def collect(layer: str, list_name: str, target: list[tuple[str, float]], cap: float) -> None:
         layer_data = data.get(layer)
         if not isinstance(layer_data, dict):
@@ -429,6 +453,12 @@ def build_context_keywords(
         for item in items:
             if not isinstance(item, dict):
                 continue
+            if layer == "temporary" and item.get("expires_at"):
+                try:
+                    if date.fromisoformat(str(item["expires_at"])[:10]) < today:
+                        continue
+                except ValueError:
+                    continue
             name = str(item.get("name", "")).strip()
             if not name:
                 continue

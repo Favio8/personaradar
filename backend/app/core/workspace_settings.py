@@ -1,14 +1,18 @@
 """Atomic single-user preferences shared by the API and scan workers."""
 
 import json
+import logging
 import os
 import tempfile
+import time
 from pathlib import Path
 from typing import Literal
 
 from pydantic import SecretStr
 
 from app.core.config import Settings
+
+logger = logging.getLogger(__name__)
 
 Section = Literal["model", "zotero"]
 FIELDS: dict[Section, tuple[str, ...]] = {
@@ -36,6 +40,12 @@ def with_workspace_overrides(base: Settings) -> Settings:
             values = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             continue
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("Ignoring unreadable workspace preference %s: %s", path.name, exc)
+            continue
+        if not isinstance(values, dict):
+            logger.warning("Ignoring malformed workspace preference %s", path.name)
+            continue
         for name in names:
             if name in values:
                 updates[name] = SecretStr(values[name]) if name in SECRETS else values[name]
@@ -59,6 +69,14 @@ def write_workspace_preferences(
             json.dump(values, stream)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(filename, directory / f"{section}.json")
+        target = directory / f"{section}.json"
+        for attempt in range(8):
+            try:
+                os.replace(filename, target)
+                break
+            except PermissionError:
+                if attempt == 7:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
     finally:
         Path(filename).unlink(missing_ok=True)

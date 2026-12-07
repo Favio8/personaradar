@@ -1,4 +1,6 @@
 import re
+import threading
+from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
@@ -130,6 +132,11 @@ def _reading_row(
     return rec, paper, snapshot
 
 
+_EVIDENCE_PNG_CACHE: OrderedDict[tuple[str, int, str, str], tuple[bytes, str]] = OrderedDict()
+_EVIDENCE_PNG_CACHE_LOCK = threading.Lock()
+_EVIDENCE_PNG_CACHE_MAX = 32
+
+
 @router.get("/readings/{rec_id}/evidence-image")
 def reading_evidence_image(
     rec_id: int,
@@ -141,31 +148,43 @@ def reading_evidence_image(
 ) -> Response:
     _, paper, snapshot = _reading_row(session, principal, rec_id)
     document_id = snapshot.get("document_id")
-    if not document_id:
+    if isinstance(document_id, bool) or not isinstance(document_id, int) or document_id <= 0:
         raise HTTPException(404, "该本地阅读材料暂不可用")
     document = session.get(PaperDocument, document_id)
     if not document or document.paper_id != paper.id or document.mime != "application/pdf":
         raise HTTPException(404, "该本地阅读材料暂不可用")
-    try:
-        pdf_bytes = read_document(document.storage_key, get_settings())
-    except FileNotFoundError as exc:
-        raise HTTPException(404, "该本地阅读材料暂不可用") from exc
 
-    crop: tuple[float, float, float, float] | None = None
-    if view == "crop" and locator:
-        match = _EVIDENCE_TABLE_RE.match(locator)
-        if match:
-            crop = table_crop(pdf_bytes, page, match[1])
-    actual_view = "crop" if crop else "page"
-    png = render_page_png(
-        pdf_bytes,
-        page,
-        max_side=1400,
-        crop=crop or (0, 0, 0, 0),
-        min_side=360 if crop else 0,
-    )
-    if png is None:
-        raise HTTPException(404, "请求的证据页码超出文档范围")
+    table_match = _EVIDENCE_TABLE_RE.match(locator) if view == "crop" and locator else None
+    table_label = table_match[1].casefold() if table_match else ""
+    cache_key = (document.content_hash, page, view, table_label)
+    with _EVIDENCE_PNG_CACHE_LOCK:
+        cached = _EVIDENCE_PNG_CACHE.get(cache_key)
+        if cached is not None:
+            _EVIDENCE_PNG_CACHE.move_to_end(cache_key)
+    if cached is not None:
+        png, actual_view = cached
+    else:
+        try:
+            pdf_bytes = read_document(document.storage_key, get_settings())
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            raise HTTPException(404, "该本地阅读材料暂不可用") from exc
+
+        crop = table_crop(pdf_bytes, page, table_label) if table_label else None
+        actual_view = "crop" if crop else "page"
+        png = render_page_png(
+            pdf_bytes,
+            page,
+            max_side=1400,
+            crop=crop or (0, 0, 0, 0),
+            min_side=360 if crop else 0,
+        )
+        if png is None:
+            raise HTTPException(404, "请求的证据页码超出文档范围")
+        with _EVIDENCE_PNG_CACHE_LOCK:
+            _EVIDENCE_PNG_CACHE[cache_key] = (png, actual_view)
+            _EVIDENCE_PNG_CACHE.move_to_end(cache_key)
+            while len(_EVIDENCE_PNG_CACHE) > _EVIDENCE_PNG_CACHE_MAX:
+                _EVIDENCE_PNG_CACHE.popitem(last=False)
     return Response(
         png,
         media_type="image/png",

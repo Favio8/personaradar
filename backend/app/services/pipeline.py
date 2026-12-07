@@ -957,7 +957,7 @@ class PipelineService:
                         **({"relaxed": True} if relaxed else {}),
                     )]
                 return self._goal_source(source).search_window(query, cutoff, max_results=limit)
-            except (httpx.HTTPError, OSError, RuntimeError, TimeoutError) as exc:
+            except (httpx.HTTPError, OSError, RuntimeError, TimeoutError, ValueError) as exc:
                 failed.append(source)
                 errors.append(f"{source}: {type(exc).__name__}")
                 step.update(failed=True, outcome="failed")
@@ -1135,7 +1135,7 @@ class PipelineService:
                             query, cutoff, max_results=per_query_limit
                         )
                     )
-                except (httpx.HTTPError, OSError, TimeoutError) as exc:
+                except (httpx.HTTPError, OSError, RuntimeError, TimeoutError, ValueError) as exc:
                     errors.append(f"{name}: {exc}")
                     failed_sources.add(name)
                     # Rate limits and authorization failures apply to the entire source.
@@ -3093,6 +3093,7 @@ class PipelineService:
                 to_member_context(profile, self._session, self._settings), delivery_direction_ids
             )
 
+        any_personalized = False
         try:
             chats = self._resolve_chats(job.chat_id)
             if not chats:
@@ -3226,7 +3227,9 @@ class PipelineService:
                 match_start = time.monotonic()
                 if pending:
                     max_workers = min(self._settings.llm_analysis_concurrency, len(pending))
-                    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                    executor = ThreadPoolExecutor(max_workers=max_workers)
+                    cancelled_mid_batch = False
+                    try:
                         futures = {}
                         cache_keys: dict[int, str] = {}
                         for candidate, eligible, paper in pending:
@@ -3298,6 +3301,7 @@ class PipelineService:
                                         matched=len(analyses),
                                     )
                             except JobCancelledError:
+                                cancelled_mid_batch = True
                                 raise
                             except Exception as exc:
                                 analysis_failures += 1
@@ -3310,6 +3314,14 @@ class PipelineService:
                                 paper_errors.append(
                                     {"id": candidate.external_id, "stage": "analysis"}
                                 )
+                    except JobCancelledError:
+                        cancelled_mid_batch = True
+                        raise
+                    finally:
+                        executor.shutdown(
+                            wait=not cancelled_mid_batch,
+                            cancel_futures=cancelled_mid_batch,
+                        )
 
                 workspace_metrics["match_seconds"] += round(time.monotonic() - match_start, 2)
                 deep_ids: set[int] = set()
@@ -3396,6 +3408,7 @@ class PipelineService:
                     self._settings.personalized_digest_mode in {"shadow", "enabled"}
                     and query is None
                 )
+                any_personalized = any_personalized or personalized
                 coverage: dict[str, int] | None = None
                 selected_ids = prepared_ids
                 if personalized or (self._settings.paper_classics_enabled and query is None):
@@ -3478,7 +3491,7 @@ class PipelineService:
                 "personalized_digest_mode": self._settings.personalized_digest_mode,
                 **({"performance": workspace_metrics} if workspace_progress else {}),
             }
-            if personalized:
+            if any_personalized:
                 self._record_digest_metrics(
                     job,
                     eligible_members=eligible_members,

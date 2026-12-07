@@ -147,7 +147,14 @@ class CrossrefSource(PaperSource):
             container = (
                 str(containers[0]).strip() if isinstance(containers, list) and containers else ""
             )
-            published_at = self._issued_date(item.get("issued"))
+            issued_raw = item.get("issued")
+            date_parts = issued_raw.get("date-parts") if isinstance(issued_raw, dict) else None
+            first_part = (
+                date_parts[0]
+                if isinstance(date_parts, list) and date_parts and isinstance(date_parts[0], list)
+                else []
+            )
+            published_at = self._issued_date(issued_raw)
             candidates.append(
                 PaperCandidate(
                     source="crossref",
@@ -162,9 +169,7 @@ class CrossrefSource(PaperSource):
                     raw={
                         "venue": container,
                         "type": item.get("type"),
-                        "date_precision": "day"
-                        if len(((item.get("issued") or {}).get("date-parts") or [[]])[0]) >= 3
-                        else "year",
+                        "date_precision": "day" if len(first_part) >= 3 else "year",
                     },
                 )
             )

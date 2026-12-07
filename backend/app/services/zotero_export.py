@@ -461,9 +461,9 @@ def _note_token(row: ZoteroExport, stage: str, version: str) -> str:
 
 def _matching_pair(session: Session, row: ZoteroExport) -> Select[tuple[ZoteroExport]]:
     # Serialize different collection destinations for the same paper while preserving
-    # each destination's individual receipt. Readers of the paper remain unblocked.
+    # each destination's individual receipt.
     session.execute(
-        select(Paper.id).where(Paper.id == row.paper_id).with_for_update(key_share=True)
+        select(Paper.id).where(Paper.id == row.paper_id).with_for_update()
     )
     return select(ZoteroExport).where(
         ZoteroExport.id != row.id,
@@ -590,6 +590,7 @@ def execute_zotero_export(
     if row.status == "succeeded" or (row.status == "running" and not export_is_stale(row)):
         return row
     row.status = "running"
+    row.updated_at = datetime.now(UTC)
     row.finished_at = row.error_code = row.error_message = None
     row.retryable = False
     session.commit()
@@ -612,7 +613,7 @@ def execute_zotero_export(
         # Different destinations can enqueue the same paper. Serialize parent lookup/creation.
         paper_query = select(Paper).where(Paper.id == row.paper_id)
         if row.item_key is None:
-            paper_query = paper_query.with_for_update(key_share=True)
+            paper_query = paper_query.with_for_update()
         paper = session.execute(paper_query).scalar_one()
         summary = session.scalar(select(PaperSummary).where(PaperSummary.paper_id == row.paper_id))
         if not row.item_key:
@@ -667,6 +668,8 @@ def execute_zotero_export(
         row.error_message = pdf_error.message if pdf_error else None
         row.retryable = bool(pdf_error and pdf_error.retryable)
     except ZoteroClientError as exc:
+        session.rollback()
+        row = session.execute(query).scalar_one()
         row.status = "partial" if row.item_key else "failed"
         row.retryable, row.error_code, row.error_message = exc.retryable, exc.code, exc.message
     except Exception:

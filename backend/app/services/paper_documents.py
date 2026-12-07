@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import re
+import threading
 import time
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -206,21 +207,39 @@ def fetch_fulltext(
     raise error
 
 
+PDFIUM_LOCK = threading.RLock()
+_MAX_RENDER_OUTPUT_SIDE = 2400
+_MAX_RENDER_PIXELS = 4_000_000
+
+
 def save_document(body: bytes, paper_id: int, settings: Settings, suffix: str) -> str:
     digest = hashlib.sha256(body).hexdigest()
     key = f"{paper_id}/{digest}.{suffix}"
     target = Path(settings.paper_review_dir).resolve() / key
     target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_file():
+        return key
     temporary = target.with_name(uuid4().hex + ".tmp")
-    temporary.write_bytes(body)
-    temporary.replace(target)
+    try:
+        temporary.write_bytes(body)
+        try:
+            temporary.replace(target)
+        except PermissionError:
+            if not target.is_file():
+                raise
+    finally:
+        temporary.unlink(missing_ok=True)
     return key
 
 
 def read_document(storage_key: str, settings: Settings) -> bytes:
+    if not storage_key or not storage_key.strip():
+        raise ValueError("Invalid paper document storage key")
     root = Path(settings.paper_review_dir).resolve()
     path = (root / storage_key).resolve()
-    if not path.is_relative_to(root):
+    if path == root or not path.is_relative_to(root):
+        raise ValueError("Invalid paper document storage key")
+    if path.is_dir():
         raise ValueError("Invalid paper document storage key")
     return path.read_bytes()
 
@@ -297,34 +316,54 @@ def render_page_png(
     """Render a single PDF page (or cropped table region) to PNG bytes."""
     import pypdfium2 as pdfium  # type: ignore[import-untyped]
 
-    with pdfium.PdfDocument(body) as pdf:
-        if not 1 <= page_number <= len(pdf):
-            return None
-        page = pdf[page_number - 1]
+    with PDFIUM_LOCK:
         try:
-            width, height = page.get_size()
-            width -= crop[0] + crop[2]
-            height -= crop[1] + crop[3]
-            if width <= 1 or height <= 1:
-                crop = (0, 0, 0, 0)
-                width, height = page.get_size()
-            bitmap = page.render(scale=min(2.4, max_side / max(1, width, height)), crop=crop)
-            picture = bitmap.to_pil()
+            pdf = pdfium.PdfDocument(body)
+        except pdfium.PdfiumError:
+            return None
+        with pdf:
+            if not 1 <= page_number <= len(pdf):
+                return None
+            page = pdf[page_number - 1]
             try:
-                buffer = io.BytesIO()
-                if min(picture.size) < min_side:
-                    ratio = min_side / min(picture.size)
-                    size = round(picture.width * ratio), round(picture.height * ratio)
-                    with picture.resize(size) as enlarged:
-                        enlarged.save(buffer, format="PNG")
-                else:
-                    picture.save(buffer, format="PNG")
-                return buffer.getvalue()
+                width, height = page.get_size()
+                width -= crop[0] + crop[2]
+                height -= crop[1] + crop[3]
+                if width <= 1 or height <= 1:
+                    crop = (0, 0, 0, 0)
+                    width, height = page.get_size()
+                if width <= 0 or height <= 0:
+                    return None
+                bitmap = page.render(
+                    scale=min(2.4, max_side / max(1, width, height)), crop=crop
+                )
+                picture = bitmap.to_pil()
+                try:
+                    pw, ph = picture.size
+                    if pw <= 0 or ph <= 0:
+                        return None
+                    buffer = io.BytesIO()
+                    if min_side > 0 and min(pw, ph) < min_side:
+                        max_out = max(max_side, _MAX_RENDER_OUTPUT_SIDE)
+                        side_cap = max_out / max(pw, ph)
+                        pixel_cap = (_MAX_RENDER_PIXELS / (pw * ph)) ** 0.5
+                        ratio = min(min_side / min(pw, ph), side_cap, pixel_cap)
+                        if ratio > 1.0:
+                            size = max(1, round(pw * ratio)), max(1, round(ph * ratio))
+                            with picture.resize(size) as enlarged:
+                                enlarged.save(buffer, format="PNG")
+                        else:
+                            picture.save(buffer, format="PNG")
+                    else:
+                        picture.save(buffer, format="PNG")
+                    return buffer.getvalue()
+                finally:
+                    picture.close()
+                    bitmap.close()
+            except pdfium.PdfiumError:
+                return None
             finally:
-                picture.close()
-                bitmap.close()
-        finally:
-            page.close()
+                page.close()
 
 
 def page_images(
@@ -348,15 +387,22 @@ def visible_page_text(body: bytes, pages: list[int]) -> dict[int, str]:
     import pypdfium2 as pdfium  # type: ignore[import-untyped]
 
     result: dict[int, str] = {}
-    with pdfium.PdfDocument(body) as pdf:
-        for number in pages:
-            if not 1 <= number <= len(pdf):
-                continue
-            page = pdf[number - 1]
-            text = page.get_textpage()
-            try:
-                result[number] = text.get_text_bounded()
-            finally:
-                text.close()
-                page.close()
+    with PDFIUM_LOCK:
+        try:
+            pdf = pdfium.PdfDocument(body)
+        except pdfium.PdfiumError:
+            return result
+        with pdf:
+            for number in pages:
+                if not 1 <= number <= len(pdf):
+                    continue
+                page = pdf[number - 1]
+                text = page.get_textpage()
+                try:
+                    result[number] = text.get_text_bounded()
+                except pdfium.PdfiumError:
+                    continue
+                finally:
+                    text.close()
+                    page.close()
     return result

@@ -166,9 +166,14 @@ class RedisSemaphore:
 
 
 def effective_holder_ttl(settings: Settings) -> int:
-    """Holder TTL must outlive the HTTP timeout so a hung call cannot leak a slot."""
-    needed = int(settings.openai_timeout_seconds) + 15
-    return min(600, max(settings.llm_semaphore_holder_ttl, needed))
+    """Holder TTL must outlive the active HTTP timeout so a hung call cannot leak a slot."""
+    active_timeout = (
+        settings.ollama_timeout_seconds
+        if settings.llm_provider == "ollama"
+        else settings.openai_timeout_seconds
+    )
+    needed = int(active_timeout) + 30
+    return min(1860, max(settings.llm_semaphore_holder_ttl, needed))
 
 
 def build_llm_semaphore(settings: Settings | None = None) -> RedisSemaphore:

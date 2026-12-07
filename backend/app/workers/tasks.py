@@ -1636,17 +1636,17 @@ def recover_primary_model() -> dict[str, object]:
         )
         session.commit()
 
-    # Probe primary.
+    # Probe primary directly (bypassing active fallback routing).
     try:
         llm = LlmService()
-        llm._create_completion("Reply ok.", "Say ok")  # noqa: SLF001
+        recovered_model = llm.probe_primary()
         switch_to_primary()
         logger.info("Recovered primary LLM model after fallback")
         with SessionLocal() as session:
             AlertService.create_switch_alert(
                 session,
                 "model_recovery",
-                "[模型恢复] LLM 已切回主模型: " + llm.model_in_use(),
+                "[模型恢复] LLM 已切回主模型: " + recovered_model,
                 "warning",
             )
             session.commit()

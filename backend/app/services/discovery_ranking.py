@@ -28,7 +28,13 @@ _STOP = {
 
 
 def tokenize_profile(context: MemberContext) -> set[str]:
-    parts = [context.research_direction or "", *list(context.keywords or [])]
+    parts: list[str] = [context.research_direction or "", *list(context.keywords or [])]
+    for direction in (*(context.directions or []), *(context.lab_directions or [])):
+        parts.append(direction.name)
+        parts.append(direction.overview)
+        parts.extend(direction.methods or [])
+        parts.extend(direction.tasks or [])
+        parts.extend(direction.keywords or [])
     tokens: set[str] = set()
     for part in parts:
         lowered = part.casefold().strip()

@@ -105,7 +105,14 @@ class SemanticScholarSource(PaperSource):
         return self._parse(data) if isinstance(data, dict) and data.get("paperId") else None
 
     def enrich(self, paper: PaperCandidate) -> PaperCandidate:
-        paper_id = paper.doi or f"ARXIV:{paper.external_id}"
+        if paper.doi:
+            paper_id = paper.doi
+        elif paper.source == "arxiv":
+            paper_id = f"ARXIV:{paper.external_id}"
+        elif paper.source == "semantic_scholar":
+            paper_id = paper.external_id
+        else:
+            return paper
         self._rate_limit()
         try:
             response = httpx.get(

@@ -124,12 +124,24 @@ def probe_ollama_readiness(
         raise LlmUnavailableError(f"Ollama 模型列表返回 HTTP {exc.response.status_code}。") from exc
     if not response.content.strip():
         raise LlmUnavailableError("Ollama 模型列表返回空响应。")
-    installed = {item["name"] for item in response.json()["models"]}
+    try:
+        payload = response.json()
+        raw_models = payload.get("models") if isinstance(payload, dict) else None
+        if not isinstance(raw_models, list):
+            raise ValueError("models field missing")
+        installed = {
+            str(item["name"])
+            for item in raw_models
+            if isinstance(item, dict) and isinstance(item.get("name"), str)
+        }
+    except (ValueError, KeyError, TypeError) as exc:
+        raise LlmUnavailableError("Ollama 模型列表响应格式异常。") from exc
     required = [settings.minicpm_text_model]
     if require_vision:
         required.append(settings.minicpm_vision_model)
     for model in required:
-        if model not in installed:
+        candidates = {model, f"{model}:latest"} if ":" not in model else {model}
+        if not (candidates & installed):
             raise LlmUnavailableError(f"Ollama 尚未安装模型 {model}。")
     return {
         "provider": "ollama",
@@ -304,6 +316,28 @@ class LlmService:
             )
         return model_in_use() or self._settings.openai_model
 
+    def probe_primary(self) -> str:
+        """Directly probe the primary LLM endpoint, bypassing fallback routing."""
+        if self._settings.llm_provider == "ollama":
+            probe_ollama_readiness(self._settings, timeout=5.0)
+            return self._settings.minicpm_text_model
+        kwargs: dict[str, Any] = {
+            "model": self._settings.openai_model,
+            "messages": [
+                {"role": "system", "content": "Reply ok."},
+                {"role": "user", "content": "Say ok"},
+            ],
+            "max_tokens": 16,
+        }
+        with self._primary_semaphore.slot():
+            response = self._primary_client.chat.completions.create(**kwargs)
+        choices = getattr(response, "choices", None) or []
+        first_msg = getattr(choices[0], "message", None) if choices else None
+        content = getattr(first_msg, "content", None) if first_msg is not None else None
+        if not isinstance(content, str) or not content.strip():
+            raise LlmUnavailableError("主模型探测返回空内容。")
+        return self._settings.openai_model
+
     def _call_api(self, kwargs: dict[str, Any], *, retries: int | None = None) -> Any:
         last_error: Exception | None = None
         provider = active_provider()
@@ -387,11 +421,12 @@ class LlmService:
             payload["think"] = False
         url = f"{self._settings.ollama_base_url.rstrip('/')}/api/chat"
         remaining = _MAX_RETRIES if retries is None else max(0, retries)
+        attempt = 0
         while True:
-            with self._primary_semaphore.slot():
-                if self._request_guard is not None:
-                    self._request_guard()
-                try:
+            try:
+                with self._primary_semaphore.slot():
+                    if self._request_guard is not None:
+                        self._request_guard()
                     response = httpx.post(
                         url,
                         json=payload,
@@ -400,24 +435,26 @@ class LlmService:
                     )
                     response.raise_for_status()
                     break
-                except httpx.HTTPStatusError as exc:
-                    status = exc.response.status_code
-                    if not 500 <= status < 600 or not remaining:
-                        raise LlmUnavailableError(
-                            f"Ollama 模型 {model} 返回 HTTP {status}。"
-                        ) from exc
-                except (
-                    httpx.TimeoutException,
-                    httpx.ConnectError,
-                    httpx.RemoteProtocolError,
-                ) as exc:
-                    if not remaining:
-                        raise LlmUnavailableError(
-                            f"Ollama 请求失败（{type(exc).__name__}）：{exc}"
-                        ) from exc
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                if not 500 <= status < 600 or not remaining:
+                    raise LlmUnavailableError(
+                        f"Ollama 模型 {model} 返回 HTTP {status}。"
+                    ) from exc
+            except (httpx.RequestError, SemaphoreAcquireTimeout) as exc:
+                if not remaining:
+                    raise LlmUnavailableError(
+                        f"Ollama 请求失败（{type(exc).__name__}）：{exc}"
+                    ) from exc
             remaining -= 1
-        data = response.json() if response.content.strip() else {}
-        content = data.get("message", {}).get("content")
+            attempt += 1
+            time.sleep(min(8.0, (2 ** (attempt - 1)) * 0.5 + random.uniform(0, 0.5)))
+        try:
+            data = response.json() if response.content.strip() else {}
+        except ValueError as exc:
+            raise LlmUnavailableError(f"Ollama 模型 {model} 返回非法 JSON。") from exc
+        message = data.get("message") if isinstance(data, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, str) or not content.strip():
             raise LlmUnavailableError(f"Ollama 模型 {model} 返回空内容。")
         timing_seconds = {

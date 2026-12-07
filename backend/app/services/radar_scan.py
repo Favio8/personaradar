@@ -10,6 +10,7 @@ from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from kombu.exceptions import OperationalError  # type: ignore[import-untyped]
+from redis.exceptions import LockError
 from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
@@ -413,8 +414,10 @@ def _scan_papers(
                         JobRun.kind == SCAN_KIND,
                         JobRun.chat_id == LOCAL_CHAT,
                         JobRun.id != scan.id,
+                        JobRun.status == JobStatus.COMPLETED,
                         JobRun.created_at >= datetime.now(UTC) - timedelta(hours=8),
                         JobRun.result["plan"]["cache_key"].as_string() == key,
+                        JobRun.result["phases"]["papers"]["candidates"].as_integer() > 0,
                     )
                     .order_by(JobRun.created_at.desc())
                     .limit(1)
@@ -527,7 +530,8 @@ def _scan_papers(
             else None
         )
     finally:
-        lock.release()
+        with suppress(LockError):
+            lock.release()
     auto_export_ids = enqueue_auto_must_read_exports(session, settings, job_id=job.id)
     if auto_export_ids:
         session.commit()

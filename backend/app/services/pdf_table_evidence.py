@@ -8,6 +8,7 @@ from typing import Any
 import pypdfium2 as pdfium  # type: ignore[import-untyped]
 
 from app.schemas.llm import EvidenceItem
+from app.services.paper_documents import PDFIUM_LOCK
 
 _TABLE = re.compile(r"^\s*(?:table\s*|表\s*)([\d]+[a-z]?)(?=\W|$)", re.I)
 _CAPTION = re.compile(r"^\s*(?:table\s*|表\s*)([\d]+[a-z]?)\s*[:.：]", re.I)
@@ -60,8 +61,9 @@ def _rows(page: Any) -> list[list[Cell]]:
                     spans.append((x1, y1, x2, y2))
             row = []
             for lx, by, rx, ty in spans:
+                inset = min(0.3, max(0.0, (ty - by) * 0.2))
                 value = text.get_text_bounded(
-                    max(left, lx - .4), by + .3, min(right, rx + .4), ty - .3,
+                    max(left, lx - 0.4), by + inset, min(right, rx + 0.4), ty - inset,
                 ).strip()
                 if value:
                     row.append(Cell(value, lx, rx, by, ty))
@@ -225,17 +227,24 @@ def focused_table_crop(
     body: bytes, number: int, label: str, focus: str,
 ) -> tuple[tuple[float, float, float, float], tuple[str, str, str]] | None:
     """Locate the unique requested cell so the visual model can transcribe its pixels."""
-    with pdfium.PdfDocument(body) as pdf:
-        if not 1 <= number <= len(pdf):
-            return None
-        page = pdf[number - 1]
+    with PDFIUM_LOCK:
         try:
-            if page.get_rotation():
+            pdf = pdfium.PdfDocument(body)
+        except pdfium.PdfiumError:
+            return None
+        with pdf:
+            if not 1 <= number <= len(pdf):
                 return None
-            rows = _table_rows(_rows(page), label)
-            left, bottom, right, top = page.get_bbox()
-        finally:
-            page.close()
+            page = pdf[number - 1]
+            try:
+                if page.get_rotation():
+                    return None
+                rows = _table_rows(_rows(page), label)
+                left, bottom, right, top = page.get_bbox()
+            except pdfium.PdfiumError:
+                return None
+            finally:
+                page.close()
     locator = f"Table {label}"
     matches: list[tuple[Cell, str, str]] = []
     for index, row in enumerate(rows):
@@ -266,17 +275,24 @@ def focused_table_crop(
 
 def table_crop(body: bytes, number: int, table: str) -> tuple[float, float, float, float] | None:
     """Find a caption-above table region inside the current visible page box."""
-    with pdfium.PdfDocument(body) as pdf:
-        if not 1 <= number <= len(pdf):
-            return None
-        page = pdf[number - 1]
+    with PDFIUM_LOCK:
         try:
-            if page.get_rotation():
+            pdf = pdfium.PdfDocument(body)
+        except pdfium.PdfiumError:
+            return None
+        with pdf:
+            if not 1 <= number <= len(pdf):
                 return None
-            rows = _rows(page)
-            left, bottom, right, top = page.get_bbox()
-        finally:
-            page.close()
+            page = pdf[number - 1]
+            try:
+                if page.get_rotation():
+                    return None
+                rows = _rows(page)
+                left, bottom, right, top = page.get_bbox()
+            except pdfium.PdfiumError:
+                return None
+            finally:
+                page.close()
     captions = [
         index for index, row in enumerate(rows)
         if (label := _CAPTION.match(row[0].text)) and label[1].casefold() == table.casefold()
@@ -306,18 +322,25 @@ def table_crop(body: bytes, number: int, table: str) -> tuple[float, float, floa
 def corroborate_table_cells(body: bytes, items: list[EvidenceItem]) -> list[EvidenceItem]:
     if not items:
         return []
-    with pdfium.PdfDocument(body) as pdf:
-        layouts = {}
-        confirmed = []
-        for item in items:
-            if item.page is None or not 1 <= item.page <= len(pdf):
-                continue
-            if item.page not in layouts:
-                page = pdf[item.page - 1]
-                try:
-                    layouts[item.page] = _rows(page)
-                finally:
-                    page.close()
-            if observed := bind_cell(item, layouts[item.page]):
-                confirmed.append(item.model_copy(update={"observed": observed}))
+    with PDFIUM_LOCK:
+        try:
+            pdf = pdfium.PdfDocument(body)
+        except pdfium.PdfiumError:
+            return []
+        with pdf:
+            layouts: dict[int, list[list[Cell]]] = {}
+            confirmed = []
+            for item in items:
+                if item.page is None or not 1 <= item.page <= len(pdf):
+                    continue
+                if item.page not in layouts:
+                    page = pdf[item.page - 1]
+                    try:
+                        layouts[item.page] = [] if page.get_rotation() else _rows(page)
+                    except pdfium.PdfiumError:
+                        layouts[item.page] = []
+                    finally:
+                        page.close()
+                if layouts[item.page] and (observed := bind_cell(item, layouts[item.page])):
+                    confirmed.append(item.model_copy(update={"observed": observed}))
     return confirmed

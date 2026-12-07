@@ -133,7 +133,11 @@ def _pull() -> None:
             _set(phase="complete")
         else:
             _set(phase="failed", detail="模型文件尚未就绪，可以继续下载。")
+    except OSError:
+        _failure("disk")
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        _failure("network")
+    except Exception:
         _failure("network")
 
 
@@ -168,7 +172,8 @@ def _run_download() -> None:
     while True:
         _pull()
         with _lock:
-            if not _resume_requested:
+            if not _resume_requested or _progress.get("phase") == "complete":
+                _resume_requested = False
                 return
             _resume_requested = False
             _cancel.clear()
