@@ -711,6 +711,21 @@ async fn lookup_update(
     check_public_release(client, current, missing, release_page).await
 }
 
+/// Job ids restart with every app session, so a download killed mid-way leaves an
+/// orphaned `.part` file in the tag directory. A file still being written is locked
+/// on Windows, so removal fails harmlessly for an active download.
+fn remove_stale_partial_downloads(tag_dir: &Path) {
+    let Ok(entries) = fs::read_dir(tag_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() && path.extension().is_some_and(|ext| ext == "part") {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 fn cleanup_stale_update_dirs(updates_root: &Path, keep_tag: &str) {
     let Ok(entries) = fs::read_dir(updates_root) else {
         return;
@@ -808,6 +823,7 @@ async fn download_update_job(
     }
 
     let pending = tag_dir.join(format!("installer-{job_id}.part"));
+    remove_stale_partial_downloads(&tag_dir);
     let mut file = fs::File::create(&pending).map_err(|_| "无法写入安装包")?;
     let mut digest = Sha256::new();
     let mut downloaded: u64 = 0;

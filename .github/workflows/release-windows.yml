@@ -15,12 +15,27 @@ permissions:
   contents: write
 
 jobs:
+  checks:
+    name: Tests before release
+    uses: ./.github/workflows/ci.yml
+
   build-windows:
     name: Build & Publish Windows x64 Standalone Installer
+    needs: checks
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Check release tag matches the app version
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $version = (Get-Content desktop/distribution/tauri.release.json -Raw | ConvertFrom-Json).version
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } elseif ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v$version" }
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw "Invalid release tag: $tag" }
+          if ($tag -ne "v$version") { throw "Tag $tag does not match tauri.release.json version $version" }
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -82,9 +97,13 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           $version = (Get-Content desktop/distribution/tauri.release.json -Raw | ConvertFrom-Json).version
-          $tag = if ("${{ inputs.tag }}") { "${{ inputs.tag }}" } elseif ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v$version" }
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } elseif ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v$version" }
+          # The updater looks for the installer named after the release tag, so they must agree.
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw "Invalid release tag: $tag" }
+          if ($tag -ne "v$version") { throw "Tag $tag does not match tauri.release.json version $version" }
           $exe = "dist/windows/PersonaRadar-$version-Windows-x64-Setup.exe"
           $sums = "dist/windows/SHA256SUMS.txt"
           if (-not (Test-Path $exe)) { throw "Missing installer: $exe" }

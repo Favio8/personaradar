@@ -527,7 +527,14 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                     120,
                 )
                 if cluster.exists():
-                    shutil.rmtree(cluster, ignore_errors=True)
+                    # A cluster without PG_VERSION may still hold the user's data after a
+                    # partial restore or quarantine. Keep it aside instead of deleting it.
+                    if any(cluster.iterdir()):
+                        kept = data / f"postgres.broken-{time.strftime('%Y%m%d-%H%M%S')}"
+                        cluster.rename(kept)
+                        LOG.warning("Database folder lacked PG_VERSION; kept it as %s", kept.name)
+                    else:
+                        cluster.rmdir()
                 temp.rename(cluster)
             finally:
                 pw.unlink(missing_ok=True)
