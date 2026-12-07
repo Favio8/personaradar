@@ -65,6 +65,15 @@ from app.services.news_feeds import (
     save_member_feed_prefs,
 )
 from app.services.profile_learning import record_admin_update
+from app.services.recommendation_filters import (
+    TIER_FILTERS,
+    FilterError,
+    TierFilter,
+    delivery_date_expr,
+    recommendation_conditions,
+    tier_condition,
+    tier_facet_columns,
+)
 
 router = APIRouter(prefix="/api/member", tags=["member-portal"])
 organization_router = APIRouter(prefix="/api/member", tags=["member-portal"])
@@ -767,15 +776,20 @@ def list_recommendations(
     recent_days: int | None = Query(default=None, ge=1, le=30),
     read_state: Literal["all", "unread", "read"] = "all",
     direction_id: int | None = Query(default=None, ge=1),
+    tier: TierFilter = "all",
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> dict[str, object]:
+    empty_facets = {"all": 0, **{name: 0 for name in TIER_FILTERS}}
     profiles = _own_profiles(session, principal.open_id)
     profile_ids = [profile.id for profile in profiles]
     if not profile_ids:
-        return {"items": [], "total": 0, "page": page, "page_size": page_size}
+        return {
+            "items": [], "total": 0, "page": page, "page_size": page_size,
+            "facets": empty_facets,
+        }
 
     conditions: list[ColumnElement[bool]] = [
         MemberRecommendation.member_profile_id.in_(profile_ids)
@@ -789,31 +803,40 @@ def list_recommendations(
     if recommendation_id is not None:
         conditions.append(MemberRecommendation.id == recommendation_id)
     desktop = get_settings().desktop_managed and get_settings().single_user_mode
-    delivery_date = (
-        func.coalesce(MemberRecommendation.pushed_at, MemberRecommendation.recommended_at)
-        if desktop else MemberRecommendation.recommended_at
-    )
-    if desktop and recent_days is not None and recommendation_id is None:
-        from app.services.desktop_reading import recent_paper_cutoff
-
-        cutoff = recent_paper_cutoff(recent_days, get_settings().schedule_timezone)
-        conditions.append(delivery_date >= cutoff)
-    if desktop and recommendation_id is None and read_state != "all":
-        from app.services.desktop_reading import paper_is_read_expr
-
-        is_read_expr = paper_is_read_expr(MemberRecommendation.id)
-        conditions.append(is_read_expr if read_state == "read" else ~is_read_expr)
-    if desktop and direction_id is not None:
-        conditions.append(
-            MemberRecommendation.direction_evidence.contains([{"direction_id": direction_id}])
+    delivery_date = delivery_date_expr(desktop)
+    try:
+        conditions.extend(
+            recommendation_conditions(
+                desktop=desktop,
+                timezone=get_settings().schedule_timezone,
+                q=q,
+                recent_days=recent_days,
+                read_state=read_state,
+                direction_id=direction_id,
+                date_from=date_from,
+                date_to=date_to,
+                focused=recommendation_id is not None,
+            )
         )
-    if date_from:
-        conditions.append(delivery_date >= date_from)
-    if date_to:
-        conditions.append(delivery_date <= date_to)
-    if q:
-        needle = f"%{q.strip()}%"
-        conditions.append(or_(Paper.title.ilike(needle), Paper.abstract.ilike(needle)))
+    except FilterError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # Facet counts share every filter except the tier, so the tier pills show
+    # how many matches exist across all pages rather than on the current page.
+    counted = session.execute(
+        select(*tier_facet_columns())
+        .select_from(MemberRecommendation)
+        .join(Paper, Paper.id == MemberRecommendation.paper_id)
+        .where(*conditions)
+    ).one()
+    facets = {"all": int(counted[0] or 0)}
+    facets.update(
+        {name: int(value or 0) for name, value in zip(TIER_FILTERS, counted[1:], strict=True)}
+    )
+    selected_tier = tier_condition(tier) if recommendation_id is None else None
+    if selected_tier is not None:
+        conditions.append(selected_tier)
+    total = facets[tier] if selected_tier is not None else facets["all"]
 
     base = (
         select(MemberRecommendation, Paper, PaperSummary, FeishuChat.chat_name)
@@ -821,15 +844,6 @@ def list_recommendations(
         .join(PaperSummary, PaperSummary.paper_id == Paper.id, isouter=True)
         .join(FeishuChat, FeishuChat.chat_id == MemberRecommendation.chat_id, isouter=True)
         .where(*conditions)
-    )
-    total = int(
-        session.scalar(
-            select(func.count())
-            .select_from(MemberRecommendation)
-            .join(Paper, Paper.id == MemberRecommendation.paper_id)
-            .where(*conditions)
-        )
-        or 0
     )
     rows = session.execute(
         base.order_by(delivery_date.desc(), MemberRecommendation.id.desc())
@@ -920,7 +934,10 @@ def list_recommendations(
         }
         for rec, paper, summary, chat_name in rows
     ]
-    return {"items": items, "total": total, "page": page, "page_size": page_size}
+    return {
+        "items": items, "total": total, "page": page, "page_size": page_size,
+        "facets": facets,
+    }
 
 
 @router.post("/feedback")

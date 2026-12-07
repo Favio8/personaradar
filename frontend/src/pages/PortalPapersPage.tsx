@@ -89,6 +89,10 @@ interface Filters {
 
 const initialFilters: Filters = { chatId: '', q: '', range: null, page: 1, pageSize: 20 }
 
+type TierFilter = 'all' | 'must_read' | 'visual' | 'downgraded'
+type TierFacets = Record<TierFilter, number>
+type RecommendationPage = PageResult<PortalRecommendation> & { facets?: TierFacets }
+
 function PaperCommentSection({
   paperId,
   onCommentAdded,
@@ -214,8 +218,17 @@ export default function PortalPapersPage({
 
   const [reading, setReading] = useState<{ title: string; url: string } | null>(null)
   const [auditRecId, setAuditRecId] = useState<number | null>(null)
-  const [tierFilter, setTierFilter] = useState<'all' | 'must_read' | 'visual' | 'downgraded'>('all')
-  const [readState, setReadState] = useState<'all' | 'unread' | 'read'>(defaultReadState)
+  const [tierFilter, setTierState] = useState<TierFilter>('all')
+  const [readState, setReadStateValue] = useState<'all' | 'unread' | 'read'>(defaultReadState)
+  // Every server-side filter change returns to page 1 so the list never lands past its end.
+  const setTierFilter = (value: TierFilter) => {
+    setTierState(value)
+    setFilters(previous => ({ ...previous, page: 1 }))
+  }
+  const setReadState = (value: 'all' | 'unread' | 'read') => {
+    setReadStateValue(value)
+    setFilters(previous => ({ ...previous, page: 1 }))
+  }
   const [abstractPaper, setAbstractPaper] = useState<PortalRecommendation | null>(null)
   const [zoteroPaper, setZoteroPaper] = useState<{
     id: number; recommendationId: number; title: string; retryKey?: string
@@ -260,23 +273,29 @@ export default function PortalPapersPage({
   const params = new URLSearchParams()
   const linkedRecommendation = embedded ? Number(searchParams.get('recommendation')) : 0
   const focused = Number.isSafeInteger(linkedRecommendation) && linkedRecommendation > 0
+  // Filters that also scope "mark all as read", so the bulk action matches what is listed.
+  const scope = new URLSearchParams()
+  if (!focused && recentDays) scope.set('recent_days', String(recentDays))
+  if (!focused && direction) scope.set('direction_id', String(direction))
+  if (filters.q) scope.set('q', filters.q)
+  if (!focused && embedded && tierFilter !== 'all') scope.set('tier', tierFilter)
+  if (filters.range?.[0]) scope.set('date_from', filters.range[0].startOf('day').toISOString())
+  if (filters.range?.[1]) scope.set('date_to', filters.range[1].endOf('day').toISOString())
+  const scopeQuery = scope.toString()
+  const hasScopedFilter = Boolean(filters.q || filters.range || direction || tierFilter !== 'all')
   if (focused) params.set('recommendation_id', String(linkedRecommendation))
-  if (!focused && recentDays) params.set('recent_days', String(recentDays))
+  scope.forEach((value, key) => params.set(key, value))
   if (!focused && embedded && readState !== 'all') params.set('read_state', readState)
-  if (!focused && direction) params.set('direction_id', String(direction))
   if (filters.chatId) params.set('chat_id', filters.chatId)
-  if (filters.q) params.set('q', filters.q)
   if (filters.channel) params.set('channel', filters.channel)
   const status = embedded ? 'pushed' : filters.status
   if (status) params.set('status', status)
-  if (filters.range?.[0]) params.set('date_from', filters.range[0].startOf('day').toISOString())
-  if (filters.range?.[1]) params.set('date_to', filters.range[1].endOf('day').toISOString())
   params.set('page', String(focused ? 1 : filters.page))
   params.set('page_size', String(filters.pageSize))
 
   const listQuery = useQuery({
     queryKey: ['portal-recommendations', params.toString()],
-    queryFn: () => api<PageResult<PortalRecommendation>>(`/api/member/recommendations?${params.toString()}`),
+    queryFn: () => api<RecommendationPage>(`/api/member/recommendations?${params.toString()}`),
   })
   useEffect(() => {
     if (initialFeed && !listQuery.isPending) finishStartupPreview()
@@ -287,7 +306,7 @@ export default function PortalPapersPage({
     onSuccess: (_, variables) => {
       if (variables.deferRefresh) {
         const stamp = variables.read ? new Date().toISOString() : null
-        queryClient.setQueryData<PageResult<PortalRecommendation>>(
+        queryClient.setQueryData<RecommendationPage>(
           ['portal-recommendations', params.toString()],
           old => old ? {
             ...old,
@@ -302,10 +321,12 @@ export default function PortalPapersPage({
   })
   const markAllPapersRead = useMutation({
     mutationFn: () => api<{ marked: number }>(
-      `/api/member/radar/delivery/papers/read-all${recentDays ? `?recent_days=${recentDays}` : ''}`,
+      `/api/member/radar/delivery/papers/read-all${scopeQuery ? `?${scopeQuery}` : ''}`,
       { method: 'POST' },
     ),
     onSuccess: res => {
+      // The unread list shrinks after a bulk mark, so return to a page that still exists.
+      setFilters(previous => ({ ...previous, page: 1 }))
       void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] })
       void message.success(res.marked > 0 ? `已将 ${res.marked} 篇论文标为已读` : '当前没有未读论文')
     },
@@ -440,7 +461,7 @@ export default function PortalPapersPage({
             { label: '全部', value: 'all' },
             { label: '已读', value: 'read' },
           ]}
-          onChange={value => { setReadState(value); setFilters(prev => ({ ...prev, page: 1 })) }}
+          onChange={value => setReadState(value)}
         />
         <Input.Search
           allowClear
@@ -459,8 +480,9 @@ export default function PortalPapersPage({
           options={directions.map(item => ({ label: item.name, value: item.direction_id }))}
           onChange={value => { setDirection(value); setFilters(previous => ({ ...previous, page: 1 })) }} />}
         {listQuery.data?.items.some(item => !item.read_at && 'read_at' in item) && (
-          <Button onClick={() => markAllPapersRead.mutate()} loading={markAllPapersRead.isPending}>
-            全部标为已读
+          <Button onClick={() => markAllPapersRead.mutate()} loading={markAllPapersRead.isPending}
+            title={hasScopedFilter ? '只标记符合当前筛选条件的论文' : undefined}>
+            {hasScopedFilter ? '筛选结果标为已读' : '全部标为已读'}
           </Button>
         )}
       </div> : <Card style={{ marginBottom: 16 }}>
@@ -495,30 +517,24 @@ export default function PortalPapersPage({
           />
         </Space>
       </Card>}
-      {embedded && listQuery.data && listQuery.data.items.length > 0 && (() => {
-        const allItems = listQuery.data.items
-        const mustCount = allItems.filter(it => it.decision?.decision.tier === 'must_read').length
-        const visualCount = allItems.filter(it => Boolean(it.decision?.visual_review?.length || it.decision?.decision.evidence.some(e => e.page != null))).length
-        const downgradedCount = allItems.filter(it => Boolean(it.decision?.downgrade_reason)).length
-        if (mustCount === 0 && visualCount === 0 && downgradedCount === 0) return null
+      {embedded && !focused && listQuery.data?.facets && (() => {
+        // Counts come from the server and cover every page of the current filters.
+        const facets = listQuery.data.facets
+        const showAll = tierFilter !== 'all'
+        if (!showAll && facets.must_read === 0 && facets.visual === 0 && facets.downgraded === 0) return null
+        const pill = (value: TierFilter, label: string, tone?: 'warn') => (
+          <button type="button" className="ink-tier-pill" data-tone={tone}
+            aria-pressed={tierFilter === value} data-active={tierFilter === value || undefined}
+            onClick={() => setTierFilter(value)}>
+            {label} ({facets[value]})
+          </button>
+        )
         return (
           <div className="ink-tier-filter-bar" role="group" aria-label="按核验分级筛选">
-            <button type="button" className="ink-tier-pill" data-active={tierFilter === 'all' || undefined} onClick={() => setTierFilter('all')}>
-              全部 ({allItems.length})
-            </button>
-            <button type="button" className="ink-tier-pill" data-active={tierFilter === 'must_read' || undefined} onClick={() => setTierFilter('must_read')}>
-              精读 ({mustCount})
-            </button>
-            {visualCount > 0 && (
-              <button type="button" className="ink-tier-pill" data-active={tierFilter === 'visual' || undefined} onClick={() => setTierFilter('visual')}>
-                含图表核验 ({visualCount})
-              </button>
-            )}
-            {downgradedCount > 0 && (
-              <button type="button" className="ink-tier-pill" data-tone="warn" data-active={tierFilter === 'downgraded' || undefined} onClick={() => setTierFilter('downgraded')}>
-                防幻觉降级 ({downgradedCount})
-              </button>
-            )}
+            {pill('all', '全部')}
+            {pill('must_read', '精读')}
+            {(facets.visual > 0 || tierFilter === 'visual') && pill('visual', '含图表核验')}
+            {(facets.downgraded > 0 || tierFilter === 'downgraded') && pill('downgraded', '防幻觉降级', 'warn')}
           </div>
         )
       })()}
@@ -527,13 +543,7 @@ export default function PortalPapersPage({
       ) : listQuery.isError ? (
         <Alert type="error" showIcon message="加载论文列表失败" description={(listQuery.error as Error).message} />
       ) : (() => {
-        const visibleItems = embedded && tierFilter !== 'all'
-          ? listQuery.data.items.filter(item => {
-            if (tierFilter === 'must_read') return item.decision?.decision.tier === 'must_read'
-            if (tierFilter === 'downgraded') return Boolean(item.decision?.downgrade_reason)
-            return Boolean(item.decision?.visual_review?.length || item.decision?.decision.evidence.some(e => e.page != null))
-          })
-          : listQuery.data.items
+        const visibleItems = listQuery.data.items
         const auditItem = auditRecId != null ? listQuery.data.items.find(item => item.id === auditRecId) ?? null : null
         const hasActiveFilter = Boolean(filters.q || filters.range || direction || filters.channel || filters.status || tierFilter !== 'all')
         if (visibleItems.length === 0) {
@@ -547,6 +557,8 @@ export default function PortalPapersPage({
                 {unreadEmpty && <Button size="small" onClick={() => setReadState('all')}>显示全部（含已读）</Button>}
                 {unreadEmpty && onOpenHistory && <Button size="small" type="primary" onClick={onOpenHistory}>查看推送历史</Button>}
                 {tierFilter !== 'all' && <Button size="small" onClick={() => setTierFilter('all')}>查看全部推荐</Button>}
+                {listQuery.data.page > 1 && listQuery.data.total > 0 && <Button size="small"
+                  onClick={() => setFilters(previous => ({ ...previous, page: 1 }))}>回到第一页</Button>}
                 {embedded && emptyHint && tierFilter === 'all' && !unreadEmpty && <Link to="/search">前往主题检索</Link>}
               </Space>
             </Empty></Card>

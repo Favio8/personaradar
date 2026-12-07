@@ -25,6 +25,7 @@ from app.db.models import (
     MemberRecommendation,
     NewsFeed,
     NewsItem,
+    Paper,
 )
 from app.db.session import get_db
 from app.services.daily_scan import read_preferences
@@ -45,7 +46,6 @@ from app.services.desktop_reading import (
     get_news_topics,
     news_identity,
     news_payload,
-    paper_is_read_expr,
     save_reading_state,
     subscribed_news,
     summary_key,
@@ -58,6 +58,12 @@ from app.services.member_chats import profile_for_open_id
 from app.services.news_feeds import NewsFeedPrefError, list_member_feed_options, normalize_feed_url
 from app.services.news_rss import NewsRssError, NewsRssService
 from app.services.radar_scan import lock_workspace_scans
+from app.services.recommendation_filters import (
+    FilterError,
+    TierFilter,
+    recommendation_conditions,
+    tier_condition,
+)
 from app.services.research_directions import direction_contexts_for_open_id
 from app.services.single_user import LOCAL_CHAT, LOCAL_SCHOLAR
 from app.services.zotero_client import ZoteroClientError
@@ -484,25 +490,43 @@ def news_introduction(item_id: int, _: Local, session: Db) -> dict[str, str | No
 def mark_all_papers_read(
     principal: Local,
     session: Db,
-    recent_days: int | None = Query(default=None, ge=1, le=30),
+    recent_days: Annotated[int | None, Query(ge=1, le=30)] = None,
+    q: Annotated[str | None, Query(max_length=200)] = None,
+    direction_id: Annotated[int | None, Query(ge=1)] = None,
+    tier: TierFilter = "all",
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
 ) -> dict[str, int]:
-    from app.services.desktop_reading import recent_paper_cutoff
-
+    """Mark every unread pushed paper that matches the visible list filters."""
     now = datetime.now(UTC)
     conditions = [
         MemberRecommendation.status == "pushed",
         MemberProfile.open_id == principal.open_id,
-        ~paper_is_read_expr(MemberRecommendation.id),
     ]
-    if recent_days is not None:
-        cutoff = recent_paper_cutoff(recent_days, get_settings().schedule_timezone)
-        delivery_date = func.coalesce(
-            MemberRecommendation.pushed_at, MemberRecommendation.recommended_at
+    try:
+        conditions.extend(
+            recommendation_conditions(
+                desktop=True,
+                timezone=get_settings().schedule_timezone,
+                q=q,
+                recent_days=recent_days,
+                read_state="unread",
+                direction_id=direction_id,
+                date_from=date_from,
+                date_to=date_to,
+            )
         )
-        conditions.append(delivery_date >= cutoff)
+    except FilterError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    selected_tier = tier_condition(tier)
+    if selected_tier is not None:
+        conditions.append(selected_tier)
     rec_ids = list(
         session.scalars(
-            select(MemberRecommendation.id).join(MemberProfile).where(*conditions)
+            select(MemberRecommendation.id)
+            .join(MemberProfile, MemberProfile.id == MemberRecommendation.member_profile_id)
+            .join(Paper, Paper.id == MemberRecommendation.paper_id)
+            .where(*conditions)
         )
     )
     for rec_id in rec_ids:

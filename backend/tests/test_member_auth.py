@@ -19,6 +19,11 @@ class FakeResult(list):
     def all(self) -> list[Any]:
         return list(self)
 
+    def one(self) -> Any:
+        if len(self) != 1:
+            raise AssertionError(f"expected one row, got {len(self)}")
+        return self[0]
+
 
 class FakeSession:
     def __init__(

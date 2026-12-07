@@ -140,14 +140,15 @@ def test_recommendations_aggregate_across_chats() -> None:
         ),
     ]
     session = portal_session(
-        scalar_results=[profile, 2],
+        scalar_results=[profile],
         scalars_results=[["chat_a", "chat_b"]],
-        execute_results=[rows, [(101, "interested")], [(101, 2)]],
+        execute_results=[[(2, 0, 0, 0)], rows, [(101, "interested")], [(101, 2)]],
     )
     response = run_request(session, "GET", "/api/member/recommendations")
     assert response.status_code == 200
     body = response.json()
     assert body["total"] == 2
+    assert body["facets"] == {"all": 2, "must_read": 0, "visual": 0, "downgraded": 0}
     assert [item["chat_name"] for item in body["items"]] == ["群A", "群B"]
     assert body["items"][0]["feedback_actions"] == ["interested"]
     # Group-shared comment counts surface per paper.
@@ -164,7 +165,10 @@ def test_recommendations_empty_without_profiles() -> None:
     session = portal_session(scalar_results=[None])
     response = run_request(session, "GET", "/api/member/recommendations")
     assert response.status_code == 200
-    assert response.json() == {"items": [], "total": 0, "page": 1, "page_size": 20}
+    assert response.json() == {
+        "items": [], "total": 0, "page": 1, "page_size": 20,
+        "facets": {"all": 0, "must_read": 0, "visual": 0, "downgraded": 0},
+    }
 
 
 def test_overview_reports_stats_and_interests() -> None:

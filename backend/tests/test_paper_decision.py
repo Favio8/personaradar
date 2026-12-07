@@ -476,9 +476,9 @@ def test_portal_returns_saved_decision_and_legacy_null(llm):
         for i, value in enumerate([{"decision_snapshot": snapshot}, {}], 1)
     ]
     session = portal_session(
-        scalar_results=[make_profile(11, "chat_a"), 2],
+        scalar_results=[make_profile(11, "chat_a")],
         scalars_results=[["chat_a"]],
-        execute_results=[rows, [], []],
+        execute_results=[[(2, 0, 0, 0)], rows, [], []],
     )
     response = run_request(session, "GET", "/api/member/recommendations")
     assert response.status_code == 200
