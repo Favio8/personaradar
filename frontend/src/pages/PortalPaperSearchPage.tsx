@@ -21,6 +21,7 @@ import {
 import { api } from '../api'
 import { newRequestKey } from '../requestKey'
 import { PageTitle } from '../components/Common'
+import { safeHttpUrl } from '../components/safeUrl'
 import { AddPaperToDirectionModal, PaperReviewDrawer } from '../components/PaperInsight'
 import type { PaperInsight } from '../components/PaperInsight'
 import { reviewLabels } from '../components/paperInsightLabels'
@@ -296,9 +297,9 @@ export default function PortalPaperSearchPage({ embedded = false }: { embedded?:
                   <Tag key={word}>{word}</Tag>
                 ))}
               </Space>
-              <Typography.Text type="secondary">
-                有效至 {new Date(focus.data.expires_at!).toLocaleString('zh-CN')}
-              </Typography.Text>
+              {focus.data.expires_at && <Typography.Text type="secondary">
+                有效至 {new Date(focus.data.expires_at).toLocaleString('zh-CN')}
+              </Typography.Text>}
             </div>
           )}
         </Space>
@@ -376,9 +377,9 @@ export default function PortalPaperSearchPage({ embedded = false }: { embedded?:
             renderItem={(paper) => (
               <Card key={paper.id} style={{ marginBottom: 12 }}>
                 <Space orientation="vertical" size={8} style={{ width: '100%' }}>
-                  <Typography.Link href={paper.url} target="_blank" strong>
+                  {safeHttpUrl(paper.url) ? <Typography.Link href={safeHttpUrl(paper.url)} target="_blank" rel="noopener noreferrer" strong>
                     {paper.title}
-                  </Typography.Link>
+                  </Typography.Link> : <Typography.Text strong>{paper.title}</Typography.Text>}
                   <Space wrap>
                     <Tag>{paper.year}</Tag>
                     <Tag>{sourceLabels[paper.source] ?? paper.source}</Tag>

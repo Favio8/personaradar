@@ -173,12 +173,12 @@ function ScanTaskBar({ scan, history, actions }: { scan: Scan; history?: boolean
     scan.phases.news.error && { tone: 'error', text: scan.phases.news.error },
   ].filter((note): note is { tone: string | undefined; text: string } => Boolean(note))
 
-  return <section className="ink-scan" role="status" aria-label="扫描任务" data-active={running} data-collapsed={!expanded}>
+  return <section className="ink-scan" aria-label="扫描任务" data-active={running} data-collapsed={!expanded}>
     <div className="ink-scan-rail" aria-hidden="true">{running && <span className="ink-scan-sweep" />}</div>
     <header className="ink-scan-head">
       <strong>{history ? '扫描详情' : '最近一次扫描'}</strong>
       {scan.scheduled_for && <Tag>定时</Tag>}
-      <span className="ink-chip" data-tone={statusTone(scan.status)}>{labels[scan.status] ?? scan.status}</span>
+      <span className="ink-chip" role="status" data-tone={statusTone(scan.status)}>{labels[scan.status] ?? scan.status}</span>
       {!expanded && <span className="ink-scan-summary">{phaseSummary(scan)}</span>}
       {actions}
       {!running && !failed && <Button type="text" size="small" className="ink-scan-toggle" aria-expanded={expanded}
@@ -275,6 +275,8 @@ export default function RadarFeedPage() {
   })
   const start = useMutation({
     mutationFn: () => api<Scan>('/api/member/radar/run-now', buildRunScanInit(goal, managed ? false : undefined)),
+    // A polling response that was already in flight must not overwrite the scan this mutation returns.
+    onMutate: () => client.cancelQueries({ queryKey: ['radar-scan'] }),
     onSuccess: data => {
       client.setQueryData(['radar-scan'], data)
       void client.invalidateQueries({ queryKey: ['radar-scan-history'] })
@@ -290,6 +292,7 @@ export default function RadarFeedPage() {
   const scanAction = useMutation({
     mutationFn: ({ id, action }: { id: string; action: 'cancel' | 'retry' }) =>
       api<Scan>(`/api/member/radar/scans/${id}/${action}`, { method: 'POST' }),
+    onMutate: () => client.cancelQueries({ queryKey: ['radar-scan'] }),
     onSuccess: (data, { action }) => {
       client.setQueryData<Scan | null>(['radar-scan'], current =>
         action === 'retry' || current?.id === data.id ? data : current)

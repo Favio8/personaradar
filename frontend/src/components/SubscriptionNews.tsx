@@ -183,6 +183,7 @@ export default function SubscriptionNews() {
   const markAllRead = useMutation({
     mutationFn: () => api<{ marked: number }>(`${root}/news/read-all`, { method: 'POST' }),
     onSuccess: res => {
+      setPage(1)
       void client.invalidateQueries({ queryKey })
       void message.success(res.marked > 0 ? `已将 ${res.marked} 条资讯标为已读` : '当前没有未读资讯')
     },
@@ -235,7 +236,8 @@ export default function SubscriptionNews() {
         onChange={event => setSearch(event.target.value)} onSearch={value => { setQ(value.trim()); setPage(1) }} />
       <Button onClick={() => refresh.mutate()} loading={refresh.isPending}
         disabled={Boolean(refreshWait)} title={refreshWait}>立即检查</Button>
-      {hasUnread && (
+      {/* The bulk endpoint ignores the search box, so only offer it for the unfiltered list. */}
+      {hasUnread && !q && (
         <Button onClick={() => markAllRead.mutate()} loading={markAllRead.isPending}>全部标为已读</Button>
       )}
       <Button onClick={() => setShowRules(true)}>主题设置</Button>

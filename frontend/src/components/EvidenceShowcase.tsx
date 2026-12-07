@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button, Drawer, Modal, Segmented, Space, Spin, Tag, Typography } from 'antd'
+import { App, Button, Drawer, Modal, Segmented, Space, Spin, Tag, Typography } from 'antd'
 import {
   CheckCircleOutlined,
   CopyOutlined,
@@ -202,6 +202,7 @@ export function EvidenceAuditDrawer({
   onOpenPdf,
   onOpenNote,
 }: EvidenceAuditDrawerProps) {
+  const { message } = App.useApp()
   const { decision } = snapshot
   const pagedEvidence = decision.evidence.filter((ev, index, list) =>
     ev.page != null && ev.page >= 1
@@ -234,12 +235,14 @@ export function EvidenceAuditDrawer({
 
   const copyAudit = () => {
     const markdown = buildAuditMarkdown(paperTitle, snapshot)
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(markdown).then(() => {
-        setCopied(true)
-        window.setTimeout(() => setCopied(false), 2000)
-      })
+    if (!navigator.clipboard?.writeText) {
+      void message.error('当前环境不支持复制，请手动选择文本')
+      return
     }
+    navigator.clipboard.writeText(markdown).then(() => {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2000)
+    }, () => void message.error('复制失败，请重试'))
   }
 
   return (

@@ -38,6 +38,7 @@ import {
 import type { Dayjs } from 'dayjs'
 import { api } from '../api'
 import { resolveApiUrl, serviceWaitText } from '../desktopBridge'
+import { safeHttpUrl } from '../components/safeUrl'
 import { finishStartupPreview } from '../startupPreview'
 import { useWorkspaceRuntime } from '../components/workspaceRuntime'
 import { PageTitle, RefreshButton, StatusTag, sentimentTags } from '../components/Common'
@@ -217,7 +218,7 @@ export default function PortalPapersPage({
   const [commentPanels, setCommentPanels] = useState<Record<number, boolean>>({})
 
   const [reading, setReading] = useState<{ title: string; url: string } | null>(null)
-  const [auditRecId, setAuditRecId] = useState<number | null>(null)
+  const [auditItem, setAuditItem] = useState<PortalRecommendation | null>(null)
   const [tierFilter, setTierState] = useState<TierFilter>('all')
   const [readState, setReadStateValue] = useState<'all' | 'unread' | 'read'>(defaultReadState)
   // Every server-side filter change returns to page 1 so the list never lands past its end.
@@ -277,10 +278,11 @@ export default function PortalPapersPage({
   const scope = new URLSearchParams()
   if (!focused && recentDays) scope.set('recent_days', String(recentDays))
   if (!focused && direction) scope.set('direction_id', String(direction))
-  if (filters.q) scope.set('q', filters.q)
+  // A notification link targets one recommendation, so earlier search filters must not hide it.
+  if (!focused && filters.q) scope.set('q', filters.q)
   if (!focused && embedded && tierFilter !== 'all') scope.set('tier', tierFilter)
-  if (filters.range?.[0]) scope.set('date_from', filters.range[0].startOf('day').toISOString())
-  if (filters.range?.[1]) scope.set('date_to', filters.range[1].endOf('day').toISOString())
+  if (!focused && filters.range?.[0]) scope.set('date_from', filters.range[0].startOf('day').toISOString())
+  if (!focused && filters.range?.[1]) scope.set('date_to', filters.range[1].endOf('day').toISOString())
   const scopeQuery = scope.toString()
   const hasScopedFilter = Boolean(filters.q || filters.range || direction || tierFilter !== 'all')
   if (focused) params.set('recommendation_id', String(linkedRecommendation))
@@ -313,6 +315,8 @@ export default function PortalPapersPage({
             items: old.items.map(it => it.id === variables.id ? { ...it, read_at: stamp } : it),
           } : old,
         )
+        // Keep this list stable, but let other cached views (read tab, facets, history) refetch.
+        void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'], refetchType: 'none' })
       } else {
         void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] })
       }
@@ -479,7 +483,7 @@ export default function PortalPapersPage({
         {directions && <Select allowClear aria-label="按研究方向筛选" placeholder="全部研究方向" value={direction}
           options={directions.map(item => ({ label: item.name, value: item.direction_id }))}
           onChange={value => { setDirection(value); setFilters(previous => ({ ...previous, page: 1 })) }} />}
-        {listQuery.data?.items.some(item => !item.read_at && 'read_at' in item) && (
+        {!focused && listQuery.data?.items.some(item => !item.read_at && 'read_at' in item) && (
           <Button onClick={() => markAllPapersRead.mutate()} loading={markAllPapersRead.isPending}
             title={hasScopedFilter ? '只标记符合当前筛选条件的论文' : undefined}>
             {hasScopedFilter ? '筛选结果标为已读' : '全部标为已读'}
@@ -538,14 +542,42 @@ export default function PortalPapersPage({
           </div>
         )
       })()}
+      {/* Readers live outside the list so a refetch that empties it does not close them. */}
+      <Drawer title={reading?.title} open={!!reading} onClose={() => setReading(null)} size="min(960px, 100vw)" zIndex={1010} destroyOnHidden>
+        {reading && <iframe className="radar-reading-frame" title={reading.title} src={reading.url} />}
+      </Drawer>
+      {auditItem?.decision && (
+        <EvidenceAuditDrawer
+          key={auditItem.id}
+          open
+          recId={auditItem.id}
+          paperTitle={auditItem.paper.title}
+          snapshot={auditItem.decision}
+          embedded={embedded}
+          onClose={() => setAuditItem(null)}
+          onOpenPdf={page => {
+            markRead(auditItem)
+            setReading({
+              title: auditItem.paper.title,
+              url: resolveApiUrl('/api/member/radar/readings/' + auditItem.id + '/pdf') + (page ? '#page=' + page : ''),
+            })
+          }}
+          onOpenNote={() => {
+            markRead(auditItem)
+            setReading({
+              title: auditItem.paper.title,
+              url: resolveApiUrl('/api/member/radar/readings/' + auditItem.id + '/note'),
+            })
+          }}
+        />
+      )}
       {listQuery.isPending ? (
         <div className="boot-screen"><Spin size="large" /></div>
       ) : listQuery.isError ? (
         <Alert type="error" showIcon message="加载论文列表失败" description={(listQuery.error as Error).message} />
       ) : (() => {
         const visibleItems = listQuery.data.items
-        const auditItem = auditRecId != null ? listQuery.data.items.find(item => item.id === auditRecId) ?? null : null
-        const hasActiveFilter = Boolean(filters.q || filters.range || direction || filters.channel || filters.status || tierFilter !== 'all')
+        const hasActiveFilter = !focused && Boolean(filters.q || filters.range || direction || filters.channel || filters.status || tierFilter !== 'all')
         if (visibleItems.length === 0) {
           const unreadEmpty = embedded && readState === 'unread' && !hasActiveFilter
           return (
@@ -566,34 +598,6 @@ export default function PortalPapersPage({
         }
         return (
         <>
-          <Drawer title={reading?.title} open={!!reading} onClose={() => setReading(null)} size="min(960px, 100vw)" zIndex={1010} destroyOnHidden>
-            {reading && <iframe className="radar-reading-frame" title={reading.title} src={reading.url} />}
-          </Drawer>
-          {auditItem?.decision && (
-            <EvidenceAuditDrawer
-              key={auditItem.id}
-              open
-              recId={auditItem.id}
-              paperTitle={auditItem.paper.title}
-              snapshot={auditItem.decision}
-              embedded={embedded}
-              onClose={() => setAuditRecId(null)}
-              onOpenPdf={page => {
-                markRead(auditItem)
-                setReading({
-                  title: auditItem.paper.title,
-                  url: resolveApiUrl('/api/member/radar/readings/' + auditItem.id + '/pdf') + (page ? '#page=' + page : ''),
-                })
-              }}
-              onOpenNote={() => {
-                markRead(auditItem)
-                setReading({
-                  title: auditItem.paper.title,
-                  url: resolveApiUrl('/api/member/radar/readings/' + auditItem.id + '/note'),
-                })
-              }}
-            />
-          )}
           <List
             dataSource={visibleItems}
             renderItem={(item) => {
@@ -601,6 +605,8 @@ export default function PortalPapersPage({
               const decision = snapshot?.decision
               const tier = decision && decisionTierMeta(decision.tier)
               const paperId = item.paper.id
+              const paperUrl = safeHttpUrl(item.paper.url)
+              const pdfUrl = safeHttpUrl(item.paper.pdf_url)
               const openReading = (asset: 'note' | 'pdf', page?: number | null) => {
                 markRead(item)
                 setReading({ title: item.paper.title,
@@ -650,9 +656,9 @@ export default function PortalPapersPage({
                   <div className="ink-paper-title-row">
                     {mustRead && <span className="ink-seal" role="img" aria-label={tier?.label ?? '值得精读'} title={tier?.label}>精读</span>}
                     <div className="ink-paper-title-main">
-                      <Typography.Link className="ink-paper-title" href={item.paper.url} target="_blank" rel="noreferrer" onClick={() => markRead(item)}>
+                      {paperUrl ? <Typography.Link className="ink-paper-title" href={paperUrl} target="_blank" rel="noopener noreferrer" onClick={() => markRead(item)}>
                         {item.paper.title}
-                      </Typography.Link>
+                      </Typography.Link> : <Typography.Text className="ink-paper-title" strong>{item.paper.title}</Typography.Text>}
                       <Space wrap size={[6, 6]} className="ink-paper-tags">
                         {item.read_at && <Tag>已读</Tag>}
                         {embedded && [...new Set([...(item.paper.keywords ?? []), ...item.paper.categories])].slice(0, 3).map(tag => <Tag key={tag}>{tag}</Tag>)}
@@ -689,7 +695,7 @@ export default function PortalPapersPage({
                     recId={item.id}
                     snapshot={snapshot}
                     embedded={embedded}
-                    onInspect={() => { markRead(item); setAuditRecId(item.id) }}
+                    onInspect={() => { markRead(item); setAuditItem(item) }}
                     onOpenPdf={page => openReading('pdf', page)}
                   />
                 )}
@@ -780,12 +786,12 @@ export default function PortalPapersPage({
                         </Tooltip>
                       )
                     })}
-                    <Button size="small" type="link" icon={<LinkOutlined />} href={item.paper.url} target="_blank" rel="noreferrer" onClick={() => markRead(item)}>原文</Button>
+                    {paperUrl && <Button size="small" type="link" icon={<LinkOutlined />} href={paperUrl} target="_blank" rel="noopener noreferrer" onClick={() => markRead(item)}>原文</Button>}
                     {embedded && <Button size="small" onClick={() => { markRead(item); setAbstractPaper(item) }}>查看中英文摘要</Button>}
                     {embedded && item.read_at && <Button size="small" type="link" onClick={() => readingState.mutate({ id: item.id, read: false })}>标为未读</Button>}
                     {embedded && !item.read_at && 'read_at' in item && <Button size="small" type="link" onClick={() => readingState.mutate({ id: item.id, read: true })}>标为已读</Button>}
-                    {item.paper.pdf_url && (
-                      <Button size="small" type="link" icon={<LinkOutlined />} href={item.paper.pdf_url} target="_blank" rel="noreferrer" onClick={() => markRead(item)}>PDF</Button>
+                    {pdfUrl && (
+                      <Button size="small" type="link" icon={<LinkOutlined />} href={pdfUrl} target="_blank" rel="noopener noreferrer" onClick={() => markRead(item)}>PDF</Button>
                     )}
                     {!embedded && <Button
                       size="small"
