@@ -84,7 +84,7 @@ flowchart LR
 
 ### 1. 启动模型服务
 
-在宿主机安装 [Ollama](https://ollama.com/download)，拉取固定标签。第二条命令用于测试模型本身。
+在宿主机安装 [Ollama](https://ollama.com/download)，拉取固定标签。第三条命令用于测试模型本身。
 
 ```bash
 ollama pull openbmb/minicpm5-2b:2b
@@ -127,7 +127,7 @@ LLM_ENDPOINT_MAX_CONCURRENCY=1
 | `LLM_JSON_MODE`、`LLM_DISABLE_THINKING` | 前者控制 `response_format`，端点拒绝 JSON 模式时可关闭。后者控制服务商特定的思考参数，Ollama 示例设为 `false`。 |
 | `LLM_ENDPOINT_MAX_CONCURRENCY` | 笔记本建议从 `1` 起步，仓库模板为 `6`。 |
 | `TOPIC_EMBEDDING_BASE_URL`、`TOPIC_EMBEDDING_MODEL` | 轻量关键词检索可保持为空。深度检索另有来源服务要求。 |
-| 飞书 App，可选 | `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET` 是多用户模式的现有配置，可选服务名为 `feishu_worker`。应用权限和长连接事件见 [飞书配置说明](docs/self-deploy.zh.md)。 |
+| 飞书通知，可选 | 单用户模式支持 `FEISHU_NOTIFICATION_MODE=off\|webhook\|app`（详见 [`docs/demo-guide.zh.md`](docs/demo-guide.zh.md)）；多用户模式使用 `FEISHU_APP_ID`、`FEISHU_APP_SECRET` 与可选服务 `feishu_worker`（见 [飞书配置说明](docs/self-deploy.zh.md)）。 |
 | Zotero | 本地读取或已授权写入、Web API 密钥与目标目录可在「设置」配置。 |
 
 凭据写入受忽略规则保护的 `backend/.env`。本地端点将推理输入留在所配置的本机。文献和资讯发现仍访问来源网站，启用远端交付后会发送选定的内容。
@@ -139,7 +139,7 @@ docker compose up -d
 docker compose ps
 ```
 
-打开 **http://127.0.0.1:3000**，在每日情报流点击 **立即扫描最新文献**。按钮提交异步任务，分别展示论文和资讯处理状态。后端启动时先迁移 PostgreSQL，健康后启动工作进程、调度器和前端。
+打开 **http://127.0.0.1:3000**，在「论文推送」页点击 **立即扫描最新文献**。按钮提交异步任务，分别展示论文和资讯处理状态。后端启动时先迁移 PostgreSQL，健康后启动工作进程、调度器和前端。
 
 默认服务为 `postgres`、`redis`、`backend`、`celery-worker`、`celery-beat`、`frontend`。当前接口可在 **http://127.0.0.1:8000/docs** 查看，`/ready` 检查数据库和 Redis。如果扫描失败，先核对模型标签与 Schema 支持，再查看：
 
@@ -174,4 +174,3 @@ PersonaRadar 仓库源码采用 [Apache License 2.0](LICENSE) 开源许可。开
 [^ollama]: [Ollama Chat Completions 兼容说明](https://docs.ollama.com/api/openai-compatibility)与[原生结构化聊天接口](https://docs.ollama.com/api/chat)。
 [^eight]: [OpenBMB MiniCPM4.1-8B GGUF 模型卡](https://huggingface.co/openbmb/MiniCPM4.1-8B-GGUF)。
 [^vision]: [OpenBMB MiniCPM-V 4.7 1B Ollama 标签](https://ollama.com/openbmb/minicpm-v4.7:1b)。
-[^paper]: [Attention Is All You Need，表 2](https://arxiv.org/pdf/1706.03762#page=8)。

@@ -96,7 +96,7 @@ ollama run openbmb/minicpm5-2b:2b --think=false "Reply with LOCAL_OK."
 | --- | --- |
 | 8–16 GB system RAM | Start with MiniCPM5-2B Q4, about **1.56 GB** of weights. CPU inference is an option. If testing GPU offload, start with a **4 GB VRAM** budget and a short context. Keep one model loaded at a time. These are planning estimates, with full-stack speed on these RAM sizes still to be verified.[^minicpm] |
 | Higher-memory experiment | MiniCPM4.1-8B Q4 is an optional llama.cpp candidate. Start a trial with **16 GB RAM** for CPU inference or **8 GB VRAM** for short-context GPU offload, then measure peak memory. Project end-to-end compatibility for this variant is unverified.[^eight] |
-| Vision evaluation | The official `openbmb/minicpm-v4.7:1b` Ollama tag is about **1.8 GB**. It was tested with one cropped table image on a Windows notebook with 32 GB RAM and CPU inference. It remains a standalone model test.[^vision] |
+| Vision evaluation | The official `openbmb/minicpm-v4.7:1b` Ollama tag is about **1.8 GB**. It was verified with cropped academic table images on a Windows notebook with 32 GB RAM (CPU inference) and is integrated directly into the desktop scan multimodal evidence audit.[^vision] |
 
 The desktop installer can use the Ollama models you already have. Configure the model connection in Settings.
 
@@ -127,7 +127,7 @@ LLM_ENDPOINT_MAX_CONCURRENCY=1
 | `LLM_JSON_MODE`, `LLM_DISABLE_THINKING` | The first controls `response_format`. Set it to `false` for servers that reject JSON mode. The second controls a provider-specific thinking parameter. Keep it `false` for the Ollama example. |
 | `LLM_ENDPOINT_MAX_CONCURRENCY` | Start at `1` on a laptop. The repository template uses `6`. |
 | `TOPIC_EMBEDDING_BASE_URL`, `TOPIC_EMBEDDING_MODEL` | Both may stay empty for lightweight keyword search. Deep retrieval has additional provider requirements. |
-| Feishu application, optional | `FEISHU_APP_ID` and `FEISHU_APP_SECRET` are current settings for the multi-user Feishu app. Its optional Compose service is `feishu_worker`. The [Feishu setup](docs/self-deploy.zh.md) covers app permissions and long-connection events. |
+| Feishu notifications, optional | Single-user mode supports `FEISHU_NOTIFICATION_MODE=off\|webhook\|app` (see [`docs/demo-guide.zh.md`](docs/demo-guide.zh.md)). Multi-user mode uses `FEISHU_APP_ID` and `FEISHU_APP_SECRET` with the optional `feishu_worker` Compose service ([Feishu setup](docs/self-deploy.zh.md)). |
 | Zotero | Use Settings to select a local or Web API library and a writable destination. |
 
 Keep credentials in the ignored `backend/.env`. Local inference data stays on the configured local host. Literature and news discovery requests go to the selected sources, and chosen remote delivery channels send their payloads off the device.
@@ -139,7 +139,7 @@ docker compose up -d
 docker compose ps
 ```
 
-Open **http://127.0.0.1:3000**, go to the daily feed, and select **立即扫描最新文献**. The button queues a scan and shows separate paper and news states. The backend migrates PostgreSQL during startup. Compose then brings up the worker, scheduler, and frontend against the healthy backend.
+Open **http://127.0.0.1:3000**, open **论文推送** (Paper Feed), and select **立即扫描最新文献**. The button queues a scan and shows separate paper and news states. The backend migrates PostgreSQL during startup. Compose then brings up the worker, scheduler, and frontend against the healthy backend.
 
 Default services are `postgres`, `redis`, `backend`, `celery-worker`, `celery-beat`, and `frontend`. See `/docs` on **http://127.0.0.1:8000** for the current API and `/ready` for database and Redis readiness. If the scan fails, check the endpoint ID and schema support, then inspect:
 
@@ -174,4 +174,3 @@ PersonaRadar source code is licensed under the [Apache License 2.0](LICENSE). Se
 [^ollama]: [Ollama Chat Completions compatibility](https://docs.ollama.com/api/openai-compatibility) and [native chat with structured output](https://docs.ollama.com/api/chat).
 [^eight]: [OpenBMB MiniCPM4.1-8B GGUF model card](https://huggingface.co/openbmb/MiniCPM4.1-8B-GGUF).
 [^vision]: [OpenBMB MiniCPM-V 4.7 1B Ollama tag](https://ollama.com/openbmb/minicpm-v4.7:1b).
-[^paper]: [Attention Is All You Need, Table 2](https://arxiv.org/pdf/1706.03762#page=8).

@@ -2,6 +2,14 @@
 
 All notable changes to **PersonaRadar** are documented in this file.
 
+## [0.2.20] - 2026-12-07
+
+### 核心稳定性与边界条件全面加固
+- **后端多模态 PDF 取证与防崩溃加固**：为 `pypdfium2` 增加全局线程安全锁（`PDFIUM_LOCK`）与有界 LRU 证据图缓存，根除并发请求 `evidence-image` 引发原生段错误的风险；修复极端宽高比裁剪图的放大 OOM / `ZeroDivisionError`；强化独立质检（Critic）异常处理与围绕表格锚点的窗口截取，避免长页截断导致误降级。
+- **后端 Agent 调度与三层画像一致性修复**：修复无匹配方向时的 `UnboundLocalError`、取消扫描时 `ThreadPoolExecutor` 阻塞、`LockNotOwnedError`、多源异常传播与 `recover_primary_model` 探测备用模型导致的无限抖动；将 `FOR KEY SHARE` 替换为排他行锁并补齐 `tokenize_profile` 对已确认方向的支持、Ollama 信号量 TTL 对齐与配置文件损坏降级恢复。
+- **桌面端运行环境与热更新抗并发加固**：为 `supervisor.py` 增加 Windows 抗冲突原子写（`atomic_json` 唯一临时文件 + `fsync` + 重试）、完全隔离的优雅退出流程（确保 `pg_ctl stop -m fast` 必达）、`alembic_version` 空表与提前父进程监控；收敛 Rust `UpdateManager` 单锁原子状态机，通过环境变量安全传递安装路径并支持自定义安装目录（`InstallDirRegKey` + `/D=`）及 NSIS 锁文件重试与旧版清理。
+- **前端体验、安全与评审演示增强**：新增「全部 / 精读 / 含图表核验 / 防幻觉降级」快捷筛选胶囊、多模态取证抽屉「放大原图」与「一键复制审计记录（Markdown）」、侧边栏端侧文本 + 视觉双模型真实就绪态展示、临时兴趣层剩余天数标签与全局 `ErrorBoundary`；修复 Tauri 独立模式下导出/预览链接绕过 `resolveApiUrl`、未通过质检卡片误显绿色核验徽章与摘要外链劫持无边框窗口等问题。
+
 ## [0.2.19] - 2026-12-07
 
 ### 更新亮点
