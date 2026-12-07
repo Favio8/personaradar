@@ -8,8 +8,8 @@ authors:
 repository-code: "https://github.com/Favio8/personaradar"
 url: "https://github.com/Favio8/personaradar"
 license: Apache-2.0
-version: "0.2.18"
-date-released: "2026-12-06"
+version: "0.2.19"
+date-released: "2026-12-07"
 keywords:
   - academic-agent
   - local-llm

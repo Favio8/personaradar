@@ -91,19 +91,22 @@ jobs:
           if (-not (Test-Path $sums)) { throw "Missing checksums: $sums" }
 
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
-          $notes = @"
-          PersonaRadar $version 新增了 MiniCPM 多模态取证核验工作台，优化了桌面端无边框顶栏与视觉一致性，并补齐了 Apache-2.0 开源仓库规范。
-
-          - **MiniCPM 多模态取证核验**：新增本地 PDF 表格裁剪证据接口与卡片首屏「MiniCPM 自主取证条」，支持一键打开分栏取证核验抽屉，对照查看 PDF 表格特写/整页原貌、文字层交叉校验读数与完整 Agent 决策轨迹。
-          - **自主扫描轨迹与快捷目标**：升级扫描过程面板为结构化多步行动卡（首轮选源、按编号补查与重规划），并在论文推送页新增示例研究目标胶囊。
-          - **桌面端视觉与布局修复**：修复「消息记录」中「全部已读」等右侧抽屉顶部操作键与窗口控制按钮重叠的问题；加高顶部滚动磨砂渐变区与拖拽区；将启动屏、缓存预览与系统托盘统一至墨朱视觉体系，并在侧边栏增加端侧模型状态指示。
-          - **开源规范补齐**：新增 Apache-2.0 许可证、`CONTRIBUTING.md`、`SECURITY.md`、`CITATION.cff`、`CHANGELOG.md`、GitHub Actions CI/发布流水线与新版中英文 README 界面展示。
-
-          ## Windows 安装与升级
-
-          从系统托盘退出 PersonaRadar，再运行 Windows x64 安装包。覆盖安装保留现有工作台资料。可用随附的 ``SHA256SUMS.txt`` 核对安装包。
-          "@
-          [System.IO.File]::WriteAllText($notesFile, $notes, (New-Object System.Text.UTF8Encoding($false)))
+          $pyScript = @'
+          import pathlib, re, sys
+          version, out_path = sys.argv[1], sys.argv[2]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+          match = re.search(pattern, text, flags=re.M | re.S)
+          body = match.group(1).strip() if match else f"PersonaRadar {version} Windows 独立版更新。"
+          footer = (
+              "\n\n## Windows 安装与升级\n\n"
+              "- **应用内更新（0.2.19 及以上）**：打开设置或系统托盘「检查更新」，点击「立即下载更新」查看实时进度并在校验通过后点击「立即重启并安装」。\n"
+              "- **手动覆盖安装**：从系统托盘退出 PersonaRadar，再运行 Windows x64 安装包；覆盖安装会完整保留现有科研画像与论文资料。可用随附的 `SHA256SUMS.txt` 核对安装包。\n"
+          )
+          pathlib.Path(out_path).write_text(body + footer, encoding="utf-8")
+          '@
+          python -c $pyScript $version $notesFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
