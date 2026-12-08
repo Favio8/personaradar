@@ -183,7 +183,7 @@ def visual_pair(settings, live):
             topic_fit=["低延迟视觉"],
             must_read_reason="表格可核查测量值",
             evidence=[
-                dict(source_id="abstract", page=None, locator="Abstract", observed="16 ms 到 8 ms")
+                dict(source_id="abstract", page=None, locator="Abstract", observed="reduced latency from 16 ms to 8 ms")
             ],
         )
         llm.critic_paper_decision.return_value = dict(critic_passed=True, critic_reason="依据完整")

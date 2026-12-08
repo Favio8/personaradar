@@ -201,8 +201,8 @@ Section "工作台"
     ${EndIf}
     Sleep 500
   ${Loop}
-  IfFileExists "$INSTDIR\app.previous\standalone-v1.tag" 0 +2
-  RMDir /r "$INSTDIR\app.previous"
+  ; Keep the previous version in app.previous. The recovery guide opens it with a restored
+  ; pre-upgrade backup, and the next upgrade replaces it.
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$DESKTOP\PersonaRadar 独立版.lnk" "$INSTDIR\app\PersonaRadar.exe"
   CreateShortcut "$SMPROGRAMS\PersonaRadar 独立版.lnk" "$INSTDIR\app\PersonaRadar.exe"

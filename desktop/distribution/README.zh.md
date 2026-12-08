@@ -47,7 +47,7 @@ Zotero 新归档包含「阅读笔记」和「推荐理由」两份子笔记。�
 
 ## 从升级前备份恢复
 
-安装程序保留上一版程序在 `app.previous`。退出工作台后，可以将可信的升级前数据库备份恢复到一个新的空目录，再用上一版程序打开恢复目录。
+升级成功后，安装程序保留上一版程序在 `app.previous`（约 500 MB），下次升级时替换。退出工作台后，可以将可信的升级前数据库备份恢复到一个新的空目录，再用上一版程序打开恢复目录。
 
 ```powershell
 $install = Join-Path $env:LOCALAPPDATA 'Programs/PersonaRadar Studio'
