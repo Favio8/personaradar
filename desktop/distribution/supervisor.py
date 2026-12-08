@@ -26,7 +26,7 @@ PG = ROOT / "postgres/bin"
 LOG = logging.getLogger("desktop")
 
 
-def atomic_json(path, value, *, sync=False):
+def atomic_json(path, value, *, sync=False, fallback_overwrite=False):
     temp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     payload = json.dumps(value, ensure_ascii=False)
     try:
@@ -35,16 +35,77 @@ def atomic_json(path, value, *, sync=False):
             stream.flush()
             if sync:
                 os.fsync(stream.fileno())
-        for attempt in range(10):
+        for attempt in range(20):
             try:
                 os.replace(temp, path)
                 return
             except PermissionError:
-                if attempt == 9:
+                if attempt == 19:
+                    if fallback_overwrite:
+                        # On Windows, a concurrent reader (e.g. AV or status poll) can block
+                        # MoveFileExW with WinError 5 while still allowing an in-place write.
+                        with path.open("w", encoding="utf-8") as direct:
+                            direct.write(payload)
+                            direct.flush()
+                            if sync:
+                                os.fsync(direct.fileno())
+                        return
                     raise
-                time.sleep(0.04 * (attempt + 1))
+                time.sleep(min(0.4, 0.04 * (attempt + 1)))
     finally:
         temp.unlink(missing_ok=True)
+
+
+def pg_safe_path(path):
+    """Return an ASCII-safe Windows 8.3 short path when available for PostgreSQL tools.
+
+    PostgreSQL binaries on Windows use the active ANSI code page for CLI paths
+    and PGDATA. Using 8.3 short paths (when NTFS short names are enabled) and
+    relative paths avoids failures under non-ASCII Windows user profiles.
+    """
+    raw = str(path)
+    if raw.isascii():
+        return raw
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetShortPathNameW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+        kernel.GetShortPathNameW.restype = wintypes.DWORD
+        needed = kernel.GetShortPathNameW(raw, None, 0)
+        if needed:
+            buf = ctypes.create_unicode_buffer(needed)
+            written = kernel.GetShortPathNameW(raw, buf, needed)
+            if written and buf.value.isascii():
+                return buf.value
+    except OSError:
+        pass
+    return raw
+
+
+LAUNCH_FILES_KEPT = 5
+
+
+def prune_launch_files(data, *, keep=LAUNCH_FILES_KEPT, protect=None):
+    """Remove old launch-*.json status files and leftover temporary files."""
+    protected = protect.resolve() if protect is not None else None
+    launch_files = [
+        path for path in data.glob("launch-*.json")
+        if path.is_file() and (protected is None or path.resolve() != protected)
+    ]
+    for old in _newest_first(launch_files)[keep:]:
+        with contextlib.suppress(OSError):
+            old.unlink()
+    cutoff = time.time() - 300
+    for pattern in (".launch-*.tmp", ".startup-preview*.tmp"):
+        for stale in data.glob(pattern):
+            with contextlib.suppress(OSError):
+                if stale.stat().st_mtime < cutoff:
+                    stale.unlink()
+    logs_dir = data / "logs"
+    if logs_dir.is_dir():
+        for marker in logs_dir.glob("ready-*.tmp"):
+            with contextlib.suppress(OSError):
+                if marker.stat().st_mtime < cutoff:
+                    marker.unlink()
 
 
 def signal_ready_file(signal):
@@ -192,7 +253,7 @@ def dump_database(backup, pg_port, password):
                 check=True,
             )
         subprocess.run(
-            [PG / "pg_restore.exe", "-l", pending],
+            [PG / "pg_restore.exe", "-l", pg_safe_path(pending)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             creationflags=HIDDEN,
@@ -243,12 +304,47 @@ def hold_supervisor_mutex():
     return handle
 
 
-def ports(count):
+def ports(count, *, exclude=()):
+    excluded = set(exclude)
+    chosen = []
     with contextlib.ExitStack() as stack:
-        listeners = [stack.enter_context(socket.socket()) for _ in range(count)]
-        for listener in listeners:
+        attempts = 0
+        while len(chosen) < count:
+            attempts += 1
+            if attempts > count * 20 + 20:
+                raise RuntimeError("无法分配可用的本机端口")
+            listener = stack.enter_context(socket.socket())
             listener.bind(("127.0.0.1", 0))
-        return [s.getsockname()[1] for s in listeners]
+            port = listener.getsockname()[1]
+            if port not in excluded and port not in chosen:
+                chosen.append(port)
+        return chosen
+
+
+def start_with_port_retry(name, spawn_fn, ready_fn, stopping, *, attempts=3, limit=90, exclude=()):
+    """Allocate a fresh port and retry if the service exits early (e.g. TOCTOU port race)."""
+    tried = set(exclude)
+    last_error = None
+    for attempt in range(attempts):
+        port = ports(1, exclude=tried)[0]
+        tried.add(port)
+        proc = spawn_fn(port)
+        try:
+            wait_for(lambda: ready_fn(port), proc, stopping, limit=limit)
+            return port, proc
+        except RuntimeError as exc:
+            last_error = exc
+            if proc is not None and proc.poll() is None:
+                with contextlib.suppress(Exception):
+                    proc.terminate()
+                    proc.wait(timeout=3)
+            if attempt == attempts - 1 or stopping():
+                raise
+            LOG.warning(
+                "%s failed to bind/start on port %s (attempt %d/%d): %s; retrying on a fresh port",
+                name, port, attempt + 1, attempts, exc,
+            )
+    raise last_error or RuntimeError(f"{name} 启动失败")
 
 
 def process_tree(parent):
@@ -446,7 +542,9 @@ def recover_workspace(redis):
 
 def supervise(data, state, parent, restore_backup=None, stopping=None):
     started_at = time.monotonic()
+    pg_cwd = pg_safe_path(data)
     os.chdir(data)
+    prune_launch_files(data, protect=state)
     stopping = stopping or process_tree(parent)
     sys.path.insert(0, str(BACKEND))
     config_path = data / "credentials.json"
@@ -457,10 +555,8 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             sync=True,
         )
     creds = json.loads(config_path.read_text(encoding="utf-8"))
-    pg_port, broker_port, api_port = ports(3)
     token = secrets.token_urlsafe(40)
-    base = f"http://127.0.0.1:{api_port}/{token}"
-    redis_base = f"redis://:{creds['redis']}@127.0.0.1:{broker_port}"
+    used_ports = set()
     # Avoid inheriting a developer's remote credentials, DB or workstation .env.
     from app.core.config import Settings
 
@@ -486,10 +582,6 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             raise RuntimeError("公开来源代理须为带端口且不含凭据的本机 HTTP 地址。")
         os.environ["TOPIC_SEARCH_PROXY"] = public_proxy
     os.environ.update(
-        DATABASE_URL=f"postgresql+psycopg://radar:{creds['db']}@127.0.0.1:{pg_port}/postgres",
-        REDIS_URL=redis_base + "/0",
-        CELERY_BROKER_URL=redis_base + "/1",
-        CELERY_RESULT_BACKEND=redis_base + "/2",
         SINGLE_USER_MODE="true",
         DESKTOP_MANAGED="true",
         APP_ENV="production",
@@ -502,7 +594,6 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
         ADMIN_INITIAL_PASSWORD=creds["admin"],
         ADMIN_SESSION_SECRET=creds["session"],
         PERSONARADAR_SESSION=token,
-        PERSONARADAR_PORT=str(api_port),
         PERSONARADAR_STANDALONE="1",
         PERSONARADAR_WORKER="reader-"
         + hashlib.sha256(str(data).encode()).hexdigest()[:12]
@@ -520,6 +611,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
     files = []
     timings = {}
     service_markers = {}
+    r = None
 
     def checkpoint(name):
         timings[name] = round(time.monotonic() - started_at, 3)
@@ -528,7 +620,8 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
     def start(name, args, cwd=data, extra=None, private=False):
         path = log_dir / (name + ".log")
         if path.exists() and path.stat().st_size > 5_000_000:
-            os.replace(path, path.with_suffix(".old.log"))
+            with contextlib.suppress(OSError):
+                os.replace(path, path.with_suffix(".old.log"))
         stream = path.open("ab")
         files.append(stream)
         proc = subprocess.Popen(
@@ -543,11 +636,19 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
         handles[name] = proc
         return proc
 
-    def stage(label):
-        atomic_json(state, {"phase": "starting", "detail": label})
+    def write_state(payload, *, fatal=False):
+        try:
+            atomic_json(state, payload, fallback_overwrite=True)
+        except OSError:
+            if fatal:
+                raise
+            LOG.warning("Could not update launch status file %s", state.name, exc_info=True)
 
-    def run_step(name, args, limit, extra=None):
-        proc = start(name, args, extra=extra)
+    def stage(label):
+        write_state({"phase": "starting", "detail": label})
+
+    def run_step(name, args, limit, extra=None, cwd=data):
+        proc = start(name, args, cwd=cwd, extra=extra)
         deadline = time.monotonic() + limit
         while proc.poll() is None and time.monotonic() < deadline and not stopping():
             time.sleep(0.25)
@@ -563,12 +664,12 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
         if proc.returncode:
             raise RuntimeError(name + " 未完成，请查看 " + str(log_dir / (name + ".log")))
 
-    def pg_ready():
+    def pg_ready(port):
         import psycopg
 
         try:
             with psycopg.connect(
-                host="127.0.0.1", port=pg_port, dbname="postgres", user="radar",
+                host="127.0.0.1", port=port, dbname="postgres", user="radar",
                 password=creds["db"], connect_timeout=1,
             ):
                 return True
@@ -588,9 +689,9 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
     preview_path = data / "startup-preview.json"
     workspace_fingerprint = hashlib.sha256(config_path.read_bytes()).hexdigest()
 
-    def refresh_startup_preview():
+    def refresh_startup_preview(base_url):
         try:
-            response = http.get(base + "/api/member/radar/delivery/startup-preview")
+            response = http.get(base_url + "/api/member/radar/delivery/startup-preview")
             if not response.is_success:
                 LOG.warning("Startup preview unavailable (HTTP %s)", response.status_code)
                 return
@@ -598,7 +699,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             if not isinstance(snapshot, dict):
                 return
             snapshot["workspace"] = workspace_fingerprint
-            atomic_json(preview_path, snapshot)
+            atomic_json(preview_path, snapshot, fallback_overwrite=True)
         except (httpx.RequestError, OSError, ValueError, TypeError):
             LOG.warning("Could not refresh the startup preview")
 
@@ -613,16 +714,18 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             pw = data / "init-password.tmp"
             pw.write_text(creds["db"] + "\n", encoding="ascii")
             try:
+                # Pass relative directory and password file names with cwd=pg_cwd so
+                # PostgreSQL does not choke on non-ASCII Windows user profile paths.
                 run_step(
                     "initdb",
                     [
                         PG / "initdb.exe",
                         "-D",
-                        temp,
+                        temp.name,
                         "-U",
                         "radar",
                         "--pwfile",
-                        pw,
+                        pw.name,
                         "-A",
                         "scram-sha-256",
                         "-E",
@@ -630,6 +733,8 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                         "--no-locale",
                     ],
                     120,
+                    extra={"LC_ALL": "C", "PGCLIENTENCODING": "UTF8"},
+                    cwd=pg_cwd,
                 )
                 if cluster.exists():
                     # A cluster without PG_VERSION may still hold the user's data after a
@@ -645,41 +750,69 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                 pw.unlink(missing_ok=True)
                 if temp.exists():
                     shutil.rmtree(temp, ignore_errors=True)
-        pg = start(
-            "postgres", [PG / "postgres.exe", "-D", cluster, "-h", "127.0.0.1", "-p", str(pg_port),
-                         "-c", "timezone=UTC"]
+
+        def spawn_pg(port):
+            return start(
+                "postgres",
+                [PG / "postgres.exe", "-D", cluster.name, "-h", "127.0.0.1", "-p", str(port),
+                 "-c", "timezone=UTC"],
+                cwd=pg_cwd,
+                extra={"LC_ALL": "C", "PGCLIENTENCODING": "UTF8"},
+            )
+
+        pg_port, _pg = start_with_port_retry(
+            "postgres", spawn_pg, pg_ready, stopping, exclude=used_ports
         )
+        used_ports.add(pg_port)
+        os.environ["DATABASE_URL"] = (
+            f"postgresql+psycopg://radar:{creds['db']}@127.0.0.1:{pg_port}/postgres"
+        )
+
         if restore_backup is not None:
-            wait_for(pg_ready, pg, stopping)
             stage("正在将备份恢复到新资料目录")
             run_step(
                 "restore",
                 [PG / "pg_restore.exe", "--no-owner", "--no-privileges", "--exit-on-error",
                  "--single-transaction", "-h", "127.0.0.1", "-p", str(pg_port),
-                 "-U", "radar", "-d", "postgres", restore_backup],
-                300, extra={"PGPASSWORD": creds["db"]},
+                 "-U", "radar", "-d", "postgres", pg_safe_path(restore_backup)],
+                300, extra={"PGPASSWORD": creds["db"]}, cwd=pg_cwd,
             )
-            atomic_json(state, {"phase": "restored", "detail": "备份恢复成功"})
+            write_state({"phase": "restored", "detail": "备份恢复成功"}, fatal=True)
             return
         stage("正在启动任务队列")
-        (broker / "redis.conf").write_text(
-            f"bind 127.0.0.1\nport {broker_port}\nprotected-mode yes\n"
-            f'requirepass {creds["redis"]}\nappendonly yes\nsave ""\n',
-            encoding="ascii",
-        )
-        redis = start("redis", [ROOT / "redis/redis-server.exe", "redis.conf"], cwd=broker)
-        r = Redis.from_url(redis_base + "/0", socket_connect_timeout=1, socket_timeout=3)
+        redis_holder = {"client": None}
 
-        def redis_ready():
+        def spawn_redis(port):
+            (broker / "redis.conf").write_text(
+                f"bind 127.0.0.1\nport {port}\nprotected-mode yes\n"
+                f'requirepass {creds["redis"]}\nappendonly yes\nsave ""\n',
+                encoding="ascii",
+            )
+            redis_holder["client"] = Redis.from_url(
+                f"redis://:{creds['redis']}@127.0.0.1:{port}/0",
+                socket_connect_timeout=1, socket_timeout=3,
+            )
+            return start("redis", [ROOT / "redis/redis-server.exe", "redis.conf"], cwd=broker)
+
+        def redis_ready(_port):
             from redis.exceptions import ConnectionError, TimeoutError
 
             try:
-                return r.ping()
+                return redis_holder["client"].ping()
             except (ConnectionError, TimeoutError):
                 return False
 
-        wait_for(pg_ready, pg, stopping)
-        wait_for(redis_ready, redis, stopping)
+        broker_port, _redis = start_with_port_retry(
+            "redis", spawn_redis, redis_ready, stopping, exclude=used_ports
+        )
+        used_ports.add(broker_port)
+        r = redis_holder["client"]
+        redis_base = f"redis://:{creds['redis']}@127.0.0.1:{broker_port}"
+        os.environ.update(
+            REDIS_URL=redis_base + "/0",
+            CELERY_BROKER_URL=redis_base + "/1",
+            CELERY_RESULT_BACKEND=redis_base + "/2",
+        )
         checkpoint("storage_ready")
         stage("正在检查资料库版本")
         import psycopg
@@ -736,7 +869,8 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             host=os.environ["OLLAMA_BASE_URL"],
         )
         if storage is not None:
-            port = ports(1)[0]
+            port = ports(1, exclude=used_ports)[0]
+            used_ports.add(port)
             managed = f"http://127.0.0.1:{port}"
             os.environ["OLLAMA_BASE_URL"] = managed
             os.environ["PERSONARADAR_MODEL_ENGINE"] = "bundled"
@@ -746,9 +880,22 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             os.environ.pop("PERSONARADAR_MODEL_STORAGE", None)
         os.environ["PERSONARADAR_MODEL_HOST"] = os.environ["OLLAMA_BASE_URL"]
         stage("正在连接论文工作台")
-        api = start("api", [*python, "api"])
+
+        def spawn_api(port):
+            os.environ["PERSONARADAR_PORT"] = str(port)
+            return start("api", [*python, "api"])
+
+        api_port, _api = start_with_port_retry(
+            "api",
+            spawn_api,
+            lambda port: url_ok(f"http://127.0.0.1:{port}/{token}/ready"),
+            stopping,
+            limit=150,
+            exclude=used_ports,
+        )
+        used_ports.add(api_port)
+        base = f"http://127.0.0.1:{api_port}/{token}"
         checkpoint("api_spawned")
-        wait_for(lambda: url_ok(base + "/ready"), api, stopping, 150)
         checkpoint("reading_ready")
         mark_ready(data)
 
@@ -776,7 +923,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                 "degraded": "资料已可阅读，部分后台服务未就绪",
                 "ready": "工作台已就绪",
             }[background]
-            atomic_json(state, {
+            write_state({
                 "phase": "ready", "detail": detail, "base": base,
                 "model_host": os.environ["OLLAMA_BASE_URL"],
                 "engine": os.environ["PERSONARADAR_MODEL_ENGINE"],
@@ -846,7 +993,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                     checkpoint("background_settled")
                 publish()
             if time.monotonic() >= next_preview_refresh:
-                refresh_startup_preview()
+                refresh_startup_preview(base)
                 next_preview_refresh = time.monotonic() + 60
             time.sleep(0.6)
     finally:
@@ -885,7 +1032,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                     proc.kill()
                     proc.wait(timeout=3)
 
-        if "redis" in handles and handles["redis"].poll() is None:
+        if r is not None and "redis" in handles and handles["redis"].poll() is None:
             with contextlib.suppress(Exception):
                 r.shutdown(nosave=True)
             with contextlib.suppress(Exception):
@@ -898,7 +1045,8 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
         if "postgres" in handles and handles["postgres"].poll() is None:
             try:
                 subprocess.run(
-                    [PG / "pg_ctl.exe", "stop", "-D", cluster, "-m", "fast", "-w", "-t", "20"],
+                    [PG / "pg_ctl.exe", "stop", "-D", cluster.name, "-m", "fast", "-w", "-t", "20"],
+                    cwd=pg_cwd,
                     capture_output=True,
                     creationflags=HIDDEN,
                     timeout=25,
@@ -970,7 +1118,10 @@ if __name__ == "__main__":
                 )
         except Exception as exc:
             LOG.exception("Workspace stopped")
-            atomic_json(
-                args.state, {"phase": "failed", "detail": str(exc), "logs": str(args.data / "logs")}
-            )
+            with contextlib.suppress(OSError):
+                atomic_json(
+                    args.state,
+                    {"phase": "failed", "detail": str(exc), "logs": str(args.data / "logs")},
+                    fallback_overwrite=True,
+                )
             sys.exit(1)

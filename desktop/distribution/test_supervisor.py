@@ -82,21 +82,24 @@ def test_prune_keeps_newest_and_the_protected_dump(tmp_path: Path) -> None:
     )
 
 
-def test_supervisor_mutex_is_visible_to_the_installer() -> None:
+def test_supervisor_mutex_is_visible_to_the_installer(monkeypatch: pytest.MonkeyPatch) -> None:
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.OpenMutexW.restype = wintypes.HANDLE
     kernel.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
     synchronize = 0x00100000
+    # Use a unique name so the test remains isolated even while a live desktop instance runs.
+    mutex_name = f"{supervisor.SUPERVISOR_MUTEX}-test-{os.getpid()}"
+    monkeypatch.setattr(supervisor, "SUPERVISOR_MUTEX", mutex_name)
 
     handle = supervisor.hold_supervisor_mutex()
     try:
         assert handle
-        opened = kernel.OpenMutexW(synchronize, False, supervisor.SUPERVISOR_MUTEX)
+        opened = kernel.OpenMutexW(synchronize, False, mutex_name)
         assert opened, "installer.nsi opens this name with OpenMutexW"
         kernel.CloseHandle(wintypes.HANDLE(opened))
     finally:
         kernel.CloseHandle(wintypes.HANDLE(handle))
-    assert not kernel.OpenMutexW(synchronize, False, supervisor.SUPERVISOR_MUTEX)
+    assert not kernel.OpenMutexW(synchronize, False, mutex_name)
 
 
 def test_model_server_environment_drops_workspace_secrets() -> None:
@@ -116,6 +119,86 @@ def test_model_server_environment_drops_workspace_secrets() -> None:
 def test_installer_waits_for_the_supervisor_mutex() -> None:
     script = Path(__file__).with_name("installer.nsi").read_text(encoding="utf-8")
     assert f'w "{supervisor.SUPERVISOR_MUTEX}"' in script
+
+
+def test_atomic_json_falls_back_to_overwrite_on_winerror_5(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "launch-123.json"
+    target.write_text('{"phase":"starting"}', encoding="utf-8")
+    monkeypatch.setattr(supervisor.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(
+        supervisor.os,
+        "replace",
+        lambda *_a, **_kw: (_ for _ in ()).throw(PermissionError(13, "Access is denied")),
+    )
+    with pytest.raises(PermissionError):
+        supervisor.atomic_json(target, {"phase": "ready"})
+
+    supervisor.atomic_json(target, {"phase": "ready"}, fallback_overwrite=True)
+    assert target.read_text(encoding="utf-8") == '{"phase": "ready"}'
+    assert not list(tmp_path.glob(".launch-*.tmp"))
+
+
+def test_prune_launch_files_keeps_newest_and_protected(tmp_path: Path) -> None:
+    files = [_touch(tmp_path / f"launch-{i}.json", (i + 1) * SECOND) for i in range(10)]
+    current = files[0]
+    stale_tmp = _touch(tmp_path / ".launch-99.json.1.abcd.tmp", 1 * SECOND)
+    unrelated = _touch(tmp_path / "credentials.json", 1 * SECOND)
+
+    supervisor.prune_launch_files(tmp_path, keep=3, protect=current)
+
+    remaining = sorted(path.name for path in tmp_path.iterdir())
+    assert remaining == sorted(
+        [current.name, files[7].name, files[8].name, files[9].name, unrelated.name]
+    )
+    assert not stale_tmp.exists()
+
+
+def test_pg_safe_path_handles_ascii_and_chinese_paths(tmp_path: Path) -> None:
+    ascii_dir = tmp_path / "ascii_dir"
+    ascii_dir.mkdir()
+    assert supervisor.pg_safe_path(ascii_dir) == str(ascii_dir)
+
+    cn_dir = tmp_path / "测试用户" / "postgres"
+    cn_dir.mkdir(parents=True)
+    resolved = supervisor.pg_safe_path(cn_dir)
+    assert Path(resolved).resolve() == cn_dir.resolve()
+
+
+def test_start_with_port_retry_recovers_from_port_conflict() -> None:
+    seen_ports: list[int] = []
+
+    class _Proc:
+        def __init__(self, code: int | None) -> None:
+            self.returncode = code
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def terminate(self) -> None:
+            self.returncode = 1
+
+        def wait(self, timeout: float | None = None) -> int:
+            return self.returncode or 0
+
+    def spawn(port: int) -> _Proc:
+        seen_ports.append(port)
+        # First port simulates bind failure (process exits immediately with code 1).
+        return _Proc(1 if len(seen_ports) == 1 else None)
+
+    port, proc = supervisor.start_with_port_retry(
+        "api",
+        spawn,
+        lambda p: p == seen_ports[-1],
+        lambda: False,
+        attempts=3,
+        limit=5,
+    )
+    assert len(seen_ports) == 2
+    assert seen_ports[0] != seen_ports[1]
+    assert port == seen_ports[1]
+    assert proc.poll() is None
 
 
 def test_dump_database_against_real_postgres(tmp_path: Path, monkeypatch) -> None:
@@ -163,3 +246,67 @@ def test_dump_database_against_real_postgres(tmp_path: Path, monkeypatch) -> Non
             [pg / "pg_ctl.exe", "-D", cluster, "-m", "fast", "-w", "stop"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
         )
+
+
+def test_real_postgres_initializes_and_starts_under_chinese_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify relative -D + pg_safe_path works under a non-ASCII (Chinese) workspace path."""
+    import socket
+    import subprocess
+
+    bin_dir = os.environ.get("PERSONARADAR_PG_BIN")
+    if not bin_dir:
+        pytest.skip("PERSONARADAR_PG_BIN is not set")
+    pg = Path(bin_dir)
+    monkeypatch.setattr(supervisor, "PG", pg)
+
+    workspace = tmp_path / "测试用户" / "工作区"
+    workspace.mkdir(parents=True)
+    pg_cwd = supervisor.pg_safe_path(workspace)
+    pw = workspace / "init-password.tmp"
+    pw.write_text("secret\n", encoding="ascii")
+    subprocess.run(
+        [pg / "initdb.exe", "-D", "postgres", "-U", "radar", "--pwfile", pw.name,
+         "-A", "scram-sha-256", "-E", "UTF8", "--no-locale"],
+        cwd=pg_cwd,
+        check=True,
+        capture_output=True,
+    )
+    assert (workspace / "postgres" / "PG_VERSION").is_file()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    proc = subprocess.Popen(
+        [pg / "postgres.exe", "-D", "postgres", "-h", "127.0.0.1", "-p", str(port),
+         "-c", "timezone=UTC"],
+        cwd=pg_cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=supervisor.HIDDEN,
+    )
+    try:
+        # Wait for postgres to accept TCP connections on the chosen port.
+        def tcp_ready() -> bool:
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                    return True
+            except OSError:
+                return False
+
+        supervisor.wait_for(tcp_ready, proc, lambda: False, limit=30)
+        backup = workspace / "before-cn-1.dump"
+        supervisor.dump_database(backup, port, "secret")
+        assert backup.is_file() and backup.stat().st_size > 0
+    finally:
+        subprocess.run(
+            [pg / "pg_ctl.exe", "stop", "-D", "postgres", "-m", "fast", "-w", "-t", "20"],
+            cwd=pg_cwd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+        )
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=5)

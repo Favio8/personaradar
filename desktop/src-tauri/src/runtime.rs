@@ -19,6 +19,7 @@ pub struct Runtime {
     data: PathBuf,
     files: PathBuf,
     child: Mutex<Option<Child>>,
+    last_record: Mutex<Option<Value>>,
     launching: AtomicBool,
 }
 
@@ -37,6 +38,7 @@ impl Runtime {
             data,
             files,
             child: Mutex::new(None),
+            last_record: Mutex::new(None),
             launching: AtomicBool::new(true),
         })
     }
@@ -60,6 +62,9 @@ impl Runtime {
         fs::create_dir_all(self.data.join("logs")).map_err(|e| e.to_string())?;
         if self.state.exists() {
             fs::remove_file(&self.state).map_err(|e| e.to_string())?;
+        }
+        if let Ok(mut cached) = self.last_record.lock() {
+            *cached = None;
         }
         let mut cmd = Command::new(self.files.join("python/python.exe"));
         cmd.args(["-I", "-B", "-X", "utf8"])
@@ -98,16 +103,25 @@ impl Runtime {
         let record = fs::read(&self.state)
             .ok()
             .and_then(|v| serde_json::from_slice::<Value>(&v).ok());
+        let effective = match record {
+            Some(parsed) => {
+                if let Ok(mut cached) = self.last_record.lock() {
+                    *cached = Some(parsed.clone());
+                }
+                Some(parsed)
+            }
+            None => self.last_record.lock().ok().and_then(|cached| cached.clone()),
+        };
         let running = self
             .child
             .lock()
             .ok()
             .and_then(|mut p| p.as_mut()?.try_wait().ok())
             .is_some_and(|code| code.is_none());
-        if !running && !record.as_ref().is_some_and(|v| v["phase"] == "failed") {
+        if !running && !effective.as_ref().is_some_and(|v| v["phase"] == "failed") {
             return json!({"phase":"failed","detail":"本地服务已退出，请重试或重新运行安装程序。","logs":self.data});
         }
-        record.unwrap_or_else(|| json!({"phase":"starting","detail":"正在启动个人论文工作台"}))
+        effective.unwrap_or_else(|| json!({"phase":"starting","detail":"正在启动个人论文工作台"}))
     }
 
     pub fn api_base(&self) -> Result<String, String> {
