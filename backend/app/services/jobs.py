@@ -10,6 +10,10 @@ class JobCancelledError(RuntimeError):
     pass
 
 
+class ScanTimeoutError(JobCancelledError):
+    """Raised when a scan exhausts its wall-clock time budget."""
+
+
 def create_job(
     session: Session,
     kind: str,

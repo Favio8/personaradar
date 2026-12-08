@@ -18,9 +18,8 @@ from app.services.llm_service import (
     probe_ollama_readiness,
 )
 from app.services.radar_scan import (
-    ACTIVE_SCAN_STATES,
     build_profile_input_snapshot,
-    find_scan,
+    find_in_flight_scan,
     lock_workspace_scans,
     request_scan,
     scan_profile_ready,
@@ -169,13 +168,18 @@ def claim_due_scan(session: Session, settings: Settings, now: datetime) -> str |
     if existing and scan_status(existing) == "prepared":
         if existing.scheduled_for != slot:
             existing.scheduled_for = slot
-        return existing.id if slot <= now else None
+        if slot > now:
+            return None
+        if find_in_flight_scan(session, account.id, exclude_id=existing.id) is not None:
+            return None
+        return existing.id
     retry = retry_at(existing)
     retry_due = retry is not None and retry <= now
     if existing is not None and existing.status != JobStatus.PENDING and not retry_due:
         return None
-    latest = find_scan(session, account.id)
-    if latest and latest is not existing and scan_status(latest) in ACTIVE_SCAN_STATES:
+    if find_in_flight_scan(
+        session, account.id, exclude_id=existing.id if existing is not None else None
+    ) is not None:
         return None
     snapshot = build_profile_input_snapshot(session, account.open_id)
     if not scan_profile_ready(snapshot):

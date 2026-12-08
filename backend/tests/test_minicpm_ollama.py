@@ -200,3 +200,27 @@ def test_native_screening_preserves_long_identifiers(service):
     assert result.per_member[ids[1]] == {17: 93}
     assert call.call_args.kwargs["max_tokens"] < 200
 
+
+def test_ollama_request_timeout_is_clamped_to_scan_deadline(settings):
+    import time
+    from contextlib import nullcontext
+    from app.services.jobs import ScanTimeoutError
+
+    # Configured timeout is 180s, but scan only has ~3.5s remaining.
+    svc = LlmService(settings, deadline_monotonic=time.monotonic() + 3.5)
+    svc._primary_semaphore = Mock()
+    svc._primary_semaphore.slot.side_effect = lambda *, timeout=None: nullcontext()
+    reply = response(200, message={"content": '{"ok": true}'})
+    with patch("httpx.post", return_value=reply) as post:
+        svc._json_completion("system", "prompt", retries=2)
+    used_timeout = post.call_args.kwargs["timeout"]
+    assert 0.1 < used_timeout <= 3.6
+    assert svc._primary_semaphore.slot.call_args.kwargs["timeout"] <= 3.6
+
+    # Once the scan deadline has elapsed, raises ScanTimeoutError without calling Ollama.
+    expired = LlmService(settings, deadline_monotonic=time.monotonic() - 1.0)
+    expired._primary_semaphore = Mock()
+    with patch("httpx.post") as post, pytest.raises(ScanTimeoutError):
+        expired._json_completion("system", "prompt", retries=2)
+    post.assert_not_called()
+

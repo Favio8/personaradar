@@ -431,7 +431,7 @@ def test_must_read_threshold_and_fulltext(llm):
     ) == (False, ["must_read_below_threshold", "must_read_missing_fulltext_evidence"])
 
 
-def test_invalid_json_and_model_outage_propagate(record_property):
+def test_invalid_json_propagates_and_model_outage_degrades_to_abstract(record_property):
     service = object.__new__(LlmService)
     with (
         patch.object(service, "_create_completion", return_value="invalid"),
@@ -439,13 +439,57 @@ def test_invalid_json_and_model_outage_propagate(record_property):
     ):
         evaluate(service)
     outage = LlmUnavailableError("offline")
-    with (
-        patch.object(service, "_create_completion", side_effect=outage),
-        pytest.raises(LlmUnavailableError) as caught,
-    ):
-        evaluate(service)
-    assert caught.value is outage
-    record_property("model_error", type(caught.value).__name__)
+    with patch.object(service, "_create_completion", side_effect=outage):
+        degraded = evaluate(service)
+    assert degraded["deliverable"] is True
+    assert degraded["model_degraded"] is True
+    assert degraded["decision"]["tier"] == "daily_digest"
+    assert degraded["decision"]["evidence"] == [
+        {
+            "source_id": "abstract",
+            "page": None,
+            "locator": "Abstract",
+            "observed": "Method A uses event cameras.",
+        }
+    ]
+    assert "暂不可用" in degraded["downgrade_reason"]
+    record_property("model_degraded", degraded["model_degraded"])
+
+    # Hard gates still apply during model outage fallback (e.g. withdrawn or empty abstract).
+    with patch.object(service, "_create_completion", side_effect=outage):
+        blocked = evaluate(service, withdrawn=True)
+    assert blocked["deliverable"] is False
+    assert "source_withdrawn" in blocked["gate_reasons"]
+
+    paper = make_paper(1, "No abstract paper")
+    paper.abstract = ""
+    with patch.object(service, "_create_completion", side_effect=outage):
+        no_abstract = evaluate_paper_decision(
+            service,
+            paper=paper,
+            profile=make_profile(1, "group"),
+            settings=Settings(_env_file=None, llm_provider="ollama"),
+            profile_version="v1",
+            raw_relevance=88,
+            summary_zh="摘要",
+            core_method="方法",
+            key_results=[],
+            reason="理由",
+        )
+    assert no_abstract["deliverable"] is False
+    assert no_abstract["decision"]["tier"] == "discard"
+
+
+def test_critic_outage_on_daily_digest_degrades_to_abstract_instead_of_dropping(llm):
+    llm.assess_paper_decision.return_value["tier"] = "daily_digest"
+    llm.critic_paper_decision.side_effect = LlmUnavailableError("critic offline")
+    result = evaluate(llm)
+    assert result["deliverable"] is True
+    assert result["model_degraded"] is True
+    assert result["decision"]["tier"] == "daily_digest"
+    assert result["decision"]["evidence"] == [abstract()]
+    assert result["decision"]["core_method"] == ""
+    assert result["decision"]["key_results"] == []
 
 
 def test_render_real_pdf_page_for_inspection(llm):

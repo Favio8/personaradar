@@ -969,7 +969,9 @@ class PipelineService:
                 step.update(failed=True, outcome="failed")
                 return []
 
-        def screen(hits: list[PaperCandidate]):
+        def screen(
+            hits: list[PaperCandidate],
+        ) -> tuple[list[PaperCandidate], dict[str, dict[int, int]], list[str], int]:
             if reference:
                 exact_items = [
                     p for p in hits
@@ -1765,6 +1767,10 @@ class PipelineService:
                 wanted_table = re.search(
                     r"(?:\btable\s*|表\s*)(\d{1,3}[a-z]?)(?![a-z0-9])", evidence_goal, re.I,
                 )
+                decision_kwargs: dict[str, Any] = {}
+                if wanted_table:
+                    decision_kwargs["requested_table"] = wanted_table[1]
+                    decision_kwargs["evidence_focus"] = evidence_goal
                 snapshot = evaluate_paper_decision(
                     self._llm,
                     paper=paper,
@@ -1781,10 +1787,7 @@ class PipelineService:
                     load_pdf=partial(personal_pdf, self._session, paper, self._settings),
                     confirmed_directions=[d.model_dump() for d in context.directions],
                     allow_deep=allow_deep,
-                    **({
-                        "requested_table": wanted_table[1],
-                        "evidence_focus": evidence_goal,
-                    } if wanted_table else {}),
+                    **decision_kwargs,
                     withdrawn=bool((paper.raw or {}).get("withdrawn")),
                     duplicate=bool(
                         self._session.scalar(
@@ -3157,6 +3160,11 @@ class PipelineService:
                 )
                 discovered_at = time.monotonic()
                 progress("discovering")
+                discover_kwargs: dict[str, Any] = {}
+                if retry_sources:
+                    discover_kwargs["retry_sources"] = retry_sources
+                if goal:
+                    discover_kwargs["goal"] = goal
                 discovery = self._discover_candidates(
                     job.kind,
                     contexts,
@@ -3166,8 +3174,7 @@ class PipelineService:
                     direction_config=chat_direction,
                     chat_id=chat.chat_id,
                     goal_plan=goal_plan,
-                    **({"retry_sources": retry_sources} if retry_sources else {}),
-                    **({"goal": goal} if goal else {}),
+                    **discover_kwargs,
                 )
                 search_steps.extend(discovery.search_steps)
                 failed_sources.update(discovery.failed_sources)
@@ -3352,7 +3359,7 @@ class PipelineService:
                         for paper_id, (_, _, analysis) in analyses.items()
                     }
                     pending.sort(
-                        key=lambda entry, scores=scores: scores.get(entry[2].id, 0), reverse=True
+                        key=lambda entry: scores.get(entry[2].id, 0), reverse=True
                     )
                     deep_ids = {
                         entry[2].id for entry in pending[:3] if scores.get(entry[2].id, 0) >= 80
@@ -3377,6 +3384,13 @@ class PipelineService:
                         continue
                     try:
                         _, _, analysis = result_tuple
+                        persist_kwargs: dict[str, Any] = {}
+                        if workspace_progress:
+                            persist_kwargs["allow_deep"] = paper.id in deep_ids
+                        if goal:
+                            persist_kwargs["evidence_goal"] = goal
+                        if delivery_direction_ids:
+                            persist_kwargs["delivery_direction_ids"] = delivery_direction_ids
                         qualifying = self._persist_analysis(
                             paper,
                             analysis,
@@ -3389,13 +3403,7 @@ class PipelineService:
                             profile_version=profile_version,
                             constraints_version=constraints_version,
                             decision_outcomes=decision_outcomes,
-                            **({"allow_deep": paper.id in deep_ids} if workspace_progress else {}),
-                            **({"evidence_goal": goal} if goal else {}),
-                            **(
-                                {"delivery_direction_ids": delivery_direction_ids}
-                                if delivery_direction_ids
-                                else {}
-                            ),
+                            **persist_kwargs,
                         )
                         # Fold the progress bump into the same transaction as the
                         # analysis persist so each paper costs one commit, not two.
@@ -3669,6 +3677,23 @@ class PipelineService:
                 .order_by(MemberRecommendation.paper_id, MemberRecommendation.score.desc())
             ).all()
             member_ids = {profile.id for _, profile in rec_rows}
+            already_pushed_pairs: set[tuple[int, int]] = set()
+            if member_ids and not include_pushed:
+                pushed_rec_rows = self._session.execute(
+                    select(
+                        MemberRecommendation.paper_id,
+                        MemberRecommendation.member_profile_id,
+                    ).where(
+                        MemberRecommendation.chat_id == chat_id,
+                        MemberRecommendation.paper_id.in_(paper_ids),
+                        MemberRecommendation.member_profile_id.in_(member_ids),
+                        MemberRecommendation.status == "pushed",
+                        MemberRecommendation.job_id != job_id,
+                    )
+                ).all()
+                already_pushed_pairs = {
+                    (int(row[0]), int(row[1])) for row in pushed_rec_rows
+                }
             match_types: dict[tuple[int, int], str] = {}
             if member_ids:
                 type_rows = self._session.execute(
@@ -3684,6 +3709,9 @@ class PipelineService:
                 for paper_id_row, member_id, match_type in type_rows:
                     match_types[(paper_id_row, member_id)] = match_type or MATCH_TYPE_PRECISE
             for recommendation, profile in rec_rows:
+                if (recommendation.paper_id, profile.id) in already_pushed_pairs:
+                    self._block_recommendation(recommendation, "已在其他扫描中推送")
+                    continue
                 if recommendation.content_lane == "classic":
                     classic_papers.add(recommendation.paper_id)
                 from app.services.direction_evidence import delivery_allowed

@@ -51,7 +51,7 @@ def test_scheduled_scan_runs_once_and_waits_for_active_manual(tmp_path, monkeypa
     existing = Mock(return_value=None)
     monkeypatch.setattr(daily_scan, "slot_job", existing)
     current = Mock(return_value=JobRun(id="manual", status=JobStatus.RUNNING))
-    monkeypatch.setattr(daily_scan, "find_scan", current)
+    monkeypatch.setattr(daily_scan, "find_in_flight_scan", current)
     assert daily_scan.claim_due_scan(db, settings, NOW) is None
 
     current.return_value = None
@@ -84,9 +84,14 @@ def test_prepared_papers_wait_until_delivery_time(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(daily_scan, "slot_job", Mock(return_value=prepared))
     monkeypatch.setattr(daily_scan, "scan_status", Mock(return_value="prepared"))
+    in_flight = Mock(return_value=None)
+    monkeypatch.setattr(daily_scan, "find_in_flight_scan", in_flight)
     readiness = Mock(side_effect=AssertionError("Delivery can use already prepared work"))
     monkeypatch.setattr(daily_scan, "probe_ollama_readiness", readiness)
     assert daily_scan.claim_due_scan(db, settings, target - timedelta(minutes=15)) is None
+    in_flight.return_value = JobRun(id="manual-running", status=JobStatus.RUNNING)
+    assert daily_scan.claim_due_scan(db, settings, target) is None
+    in_flight.return_value = None
     assert daily_scan.claim_due_scan(db, settings, target) == "prepared"
 
 
@@ -104,7 +109,7 @@ def test_early_morning_slot_is_prepared_before_local_midnight(tmp_path, monkeypa
         tomorrow - timedelta(days=1)
     )
     monkeypatch.setattr(daily_scan, "slot_job", Mock(return_value=None))
-    monkeypatch.setattr(daily_scan, "find_scan", Mock(return_value=None))
+    monkeypatch.setattr(daily_scan, "find_in_flight_scan", Mock(return_value=None))
     monkeypatch.setattr(daily_scan, "check_llm_config", Mock())
     monkeypatch.setattr(
         daily_scan, "build_profile_input_snapshot",

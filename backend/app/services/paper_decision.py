@@ -78,19 +78,24 @@ def inspect_visual_evidence(
             crop, target = located
         else:
             crop = table_crop(pdf_bytes, selected[0], requested_table)
-    images = paper_documents.page_images(
-        pdf_bytes, selected,
-        **({"crop": crop} if crop else {}),
-        **({"min_side": 96} if target else {}),
-    )
+    image_kwargs: dict[str, Any] = {}
+    if crop:
+        image_kwargs["crop"] = crop
+    if target:
+        image_kwargs["min_side"] = 96
+    images = paper_documents.page_images(pdf_bytes, selected, **image_kwargs)
+    visual_kwargs: dict[str, Any] = {}
+    if focus:
+        visual_kwargs["focus"] = focus
+    if target:
+        visual_kwargs["target"] = target
     result = VisualInspection.model_validate(
         llm.inspect_paper_visuals(
             paper_title=paper.title,
             source_id=source_id,
             pages=selected,
             images=images,
-            **({"focus": focus} if focus else {}),
-            **({"target": target} if target else {}),
+            **visual_kwargs,
         )
     )
     items = [
@@ -171,6 +176,26 @@ def _quote_excerpt(abstract: str, item: EvidenceItem) -> str:
     quote = _plain_text(item.observed)
     index = source.casefold().find(quote.casefold())
     return source[max(0, index - 200):index + len(quote) + 200] if quote and index >= 0 else ""
+
+
+def _fallback_abstract_evidence(abstract: str | None) -> list[EvidenceItem]:
+    """Extract a short verbatim excerpt from the abstract when the decision model is offline."""
+    cleaned = _plain_text(abstract or "")
+    if not cleaned:
+        return []
+    snippet = cleaned[:240].strip()
+    for sep in (". ", "。", "; "):
+        pos = cleaned.find(sep)
+        if 20 <= pos <= 240:
+            snippet = cleaned[: pos + len(sep.strip())].strip()
+            break
+    item = EvidenceItem(
+        source_id="abstract",
+        page=None,
+        locator="Abstract",
+        observed=snippet,
+    )
+    return [item] if _quote_excerpt(abstract or "", item) else []
 
 
 def validate_decision_gates(
@@ -264,7 +289,74 @@ def evaluate_paper_decision(
             "reason": reason,
         },
     }
-    draft = llm.assess_paper_decision(context)
+    threshold = max(DAILY_DIGEST_THRESHOLD, settings.recommendation_threshold)
+    corpus = f"{paper.title}\n{paper.abstract}"
+    allowed: dict[str, int | None] = {"abstract": None}
+    downgrade_reason = vision_model = critic_model = None
+    document_id = None
+    vision_retryable = False
+    model_degraded = False
+    try:
+        draft = llm.assess_paper_decision(context)
+    except LlmUnavailableError:
+        model_degraded = True
+        text_model = (
+            getattr(llm, "last_call_metadata", {}).get("model")
+            or (llm.model_in_use() if hasattr(llm, "_settings") else None)
+        )
+        fallback_evidence = _fallback_abstract_evidence(paper.abstract)
+        fallback_tier: Literal["daily_digest", "discard"] = (
+            "daily_digest" if fallback_evidence else "discard"
+        )
+        fallback_summary = (
+            summary_zh
+            or (f"摘要原文摘录：{fallback_evidence[0].observed}" if fallback_evidence else "")
+        )
+        downgrade_reason = (
+            "模型服务暂不可用，已降级为仅摘要速览"
+            if fallback_evidence
+            else "模型服务暂不可用且缺少可核对原文摘要，已丢弃"
+        )
+        decision = PaperDecision(
+            tier=fallback_tier,
+            raw_relevance=raw_relevance,
+            summary_zh=fallback_summary,
+            core_method="",
+            key_results=[],
+            must_read_reason="",
+            topic_fit=[],
+            evidence=fallback_evidence,
+            critic_passed=bool(fallback_evidence),
+            critic_reason=downgrade_reason,
+        )
+        deliverable, reasons = validate_decision_gates(
+            decision,
+            allowed_sources=allowed,
+            raw_threshold=threshold,
+            negative_keywords=negatives,
+            corpus=corpus,
+            expected_profile_version=expected_constraints_version or profile_version,
+            actual_profile_version=actual_profile_version,
+            withdrawn=withdrawn,
+            duplicate=duplicate,
+        )
+        return {
+            "schema_version": 1,
+            "policy_version": DECISION_POLICY_VERSION,
+            "input_version": profile_version,
+            "text_model": text_model,
+            "vision_model": None,
+            "document_id": None,
+            "critic_model": None,
+            "proposed_tier": fallback_tier,
+            "downgrade_reason": downgrade_reason,
+            "vision_retryable": False,
+            "model_degraded": True,
+            "deliverable": deliverable,
+            "gate_reasons": reasons,
+            "decision": decision.model_dump(),
+        }
+
     proposed = draft.get("tier")
     text_model = llm.last_call_metadata.get("model") or llm.model_in_use()
     # Must-read validation requires a critic verdict, which comes after image inspection.
@@ -287,13 +379,7 @@ def evaluate_paper_decision(
         base.summary_zh = summary_zh
     if base.must_read_reason and reason:
         base.must_read_reason = reason
-    tier = proposed
-    threshold = max(DAILY_DIGEST_THRESHOLD, settings.recommendation_threshold)
-    corpus = f"{paper.title}\n{paper.abstract}"
-    allowed: dict[str, int | None] = {"abstract": None}
-    downgrade_reason = vision_model = critic_model = None
-    document_id = None
-    vision_retryable = False
+    tier: str = str(proposed or base.tier)
     abstract_evidence = list(base.evidence)
     checked_results: list[str] = []
     followup_enabled = uses_visual_followup(settings)
@@ -411,7 +497,7 @@ def evaluate_paper_decision(
         return page_text[:limit]
 
     def review(tier: str) -> CriticResult:
-        nonlocal critic_model, vision_retryable
+        nonlocal critic_model, vision_retryable, model_degraded, downgrade_reason
         try:
             if followup_enabled:
                 if tier == "must_read" and pdf_bytes and checked_figures:
@@ -460,6 +546,20 @@ def evaluate_paper_decision(
         except LlmUnavailableError:
             if tier == "must_read":
                 vision_retryable = True
+                return CriticResult(
+                    critic_passed=False, critic_reason="质检模型暂不可用，已保守降级"
+                )
+            if tier == "daily_digest" and abstract_evidence and not vision_retryable:
+                model_degraded = True
+                base.evidence = abstract_evidence
+                base.core_method = ""
+                base.key_results = []
+                base.must_read_reason = ""
+                downgrade_reason = downgrade_reason or "质检模型暂不可用，已降级为仅摘要速览"
+                return CriticResult(
+                    critic_passed=True,
+                    critic_reason="质检模型暂不可用，已降级为仅摘要速览",
+                )
             return CriticResult(critic_passed=False, critic_reason="质检模型暂不可用，已保守降级")
         except (LlmConfigurationError, ValueError):
             return CriticResult(critic_passed=False, critic_reason="质检返回无效，已保守降级")
@@ -514,6 +614,7 @@ def evaluate_paper_decision(
         "proposed_tier": proposed,
         "downgrade_reason": downgrade_reason,
         "vision_retryable": vision_retryable,
+        **({"model_degraded": True} if model_degraded else {}),
         "deliverable": deliverable,
         "gate_reasons": reasons,
         "decision": decision.model_dump(),

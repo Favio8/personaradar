@@ -360,7 +360,7 @@ def main():
                 lambda: checked_cases(
                     "test_paper_decision.py::test_hard_gates",
                     "test_paper_decision.py::test_must_read_rejection_retains_verdict",
-                    "test_paper_decision.py::test_invalid_json_and_model_outage_propagate",
+                    "test_paper_decision.py::test_invalid_json_propagates_and_model_outage_degrades_to_abstract",
                 ),
             ),
             (

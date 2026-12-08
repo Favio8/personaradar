@@ -41,6 +41,7 @@ from app.schemas.topics import (
     TopicReportReview,
 )
 from app.services.goal_search import respect_goal_source
+from app.services.jobs import ScanTimeoutError
 from app.services.llm_concurrency import (
     RedisSemaphore,
     SemaphoreAcquireTimeout,
@@ -258,9 +259,11 @@ class LlmService:
         settings: Settings | None = None,
         *,
         request_guard: Callable[[], None] | None = None,
+        deadline_monotonic: float | None = None,
     ) -> None:
         self._settings = settings or get_settings()
         self._request_guard = request_guard
+        self._deadline_monotonic = deadline_monotonic
         self.last_call_metadata: dict[str, Any] = {}
         self.paper_call_metadata: list[dict[str, Any]] = []
         if self._settings.llm_provider == "ollama":
@@ -338,24 +341,66 @@ class LlmService:
             raise LlmUnavailableError("主模型探测返回空内容。")
         return self._settings.openai_model
 
+    def _remaining_budget(self) -> float | None:
+        deadline: float | None = getattr(self, "_deadline_monotonic", None)
+        if deadline is None:
+            return None
+        return float(deadline - time.monotonic())
+
+    def _require_budget(self, configured: float) -> float:
+        remaining = self._remaining_budget()
+        if remaining is None:
+            return configured
+        if remaining <= 0.1:
+            raise ScanTimeoutError("已达到扫描时间上限")
+        return min(configured, remaining)
+
+    def _sleep_within_budget(self, delay: float) -> None:
+        remaining = self._remaining_budget()
+        if remaining is not None and remaining <= delay + 0.1:
+            raise ScanTimeoutError("已达到扫描时间上限")
+        time.sleep(delay)
+
+    def _acquire_slot(self, semaphore: RedisSemaphore) -> Any:
+        remaining = self._remaining_budget()
+        if remaining is None:
+            return semaphore.slot()
+        if remaining <= 0.1:
+            raise ScanTimeoutError("已达到扫描时间上限")
+        return semaphore.slot(timeout=remaining)
+
     def _call_api(self, kwargs: dict[str, Any], *, retries: int | None = None) -> Any:
         last_error: Exception | None = None
         provider = active_provider()
         client = self._client_for_provider(provider)
         semaphore = self._semaphore_for_provider(provider)
         max_retries = _MAX_RETRIES if retries is None else max(0, retries)
+        configured_timeout = (
+            self._settings.fallback_llm_timeout_seconds
+            if provider == PROVIDER_FALLBACK
+            else self._settings.openai_timeout_seconds
+        )
 
         for attempt in range(max_retries + 1):
+            attempt_timeout = self._require_budget(configured_timeout)
+            call_kwargs = (
+                {**kwargs, "timeout": attempt_timeout}
+                if getattr(self, "_deadline_monotonic", None) is not None
+                else kwargs
+            )
             try:
-                with semaphore.slot():
+                with self._acquire_slot(semaphore):
                     self._last_request_model = str(
                         kwargs.get("model") or self._settings.openai_model
                     )
                     if getattr(self, "_request_guard", None) is not None:
                         self._request_guard()  # type: ignore[misc]
-                    return client.chat.completions.create(**kwargs)
+                    return client.chat.completions.create(**call_kwargs)
             except _RETRYABLE_ERRORS as exc:
                 last_error = exc
+                remaining = self._remaining_budget()
+                if remaining is not None and remaining <= 0.1:
+                    raise ScanTimeoutError("已达到扫描时间上限") from exc
                 if attempt < max_retries:
                     delay = (2**attempt) + random.uniform(0, 2**attempt)
                     logger.warning(
@@ -366,7 +411,7 @@ class LlmService:
                         exc,
                         delay,
                     )
-                    time.sleep(delay)
+                    self._sleep_within_budget(delay)
 
         # Primary exhausted all retries and fallback is configured — switch.
         if provider == PROVIDER_PRIMARY and self._fallback_configured:
@@ -376,9 +421,12 @@ class LlmService:
                 logger.warning("Switched to fallback LLM after %d consecutive failures", cnt)
             # One last try on the fallback endpoint.
             try:
-                with self._fallback_semaphore.slot():  # type: ignore[union-attr]
+                fb_timeout = self._require_budget(self._settings.fallback_llm_timeout_seconds)
+                with self._acquire_slot(self._fallback_semaphore):  # type: ignore[arg-type]
                     fallback_kwargs = {**kwargs, "model": self._settings.fallback_openai_model}
                     fallback_kwargs.pop("extra_body", None)
+                    if getattr(self, "_deadline_monotonic", None) is not None:
+                        fallback_kwargs["timeout"] = fb_timeout
                     self._last_request_model = self._settings.fallback_openai_model
                     if getattr(self, "_request_guard", None) is not None:
                         self._request_guard()  # type: ignore[misc]
@@ -423,32 +471,41 @@ class LlmService:
         remaining = _MAX_RETRIES if retries is None else max(0, retries)
         attempt = 0
         while True:
+            attempt_timeout = self._require_budget(self._settings.ollama_timeout_seconds)
             try:
-                with self._primary_semaphore.slot():
+                with self._acquire_slot(self._primary_semaphore):
                     if self._request_guard is not None:
                         self._request_guard()
+                    attempt_timeout = self._require_budget(self._settings.ollama_timeout_seconds)
                     response = httpx.post(
                         url,
                         json=payload,
-                        timeout=self._settings.ollama_timeout_seconds,
+                        timeout=attempt_timeout,
                         trust_env=False,
                     )
                     response.raise_for_status()
                     break
             except httpx.HTTPStatusError as exc:
                 status = exc.response.status_code
+                budget = self._remaining_budget()
+                if budget is not None and budget <= 0.1:
+                    raise ScanTimeoutError("已达到扫描时间上限") from exc
                 if not 500 <= status < 600 or not remaining:
                     raise LlmUnavailableError(
                         f"Ollama 模型 {model} 返回 HTTP {status}。"
                     ) from exc
             except (httpx.RequestError, SemaphoreAcquireTimeout) as exc:
+                budget = self._remaining_budget()
+                if budget is not None and budget <= 0.1:
+                    raise ScanTimeoutError("已达到扫描时间上限") from exc
                 if not remaining:
                     raise LlmUnavailableError(
                         f"Ollama 请求失败（{type(exc).__name__}）：{exc}"
                     ) from exc
             remaining -= 1
             attempt += 1
-            time.sleep(min(8.0, (2 ** (attempt - 1)) * 0.5 + random.uniform(0, 0.5)))
+            delay = min(8.0, (2 ** (attempt - 1)) * 0.5 + random.uniform(0, 0.5))
+            self._sleep_within_budget(delay)
         try:
             data = response.json() if response.content.strip() else {}
         except ValueError as exc:

@@ -130,12 +130,15 @@ class RedisSemaphore:
         )
         return bool(result)
 
-    def acquire(self) -> str:
+    def acquire(self, *, timeout: float | None = None) -> str:
         """Block until a slot is acquired or ``acquire_timeout`` elapses.
 
         Returns a token that must be passed to :meth:`release`.
         """
-        deadline = time.monotonic() + self._acquire_timeout
+        effective_timeout = (
+            self._acquire_timeout if timeout is None else min(self._acquire_timeout, timeout)
+        )
+        deadline = time.monotonic() + max(0.0, effective_timeout)
         interval = 0.05
         while True:
             token = uuid.uuid4().hex
@@ -144,9 +147,9 @@ class RedisSemaphore:
             if time.monotonic() >= deadline:
                 raise SemaphoreAcquireTimeout(
                     f"LLM endpoint semaphore full (limit={self._limit}); "
-                    f"could not acquire within {self._acquire_timeout}s"
+                    f"could not acquire within {effective_timeout:.1f}s"
                 )
-            time.sleep(interval)
+            time.sleep(min(interval, max(0.0, deadline - time.monotonic())))
             interval = min(interval * 1.5, 0.5)
 
     def release(self, token: str) -> None:
@@ -157,8 +160,8 @@ class RedisSemaphore:
             logger.warning("LLM semaphore release failed for token %s", token, exc_info=True)
 
     @contextmanager
-    def slot(self) -> Iterator[None]:
-        token = self.acquire()
+    def slot(self, *, timeout: float | None = None) -> Iterator[None]:
+        token = self.acquire(timeout=timeout)
         try:
             yield
         finally:
