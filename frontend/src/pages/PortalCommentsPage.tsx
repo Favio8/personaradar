@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Card, Checkbox, Empty, Input, Pagination, Select, Space, Tag, Typography } from 'antd'
 import { api, queryString } from '../api'
-import { PageTitle, RefreshButton, sentimentTags } from '../components/Common'
+import { PageTitle, RefreshButton } from '../components/Common'
+import { sentimentTags } from '../components/sentimentTags'
 import type { CommentHistoryItem, PageResult, PortalMe } from '../types'
 
 const sentimentOptions = [

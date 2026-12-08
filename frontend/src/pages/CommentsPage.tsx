@@ -4,7 +4,8 @@ import { Card, Col, Input, Row, Select, Space, Statistic, Table, Tag } from 'ant
 import { CommentOutlined, DislikeOutlined, LikeOutlined, MehOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { api, queryString } from '../api'
-import { PageTitle, RefreshButton, sentimentTags } from '../components/Common'
+import { PageTitle, RefreshButton } from '../components/Common'
+import { sentimentTags } from '../components/sentimentTags'
 import type { AdminComment, Chat, PageResult } from '../types'
 
 const sentimentOptions = [

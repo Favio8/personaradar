@@ -14,13 +14,39 @@ export default defineConfig({
     },
   },
   build: {
+    // antd + icons (~1.3 MB raw / ~440 kB gzip) and lazy-loaded echarts (~585 kB raw)
+    // must stay in unified vendor chunks to avoid Rollup circular chunk initialization issues.
+    chunkSizeWarningLimit: 1500,
     rollupOptions: {
       output: {
-        manualChunks: {
-          'vendor-antd': ['antd', '@ant-design/icons'],
-          'vendor-react': ['react', 'react-dom', 'react-router-dom'],
-          'vendor-echarts': ['echarts/core', 'echarts/charts', 'echarts/components', 'echarts/renderers', 'echarts-for-react'],
-          'vendor-query': ['@tanstack/react-query'],
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+          if (id.includes('/react-dom/') || id.includes('/react-router') || id.includes('/react/')) {
+            return 'vendor-react'
+          }
+          if (id.includes('/@tanstack/')) return 'vendor-query'
+          if (
+            id.includes('/antd/') ||
+            id.includes('/@ant-design/') ||
+            id.includes('/@rc-component/') ||
+            id.includes('/rc-')
+          ) {
+            return 'vendor-antd'
+          }
+          if (id.includes('/echarts') || id.includes('/zrender/')) return 'vendor-echarts'
+          if (
+            id.includes('/katex/') ||
+            id.includes('/react-markdown/') ||
+            id.includes('/remark-') ||
+            id.includes('/rehype-') ||
+            id.includes('/unified/') ||
+            id.includes('/mdast-') ||
+            id.includes('/hast-') ||
+            id.includes('/micromark')
+          ) {
+            return 'vendor-markdown'
+          }
+          return undefined
         },
       },
     },

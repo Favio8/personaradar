@@ -7,7 +7,7 @@ import { readRuntimeStatus, serviceWaitText, trayAction } from '../desktopBridge
 import type { ZoteroCollectionsResponse } from '../types'
 import { LOCAL_MODELS_PATH, type LocalModelStatus } from './modelReadiness'
 import DesktopUpdateDetails from './DesktopUpdateDetails'
-import { noticeEndpoint, type DeliveryInboxState } from './DeliveryInbox'
+import { noticeEndpoint, type DeliveryInboxState } from './deliveryHelpers'
 import InkSealMark from './BrandMark'
 import './TrayPanel.css'
 
@@ -77,7 +77,7 @@ export default function TrayPanel() {
   }, [])
 
   const scanStatus = scan.data?.status ?? ''
-  const scanning = ['queued', 'waiting_for_worker', 'running', 'cancel_requested', 'prepared'].includes(scanStatus)
+  const scanning = ['queued', 'waiting_for_worker', 'running', 'cancel_requested'].includes(scanStatus)
   const scanCount = scan.data?.phases.papers.published
   const scanDetail = scan.error ? '读取失败' : scan.data
     ? [scanLabels[scanStatus] ?? scanStatus, scanCount === undefined ? '' : '新增 ' + scanCount + ' 篇'].filter(Boolean).join(' · ')

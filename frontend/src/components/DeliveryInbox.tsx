@@ -4,12 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { headlineItem, type NoticeItem as Item } from './deliveryNotices'
-import { noticeKey } from './DeliverySettings'
-import { markNewsRead } from './SubscriptionNews'
-
-type Notice = { id: number; kind: string; title: string; body: string; items: Item[]; created_at: string; read_at: string | null }
-export type DeliveryInboxState = { unread: number; items: Notice[] }
-export const noticeEndpoint = '/api/member/radar/delivery/notices'
+import { markNewsRead, noticeEndpoint, noticeKey, type DeliveryInboxState } from './deliveryHelpers'
 
 export default function DeliveryInbox() {
   const client = useQueryClient()

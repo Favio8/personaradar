@@ -26,10 +26,6 @@ type Summary = {
   stale?: boolean
 }
 
-export function markNewsRead(id: number) {
-  return api(`${root}/news/${id}/reading`, { method: 'PUT', body: JSON.stringify({ read: true }) })
-}
-
 function StoryDetail({ item, close }: { item: Story; close: () => void }) {
   const client = useQueryClient()
   const summaryWait = serviceWaitText(useWorkspaceRuntime(), 'interactive')
@@ -181,7 +177,11 @@ export default function SubscriptionNews() {
     onError: error => void message.error(error.message),
   })
   const markAllRead = useMutation({
-    mutationFn: () => api<{ marked: number }>(`${root}/news/read-all`, { method: 'POST' }),
+    mutationFn: () => {
+      const searchParams = new URLSearchParams({ view })
+      if (q) searchParams.set('q', q)
+      return api<{ marked: number }>(`${root}/news/read-all?${searchParams.toString()}`, { method: 'POST' })
+    },
     onSuccess: res => {
       setPage(1)
       void client.invalidateQueries({ queryKey })
@@ -236,9 +236,10 @@ export default function SubscriptionNews() {
         onChange={event => setSearch(event.target.value)} onSearch={value => { setQ(value.trim()); setPage(1) }} />
       <Button onClick={() => refresh.mutate()} loading={refresh.isPending}
         disabled={Boolean(refreshWait)} title={refreshWait}>立即检查</Button>
-      {/* The bulk endpoint ignores the search box, so only offer it for the unfiltered list. */}
-      {hasUnread && !q && (
-        <Button onClick={() => markAllRead.mutate()} loading={markAllRead.isPending}>全部标为已读</Button>
+      {hasUnread && (
+        <Button onClick={() => markAllRead.mutate()} loading={markAllRead.isPending}>
+          {q || view === 'interested' || view === 'history' ? '当前结果标为已读' : '全部标为已读'}
+        </Button>
       )}
       <Button onClick={() => setShowRules(true)}>主题设置</Button>
       <Link to="/settings?tab=delivery">管理订阅源</Link>

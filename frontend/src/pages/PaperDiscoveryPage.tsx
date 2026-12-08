@@ -6,6 +6,7 @@ import { PageTitle, RefreshButton } from '../components/Common'
 import { AddPaperToDirectionModal, PaperReviewDrawer } from '../components/PaperInsight'
 import { reviewLabels } from '../components/paperInsightLabels'
 import type { PaperInsight } from '../components/PaperInsight'
+import { safeHttpUrl } from '../components/safeUrl'
 import './paperDiscovery.css'
 
 interface CatalogResponse { items: PaperInsight[]; total: number; page: number; page_size: number }
@@ -115,9 +116,13 @@ export default function PaperDiscoveryPage({ member = true }: { member?: boolean
     {catalog.isPending && <Spin />}
     {catalog.isError && <Alert type="error" showIcon title="论文发现加载失败" description={(catalog.error as Error).message} />}
     {catalog.data && (catalog.data.items.length ? <>
-      <List dataSource={catalog.data.items} renderItem={item => <Card key={item.id} style={{ marginBottom: 12 }}>
+      <List dataSource={catalog.data.items} renderItem={item => {
+        const safeUrl = safeHttpUrl(item.url)
+        return <Card key={item.id} style={{ marginBottom: 12 }}>
         <Space direction="vertical" size={10} style={{ width: '100%' }}>
-          <Typography.Link href={item.url} target="_blank" rel="noreferrer" strong style={{ fontSize: 17 }}>{item.title}</Typography.Link>
+          {safeUrl
+            ? <Typography.Link href={safeUrl} target="_blank" rel="noopener noreferrer" strong style={{ fontSize: 17 }}>{item.title}</Typography.Link>
+            : <Typography.Text strong style={{ fontSize: 17 }}>{item.title}</Typography.Text>}
           <Space wrap><Tag>{item.year}</Tag>{item.venue && <Tag>{item.venue}</Tag>}<Tag>{item.source}</Tag><Tag color={item.review_status === 'ready' ? 'green' : 'gold'}>{reviewLabels[item.review_status] ?? item.review_status}</Tag>{item.quality_score != null && <Tag color="blue">质量分 {item.quality_score.toFixed(1)}</Tag>}{item.relevance_score != null && <Tag>相关性 {item.relevance_score}</Tag>}</Space>
           <Typography.Text type="secondary">{item.authors.slice(0, 6).join('、')}</Typography.Text>
           {item.citations.map(row => <Typography.Text type="secondary" key={row.provider}>{row.provider} 被引 {row.count}{row.fetched_at ? ` · 统计于 ${new Date(row.fetched_at).toLocaleDateString('zh-CN')}` : ''}</Typography.Text>)}
@@ -129,7 +134,8 @@ export default function PaperDiscoveryPage({ member = true }: { member?: boolean
             {member && item.features.library && <Button type="primary" onClick={() => setLibraryPaper(item.id)}>加入方向资料库</Button>}
           </Space>
         </Space>
-      </Card>} />
+      </Card>
+      }} />
       <Pagination current={page} total={catalog.data.total} pageSize={20} showSizeChanger={false} onChange={setPage} />
     </> : <Card><Empty description="暂未发现符合条件的论文，后台按方向持续补充候选。" /></Card>)}
     {reviewPaper != null && <PaperReviewDrawer key={reviewPaper} paperId={reviewPaper} member={member} onClose={() => setReviewPaper(null)} />}

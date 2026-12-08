@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckOutlined, DownOutlined, RadarChartOutlined, UpOutlined } from '@ant-design/icons'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import DeliveryInbox from '../components/DeliveryInbox'
-import { deliveryKey, deliveryTime, type DeliveryStatus } from '../components/DeliverySettings'
+import { deliveryKey, deliveryTime, type DeliveryStatus } from '../components/deliveryHelpers'
 import { Alert, Button, Drawer, Input, List, Space, Tabs, Tag } from 'antd'
 import { api } from '../api'
 import { PageTitle } from '../components/Common'
@@ -47,7 +47,8 @@ const GOAL_PRESETS = [
   { label: 'Table 2 视觉核查', goal: 'Start with a recent Crossref search. Inspect arXiv:1706.03762 Attention Is All You Need. Table 2, Transformer (base model), EN-DE BLEU.' },
 ] as const
 
-const active = (state?: string) => ['queued', 'waiting_for_worker', 'running', 'prepared', 'cancel_requested'].includes(state ?? '')
+const inFlight = (state?: string) => ['queued', 'waiting_for_worker', 'running', 'cancel_requested'].includes(state ?? '')
+const active = (state?: string) => inFlight(state) || state === 'prepared'
 const labels: Record<string, string> = {
   queued: '已排队', waiting_for_worker: '等待 Worker 接手', running: '扫描中',
   prepared: '已准备，待推送', cancel_requested: '正在停止', completed: '已完成', partial: '部分完成', failed: '失败', expired: '已超时', skipped: '本次未选择', cancelled: '已取消',
@@ -87,12 +88,12 @@ function phaseSummary(scan: Scan): string {
 
 function ScanTaskBar({ scan, history, actions }: { scan: Scan; history?: boolean; actions?: ReactNode }) {
   const plan = scan.plan
-  const running = active(scan.status)
+  const running = inFlight(scan.status)
   const failed = terminalFailure(scan.status)
   const papers = scan.phases.papers
   const performance = papers.performance
   const [open, setOpen] = useState<boolean | null>(null)
-  const expanded = running || failed || (open ?? scan.phases.papers.published === 0)
+  const expanded = running || scan.status === 'prepared' || failed || (open ?? scan.phases.papers.published === 0)
   const planStep: StepState = plan ? 'done' : running ? 'active' : failed ? 'error' : 'pending'
   const tagGroup = (label: string, values: string[]) => <div className="ink-step-field">
     <span className="ink-step-muted">{label}</span>
@@ -271,7 +272,7 @@ export default function RadarFeedPage() {
   const scan = useQuery({
     queryKey: ['radar-scan'],
     queryFn: () => api<Scan | null>('/api/member/radar/scans/latest'),
-    refetchInterval: query => active(query.state.data?.status) ? 2000 : managed ? 30_000 : false,
+    refetchInterval: query => inFlight(query.state.data?.status) ? 2000 : managed ? 30_000 : false,
   })
   const start = useMutation({
     mutationFn: () => api<Scan>('/api/member/radar/run-now', buildRunScanInit(goal, managed ? false : undefined)),
@@ -287,7 +288,7 @@ export default function RadarFeedPage() {
     queryKey: ['radar-scan-history', historyPage],
     queryFn: () => api<{ items: Scan[]; has_more: boolean }>(`/api/member/radar/scans?page=${historyPage}`),
     enabled: historyOpen,
-    refetchInterval: historyOpen && active(scan.data?.status) ? 3000 : false,
+    refetchInterval: historyOpen && inFlight(scan.data?.status) ? 3000 : false,
   })
   const scanAction = useMutation({
     mutationFn: ({ id, action }: { id: string; action: 'cancel' | 'retry' }) =>
@@ -322,7 +323,7 @@ export default function RadarFeedPage() {
   const modelState = setup.readiness.state
   const showGuide = managed && modelState !== 'checking' && (!setup.readiness.canRunModel || needsProfile)
   const workerWait = serviceWaitText(runtime, 'worker')
-  const blockedReason = active(scan.data?.status) ? '扫描进行中'
+  const blockedReason = inFlight(scan.data?.status) ? '扫描进行中'
     : workerWait ? workerWait
     : !setup.readiness.canRunModel ? (modelState === 'checking' ? '正在检测模型' : '模型尚未就绪')
       : needsProfile ? '请先填写科研画像' : ''
@@ -333,7 +334,7 @@ export default function RadarFeedPage() {
     {item.cancellable && <Button size="small" loading={scanAction.isPending}
       onClick={() => scanAction.mutate({ id: item.id, action: 'cancel' })}>停止扫描</Button>}
     {item.retryable && <Button size="small" loading={scanAction.isPending}
-      disabled={active(scan.data?.status) || Boolean(workerWait)}
+      disabled={inFlight(scan.data?.status) || Boolean(workerWait)}
       onClick={() => scanAction.mutate({ id: item.id, action: 'retry' })}>
       {item.phases.papers.failed_sources?.length ? '重试失败来源' : '重试未完成阶段'}</Button>}
   </Space>
@@ -378,7 +379,7 @@ export default function RadarFeedPage() {
         <Button type="primary" icon={<RadarChartOutlined />} loading={start.isPending}
           disabled={Boolean(blockedReason)} title={blockedReason || undefined} onClick={() => start.mutate()}>立即扫描最新文献</Button>
       </section>
-      {!goal.trim() && !active(scan.data?.status) && <div className="ink-goal-presets" aria-label="示例研究目标">
+      {!goal.trim() && !inFlight(scan.data?.status) && <div className="ink-goal-presets" aria-label="示例研究目标">
         <span className="ink-step-muted">示例目标</span>
         {GOAL_PRESETS.map(preset => (
           <button key={preset.label} type="button" className="ink-preset-pill" onClick={() => setGoal(preset.goal)}>
