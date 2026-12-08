@@ -3,10 +3,10 @@ import { BellOutlined } from '@ant-design/icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
+import { headlineItem, type NoticeItem as Item } from './deliveryNotices'
 import { noticeKey } from './DeliverySettings'
 import { markNewsRead } from './SubscriptionNews'
 
-type Item = { id: number; title: string; url?: string; reason?: string; source?: string; tier?: string; already_alerted?: boolean }
 type Notice = { id: number; kind: string; title: string; body: string; items: Item[]; created_at: string; read_at: string | null }
 export type DeliveryInboxState = { unread: number; items: Notice[] }
 export const noticeEndpoint = '/api/member/radar/delivery/notices'
@@ -49,39 +49,47 @@ export default function DeliveryInbox() {
       {query.isPending ? <Spin /> : query.error
         ? <p role="alert">暂时无法读取消息记录 <Button onClick={() => void query.refetch()}>重试</Button></p>
         : items.length === 0 ? <Empty description="暂无推送消息" />
-          : <List dataSource={items} renderItem={notice => <List.Item>
-            <Space orientation="vertical" style={{ width: '100%' }}>
-              <Space wrap>
-                <strong>{notice.title}</strong>
-                {!notice.read_at && <Tag color="blue">未读</Tag>}
-                <Typography.Text type="secondary">{new Date(notice.created_at).toLocaleString('zh-CN')}</Typography.Text>
-              </Space>
-              <Typography.Text>{notice.body}</Typography.Text>
-              {notice.items.map(item => <div className="delivery-notice-item" key={item.id}>
-                <Space wrap>
-                  {notice.kind === 'papers'
-                    ? <Button type="link" style={{ height: 'auto', whiteSpace: 'normal', paddingInline: 0 }}
-                      onClick={() => {
-                        setParams({ tab: 'papers', recommendation: String(item.id) })
-                        if (!notice.read_at) mark.mutate(notice.id)
-                      }}>{item.title}</Button>
-                    : (notice.kind === 'news' || notice.kind === 'realtime')
-                      ? <Button type="link" style={{ height: 'auto', whiteSpace: 'normal', paddingInline: 0 }}
-                        onClick={() => {
-                          setParams({ tab: 'news', news: String(item.id) })
-                          void markNewsRead(item.id).then(() => client.invalidateQueries({ queryKey: ['subscription-news'] }), () => {})
-                          if (!notice.read_at) mark.mutate(notice.id)
-                        }}>{item.title}</Button>
-                      : <span>{item.title}</span>}
-                  {item.source && <Tag>{item.source}</Tag>}
-                  {item.already_alerted && <Tag>已提醒</Tag>}
-                  {item.tier === 'must_read' && <Tag color="red">值得精读</Tag>}
+          : <List dataSource={items} renderItem={notice => {
+            const clickable = notice.kind === 'papers' || notice.kind === 'news' || notice.kind === 'realtime'
+            const openItem = (item: Item) => {
+              if (notice.kind === 'papers') {
+                setParams({ tab: 'papers', recommendation: String(item.id) })
+              } else {
+                setParams({ tab: 'news', news: String(item.id) })
+                void markNewsRead(item.id).then(() => client.invalidateQueries({ queryKey: ['subscription-news'] }), () => {})
+              }
+              if (!notice.read_at) mark.mutate(notice.id)
+            }
+            const itemLink = (item: Item, strong = false) => clickable
+              ? <Button type="link" className="delivery-notice-link" data-strong={strong || undefined}
+                onClick={() => openItem(item)}>{item.title}</Button>
+              : strong ? <strong>{item.title}</strong> : <span>{item.title}</span>
+            const only = headlineItem(notice)
+            const listed = only ? [] : notice.items
+            return <List.Item>
+              <Space orientation="vertical" style={{ width: '100%' }}>
+                <Space wrap align="baseline">
+                  {only ? itemLink(only, true) : <strong>{notice.title}</strong>}
+                  {!notice.read_at && <Tag color="blue">未读</Tag>}
+                  {only?.tier === 'must_read' && <Tag color="red">值得精读</Tag>}
+                  {only?.already_alerted && <Tag>已提醒</Tag>}
+                  <Typography.Text type="secondary">{new Date(notice.created_at).toLocaleString('zh-CN')}</Typography.Text>
                 </Space>
-                {item.reason && notice.kind === 'papers' && <Typography.Paragraph type="secondary">{item.reason}</Typography.Paragraph>}
-              </div>)}
-              {!notice.read_at && <Button size="small" onClick={() => mark.mutate(notice.id)}>标为已读</Button>}
-            </Space>
-          </List.Item>} />}
+                <Typography.Text>{notice.body}</Typography.Text>
+                {only?.reason && notice.kind === 'papers' && <Typography.Paragraph type="secondary">{only.reason}</Typography.Paragraph>}
+                {listed.map(item => <div className="delivery-notice-item" key={item.id}>
+                  <Space wrap>
+                    {itemLink(item)}
+                    {item.source && <Tag>{item.source}</Tag>}
+                    {item.already_alerted && <Tag>已提醒</Tag>}
+                    {item.tier === 'must_read' && <Tag color="red">值得精读</Tag>}
+                  </Space>
+                  {item.reason && notice.kind === 'papers' && <Typography.Paragraph type="secondary">{item.reason}</Typography.Paragraph>}
+                </div>)}
+                {!notice.read_at && <Button size="small" onClick={() => mark.mutate(notice.id)}>标为已读</Button>}
+              </Space>
+            </List.Item>
+          }} />}
     </Drawer>
   </>
 }

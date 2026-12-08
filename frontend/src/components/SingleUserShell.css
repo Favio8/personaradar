@@ -680,6 +680,9 @@ html[data-radar-shell] ::-webkit-scrollbar-thumb:hover, html[data-radar-shell] :
 .delivery-schedule-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .delivery-feed-row { display: grid; gap: 4px; overflow-wrap: anywhere; }
 .delivery-notice-item { overflow-wrap: anywhere; }
+/* Long titles wrap left-aligned like body text instead of centring inside the button. */
+.delivery-notice-link.ant-btn { height: auto; padding-inline: 0; white-space: normal; text-align: start; overflow-wrap: anywhere; }
+.delivery-notice-link.ant-btn[data-strong] { font-weight: 600; font-size: inherit; }
 .abstract-columns :not(.katex-display) > .katex {
   display: inline-block;
   max-inline-size: 100%;
