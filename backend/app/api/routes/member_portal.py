@@ -898,7 +898,11 @@ def list_recommendations(
             DesktopReadingState.kind == "papers", DesktopReadingState.read_at.is_not(None),
             DesktopReadingState.identity.in_([str(rec.id) for rec, *_ in rows]),
         )
-        read_times = dict(session.execute(read_query).all())
+        read_times = {
+            identity: read_at
+            for identity, read_at in session.execute(read_query).all()
+            if read_at is not None
+        }
     items = [
         {
             "id": rec.id,

@@ -531,9 +531,11 @@ class ZoteroClient:
         links = payload.get("links") if isinstance(payload, dict) else None
         alternate = links.get("alternate") if isinstance(links, dict) else None
         link = alternate.get("href") if isinstance(alternate, dict) else None
-        parts = urlsplit(link) if isinstance(link, str) else None
+        if not isinstance(link, str):
+            raise ZoteroClientError("readback_mismatch", "Zotero 未提供有效的在线条目地址")
+        parts = urlsplit(link)
         if (
-            parts is None or parts.scheme != "https"
+            parts.scheme != "https"
             or parts.netloc not in {"www.zotero.org", "zotero.org"}
             or not parts.path.endswith("/items/" + key)
         ):

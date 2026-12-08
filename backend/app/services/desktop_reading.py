@@ -194,7 +194,7 @@ def fetch_news_article_text(url: str, user_agent: str) -> str | None:
     content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if content_type and content_type not in ("text/html", "application/xhtml+xml"):
         return None
-    extracted = trafilatura.extract(
+    extracted: object = trafilatura.extract(
         response.text,
         include_comments=False,
         include_tables=False,

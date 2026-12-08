@@ -27,7 +27,62 @@ jobs:
           python-version: "3.11"
       - run: uv sync --frozen --group dev
       - run: uv run ruff check app
+      - run: uv run mypy app
       - run: uv run pytest -q
+
+  backend-postgres:
+    name: Backend PostgreSQL & Redis integration
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: radar
+          POSTGRES_PASSWORD: radar_ci_password
+          POSTGRES_DB: radar_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+          python-version: "3.11"
+      - run: uv sync --frozen --group dev
+      - name: Verify Alembic migrations against PostgreSQL
+        env:
+          DATABASE_URL: postgresql+psycopg://radar:radar_ci_password@127.0.0.1:5432/radar_ci
+        run: uv run alembic upgrade head
+      - name: Run PostgreSQL & AIHOT integration tests
+        env:
+          PERSONARADAR_TEST_DATABASE_URL: postgresql+psycopg://radar:radar_ci_password@127.0.0.1:5432/radar_ci
+          AIHOT_TEST_DATABASE_URL: postgresql+psycopg://radar:radar_ci_password@127.0.0.1:5432/radar_ci
+          AIHOT_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+        run: >-
+          uv run pytest
+          tests/test_recommendation_filters.py
+          tests/test_news_feeds.py
+          tests/test_web_source_monitor.py
+          tests/test_aihot_acceptance.py
+          -m "integration or not integration"
+          -q
 
   frontend:
     name: Frontend unit tests & production build
@@ -46,6 +101,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      - run: pnpm lint -- --max-warnings=0
       - run: pnpm test
       - run: pnpm build
 

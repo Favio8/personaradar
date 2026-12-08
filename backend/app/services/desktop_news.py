@@ -1,5 +1,6 @@
 """Refresh subscribed sources and deliver desktop reminders without model ranking."""
 
+from collections.abc import Generator
 from contextlib import closing
 from datetime import UTC, datetime, time, timedelta
 from itertools import islice
@@ -79,7 +80,7 @@ def _eligible(
     now: datetime,
     *,
     created_since: datetime | None = None,
-):
+) -> Generator[dict[str, object], None, None]:
     topics = get_news_topics(session)
     sent = _earlier_alerts(session, now)
     with closing(

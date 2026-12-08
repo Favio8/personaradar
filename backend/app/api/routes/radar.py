@@ -171,15 +171,16 @@ def reading_evidence_image(
 
         crop = table_crop(pdf_bytes, page, table_label) if table_label else None
         actual_view = "crop" if crop else "page"
-        png = render_page_png(
+        rendered = render_page_png(
             pdf_bytes,
             page,
             max_side=1400,
             crop=crop or (0, 0, 0, 0),
             min_side=360 if crop else 0,
         )
-        if png is None:
+        if rendered is None:
             raise HTTPException(404, "请求的证据页码超出文档范围")
+        png = rendered
         with _EVIDENCE_PNG_CACHE_LOCK:
             _EVIDENCE_PNG_CACHE[cache_key] = (png, actual_view)
             _EVIDENCE_PNG_CACHE.move_to_end(cache_key)
@@ -205,7 +206,8 @@ def reading_asset(
 ) -> Response:
     _, paper, snapshot = _reading_row(session, principal, rec_id)
     headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
-    if asset == "note" and (snapshot.get("decision") or {}).get("tier") == "must_read":
+    decision = snapshot.get("decision")
+    if asset == "note" and isinstance(decision, dict) and decision.get("tier") == "must_read":
         note, _ = render_child_note_html(paper, None, snapshot)
         headers["Content-Security-Policy"] = (
             "sandbox; default-src 'none'; style-src 'unsafe-inline'"
@@ -339,7 +341,7 @@ def retry_scan(scan_id: str, principal: Member, session: Db) -> dict[str, object
     try:
         job, created = request_scan(
             session, principal.account_id,
-            goal=previous.parameters.get("goal"),
+            goal=str(previous.parameters.get("goal") or "") or None,
             include_news="news" in phases,
             profile_snapshot=build_profile_input_snapshot(session, principal.open_id),
             retry_of=previous,

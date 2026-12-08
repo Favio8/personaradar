@@ -2,6 +2,22 @@
 
 All notable changes to **PersonaRadar** are documented in this file.
 
+## [Unreleased]
+
+### 安全与发布
+- **防 DNS 重绑定校验收紧至代理精确端口**：本机代理仅放行对当前协议生效且未被 `NO_PROXY` 绕过的精确 `(IP, 端口)`，防止经回环地址访问 Ollama、PostgreSQL 等无关本地端口；同步补全八进制/十六进制/缩写 IP 拦截、错误响应体大小上限，以及论文全文抓取（`paper_documents`）和主题网页抓取（`topic_free_sources`）的连接后 peer 校验。
+- **发布流程防误覆盖与工具链锁定**：Windows 发布工作流移除 `--clobber` 并在构建与发布前校验标签尚未存在；锁定 `tauri-cli 2.11.2` 与 `nsis 3.13.0`。
+
+### 修复与体验
+- **定时推送准备期不再阻断手动扫描**：定时任务进入「已准备，待推送」窗口后，允许随时手动「立即扫描」（含带目标与无目标）或重试，且推送前自动跳过期间已被手动扫描推送过的论文，避免重复推送。
+- **模型服务暂时不可用时保留论文摘要速览**：单篇论文决策或速览质检遭遇 `LlmUnavailableError` 时，在满足硬门禁与原文摘录校验的前提下保守降级为仅摘要 `daily_digest`，不再直接跳过。
+- **单次扫描全链路时间上限**：将 25 分钟扫描预算贯通至单次 Ollama / OpenAI 请求超时、信号量等待与重试退避，适配 Windows Celery solo 模式。
+- **资讯页搜索时支持批量标为已读**：`POST /api/member/radar/delivery/news/read-all` 支持按当前视图与关键词范围标记，界面显示「当前结果标为已读」。
+- **Windows 启动器稳定性加固**：自动清理历史 `launch-*.json` 与残留临时文件，状态写入遇到 `WinError 5` 时增加重试并支持安全覆写，Tauri 端缓存最近有效状态防界面闪烁；PostgreSQL/Redis/API 启动前即时分配端口并在端口冲突时自动重试；内置 PostgreSQL 改用相对数据目录、8.3 短路径与固定 `LC_ALL=C`/`PGCLIENTENCODING=UTF8` 以兼容非 ASCII 用户名路径。
+
+### 代码质量与 CI
+- 后端 `mypy app` 全部清零并在 CI 中强制检查；前端清除全部 ESLint 快速刷新警告、独立拆分 `vendor-markdown` 并校验管理端论文外链；移除桌面端未使用的 `tempfile` 依赖；CI 新增真实 PostgreSQL + Redis 迁移与 AIHOT 集成测试任务。
+
 ## [0.2.26] - 2026-12-08
 
 ### 修复

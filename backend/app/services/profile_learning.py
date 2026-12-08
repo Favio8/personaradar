@@ -198,8 +198,10 @@ def record_zotero_saved_event(
 
 
 def _load_profile_for_update(session: Session, member_profile_id: int) -> MemberProfile | None:
-    if isinstance(session, Session):
-        return session.scalar(
+    # Unit tests occasionally pass a lightweight mock session that only implements .get().
+    session_obj: object = session
+    if isinstance(session_obj, Session):
+        return session_obj.scalar(
             select(MemberProfile)
             .where(MemberProfile.id == member_profile_id)
             .with_for_update()
