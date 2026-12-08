@@ -78,6 +78,25 @@ VIAddVersionKey "LegalCopyright" "PersonaRadar contributors"
     ${EndIf}
     Sleep 300
   ${Loop}
+  ; The supervisor keeps PostgreSQL, Redis and Python files under app\runtime open for
+  ; up to about a minute after the window closes. Wait for it before touching app\.
+  StrCpy $1 0
+  ${Do}
+    System::Call 'kernel32::OpenMutexW(i 0x100000,i 0,w "cn.personaradar.standalone-supervisor")p.r0'
+    ${If} $0 == 0
+      ${ExitDo}
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r0)'
+    IntOp $1 $1 + 1
+    ${If} $1 > 400
+      IfSilent busy_service
+      MessageBox MB_RETRYCANCEL "本地数据库和后台服务仍在退出，请稍候再点击重试。" IDRETRY check_window
+      busy_service:
+      SetErrorLevel 32
+      Abort
+    ${EndIf}
+    Sleep 300
+  ${Loop}
 !macroend
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -119,6 +138,11 @@ Section "工作台"
   ${EndIf}
   SetRegView 64
   CreateDirectory "$INSTDIR"
+  ; Recover from an interrupted upgrade that left only app.previous behind.
+  IfFileExists "$INSTDIR\app\*.*" check_app 0
+  IfFileExists "$INSTDIR\app.previous\standalone-v1.tag" 0 check_app
+  Rename "$INSTDIR\app.previous" "$INSTDIR\app"
+  check_app:
   IfFileExists "$INSTDIR\app\*.*" 0 staging
   IfFileExists "$INSTDIR\app\standalone-v1.tag" staging conflict
   staging:
@@ -158,7 +182,7 @@ Section "工作台"
       ${ExitDo}
     ${EndIf}
     IntOp $1 $1 + 1
-    ${If} $1 > 20
+    ${If} $1 > 120
       Goto failed
     ${EndIf}
     Sleep 500
@@ -172,7 +196,7 @@ Section "工作台"
       ${ExitDo}
     ${EndIf}
     IntOp $1 $1 + 1
-    ${If} $1 > 20
+    ${If} $1 > 120
       Goto rollback
     ${EndIf}
     Sleep 500
@@ -193,10 +217,29 @@ Section "工作台"
   Goto done
   rollback:
   IfFileExists "$INSTDIR\app.previous\standalone-v1.tag" 0 failed
-  Rename "$INSTDIR\app.previous" "$INSTDIR\app"
+  ; An antivirus scan or a late file handle can block the first attempt. Retry like the
+  ; forward renames so a failed upgrade does not leave the user without an app folder.
+  StrCpy $1 0
+  ${Do}
+    ClearErrors
+    Rename "$INSTDIR\app.previous" "$INSTDIR\app"
+    ${IfNot} ${Errors}
+      ${ExitDo}
+    ${EndIf}
+    IntOp $1 $1 + 1
+    ${If} $1 > 120
+      ${ExitDo}
+    ${EndIf}
+    Sleep 500
+  ${Loop}
   failed:
+  ; Keep the staged copy while neither app folder is in place, so the next run can promote it.
+  IfFileExists "$INSTDIR\app\standalone-v1.tag" drop_staged 0
+  IfFileExists "$INSTDIR\app.previous\standalone-v1.tag" keep_staged drop_staged
+  drop_staged:
   IfFileExists "$INSTDIR\app.new\standalone-v1.tag" 0 +2
   RMDir /r "$INSTDIR\app.new"
+  keep_staged:
   MessageBox MB_ICONSTOP "安装未完成。请确认磁盘空间充足、工作台已退出，然后重试。" /SD IDOK
   SetErrorLevel 4
   Abort

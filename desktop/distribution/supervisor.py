@@ -138,6 +138,93 @@ def child(role):
         )
 
 
+READY_MARKER = "backups/last-ready"
+BACKUPS_KEPT = 3
+MIGRATION_TIMEOUT = 1800
+
+
+def _newest_first(paths):
+    return sorted(paths, key=lambda path: path.stat().st_mtime_ns, reverse=True)
+
+
+def reusable_backup(backups, revision, ready_marker):
+    """Return a verified dump of ``revision`` that is still current, or None.
+
+    A dump stays current until the workbench has started successfully after it
+    was taken, because only a running workbench changes the database. A retry
+    after a failed migration therefore reuses the dump instead of adding another.
+    """
+    last_ready = ready_marker.stat().st_mtime_ns if ready_marker.exists() else 0
+    for dump in _newest_first(backups.glob(f"before-{revision}-*.dump")):
+        info = dump.stat()
+        return dump if info.st_size > 0 and info.st_mtime_ns > last_ready else None
+    return None
+
+
+def prune_backups(backups, *, keep, protect):
+    """Keep the newest ``keep`` pre-upgrade dumps and always the one just used."""
+    for old in _newest_first(backups.glob("before-*.dump"))[keep:]:
+        if old != protect:
+            with contextlib.suppress(OSError):
+                old.unlink()
+                LOG.info("Removed old pre-upgrade backup %s", old.name)
+
+
+def mark_ready(data):
+    marker = data / READY_MARKER
+    with contextlib.suppress(OSError):
+        marker.parent.mkdir(exist_ok=True)
+        marker.touch()
+
+
+def dump_database(backup, pg_port, password):
+    """Write a pg_dump archive and keep it only after pg_restore can list it."""
+    pending = backup.with_suffix(".tmp")
+    try:
+        with pending.open("xb") as stream:
+            subprocess.run(
+                [PG / "pg_dump.exe", "-Fc", "-h", "127.0.0.1", "-p", str(pg_port),
+                 "-U", "radar", "postgres"],
+                stdout=stream,
+                stderr=subprocess.PIPE,
+                env=os.environ | {"PGPASSWORD": password},
+                creationflags=HIDDEN,
+                check=True,
+            )
+        subprocess.run(
+            [PG / "pg_restore.exe", "-l", pending],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            creationflags=HIDDEN,
+            check=True,
+        )
+        pending.replace(backup)
+    except (OSError, subprocess.SubprocessError) as exc:
+        detail = getattr(exc, "stderr", b"") or b""
+        LOG.error("Pre-upgrade backup failed: %s", detail.decode(errors="replace")[:4096])
+        raise RuntimeError("升级前备份未完成，请查看启动日志后重试。") from exc
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+SUPERVISOR_MUTEX = "cn.personaradar.standalone-supervisor"
+
+
+def hold_supervisor_mutex():
+    """Create the named mutex that tells installer.nsi the runtime is still in use.
+
+    Windows releases the handle when the process exits, so the installer never
+    waits on a supervisor that has already crashed.
+    """
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.restype = wintypes.HANDLE
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    handle = kernel.CreateMutexW(None, False, SUPERVISOR_MUTEX)
+    if not handle:
+        LOG.warning("Could not create the supervisor mutex: %s", ctypes.get_last_error())
+    return handle
+
+
 def ports(count):
     with contextlib.ExitStack() as stack:
         listeners = [stack.enter_context(socket.socket()) for _ in range(count)]
@@ -593,51 +680,35 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             database_bytes = connection.execute(
                 "SELECT pg_database_size(current_database())"
             ).fetchone()[0]
-        head = ScriptDirectory(str(BACKEND / "alembic")).get_current_head()
+        script = ScriptDirectory(str(BACKEND / "alembic"))
+        head = script.get_current_head()
         if revision and revision != head:
+            from alembic.util import CommandError
+
+            try:
+                script.get_revision(revision)
+            except CommandError:
+                # A downgraded program cannot migrate a newer schema. Stop before the
+                # backup, otherwise every failed launch would add another full dump.
+                raise RuntimeError(
+                    "资料库来自更新版本的 PersonaRadar，请安装最新版本后再打开。"
+                ) from None
             stage("更新前正在备份个人资料库")
             backups = data / "backups"
             backups.mkdir(exist_ok=True)
-            if shutil.disk_usage(backups).free < database_bytes + 32 * 1024**2:
-                raise RuntimeError("备份磁盘空间不足，请清理空间后重新启动。")
-            backup = backups / f"before-{revision}-{time.time_ns()}.dump"
-            pending = backup.with_suffix(".tmp")
-            try:
-                with pending.open("xb") as stream:
-                    subprocess.run(
-                        [
-                            PG / "pg_dump.exe",
-                            "-Fc",
-                            "-h",
-                            "127.0.0.1",
-                            "-p",
-                            str(pg_port),
-                            "-U",
-                            "radar",
-                            "postgres",
-                        ],
-                        stdout=stream,
-                        stderr=subprocess.PIPE,
-                        env=os.environ | {"PGPASSWORD": creds["db"]},
-                        creationflags=HIDDEN,
-                        check=True,
-                    )
-                subprocess.run(
-                    [PG / "pg_restore.exe", "-l", pending],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    creationflags=HIDDEN,
-                    check=True,
-                )
-                pending.replace(backup)
-            except (OSError, subprocess.SubprocessError) as exc:
-                detail = getattr(exc, "stderr", b"") or b""
-                LOG.error("Pre-upgrade backup failed: %s", detail.decode(errors="replace")[:4096])
-                raise RuntimeError("升级前备份未完成，请查看启动日志后重试。") from exc
-            finally:
-                pending.unlink(missing_ok=True)
+            backup = reusable_backup(backups, revision, data / READY_MARKER)
+            if backup is not None:
+                LOG.info("Reusing pre-upgrade backup %s from an earlier attempt", backup.name)
+            else:
+                if shutil.disk_usage(backups).free < database_bytes + 32 * 1024**2:
+                    raise RuntimeError("备份磁盘空间不足，请清理空间后重新启动。")
+                backup = backups / f"before-{revision}-{time.time_ns()}.dump"
+                dump_database(backup, pg_port, creds["db"])
+            prune_backups(backups, keep=BACKUPS_KEPT, protect=backup)
         if revision != head:
-            run_step("migration", [*python, "migrate"], 240)
+            # Large workspaces on slow disks can take minutes. run_step still stops
+            # early when the user quits, and PostgreSQL rolls back an interrupted run.
+            run_step("migration", [*python, "migrate"], MIGRATION_TIMEOUT)
         checkpoint("schema_ready")
         from app.core.config import get_settings
 
@@ -661,6 +732,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
         checkpoint("api_spawned")
         wait_for(lambda: url_ok(base + "/ready"), api, stopping, 150)
         checkpoint("reading_ready")
+        mark_ready(data)
 
         roles = ("worker", "interactive", "news")
         services = dict.fromkeys((*roles, "model", "beat"), "starting")
@@ -853,6 +925,9 @@ if __name__ == "__main__":
             filename=args.data / "logs/startup.log", level=logging.INFO, encoding="utf-8"
         )
         logging.getLogger("httpx").setLevel(logging.WARNING)
+        # Held until this process exits, including on a crash. The installer and
+        # uninstaller wait for it so they never replace runtime files still in use.
+        supervisor_mutex = hold_supervisor_mutex()
         try:
             stopping = process_tree(args.parent)
             with (args.data / "workspace.lock").open("a+b") as lock:
