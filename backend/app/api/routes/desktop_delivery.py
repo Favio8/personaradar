@@ -19,6 +19,7 @@ from app.core.workspace_settings import write_workspace_preferences
 from app.db.models import (
     DesktopNewsTopic,
     DesktopNotice,
+    DesktopReadingState,
     JobRun,
     JobStatus,
     MemberProfile,
@@ -94,13 +95,14 @@ def get_delivery(principal: Local, session: Db) -> dict[str, object]:
     feeds = list_member_feed_options(session, principal.open_id)
     sources = cast(list[dict[str, Any]], feeds["items"])
     ids = [item["id"] for item in sources]
-    latest = dict(
-        session.execute(
+    latest: dict[int, datetime | None] = {
+        feed_id: published_at
+        for feed_id, published_at in session.execute(
             select(NewsItem.feed_id, func.max(NewsItem.published_at))
             .where(NewsItem.feed_id.in_(ids))
             .group_by(NewsItem.feed_id)
         ).all()
-    )
+    }
     records = {
         feed.id: feed for feed in session.scalars(select(NewsFeed).where(NewsFeed.id.in_(ids)))
     }
@@ -281,11 +283,33 @@ class TopicUpdate(BaseModel):
     preference: Literal["followed", "blocked", "clear"]
 
 
+NewsView = Literal["latest", "unread", "history", "interested"]
+
+
+def _matches_news_filter(
+    item: NewsItem,
+    feed: NewsFeed,
+    state: Any,
+    topics: list[DesktopNewsTopic],
+    *,
+    view: NewsView,
+    query: str,
+    item_id: int | None = None,
+) -> bool:
+    if not (view == "history" or item_id is not None or visible_news(item, state, topics)):
+        return False
+    if view == "unread" and state and state.read_at is not None:
+        return False
+    if view == "interested" and not (state and state.feedback == "interested"):
+        return False
+    return not query or query in f"{item.title}\n{item.summary}\n{feed.name}".casefold()
+
+
 @router.get("/news")
 def list_subscription_news(
     _: Local,
     session: Db,
-    view: Literal["latest", "unread", "history", "interested"] = "latest",
+    view: NewsView = "latest",
     page: Annotated[int, Query(ge=1, le=1000)] = 1,
     item_id: Annotated[int | None, Query(ge=1)] = None,
     q: Annotated[str, Query(max_length=150)] = "",
@@ -307,10 +331,9 @@ def list_subscription_news(
         candidates = (
             news_payload(item, feed, state)
             for item, feed, state in rows
-            if (view == "history" or item_id is not None or visible_news(item, state, topics))
-            and (view != "unread" or not state or state.read_at is None)
-            and (view != "interested" or (state and state.feedback == "interested"))
-            and (not query or query in f"{item.title}\n{item.summary}\n{feed.name}".casefold())
+            if _matches_news_filter(
+                item, feed, state, topics, view=view, query=query, item_id=item_id
+            )
         )
         batch = list(islice(candidates, (page - 1) * 30, page * 30 + 1))
     return {
@@ -359,7 +382,9 @@ def startup_preview(principal: Local, session: Db) -> dict[str, object]:
     }
 
 
-def _news_row(session: Session, item_id: int):
+def _news_row(
+    session: Session, item_id: int
+) -> tuple[NewsItem, NewsFeed, DesktopReadingState | None]:
     with closing(
         subscribed_news(session, now=datetime.now(UTC), history=True, item_id=item_id)
     ) as rows:
@@ -371,7 +396,7 @@ def _news_row(session: Session, item_id: int):
 
 @router.put("/news/{item_id}/reading")
 def set_news_reading(item_id: int, values: ReadingUpdate, _: Local, session: Db) -> dict[str, str]:
-    item, _, _state = _news_row(session, item_id)
+    item, _feed, _state = _news_row(session, item_id)
     changes: dict[str, object] = {}
     if values.read is not None:
         changes["read_at"] = datetime.now(UTC) if values.read else None
@@ -390,7 +415,7 @@ def set_news_topic(values: TopicUpdate, _: Local, session: Db) -> dict[str, str]
     else:
         if values.item_id is None:
             raise HTTPException(422, "请选择包含这个主题的资讯")
-        item, _, _state = _news_row(session, values.item_id)
+        item, _feed, _state = _news_row(session, values.item_id)
         label = topic_labels(item).get(key)
         if not label:
             raise HTTPException(422, "请选择这条资讯的来源主题")
@@ -455,15 +480,27 @@ def news_summary(
 
 
 @router.post("/news/read-all")
-def mark_all_news_read(_: Local, session: Db) -> dict[str, int]:
+def mark_all_news_read(
+    _: Local,
+    session: Db,
+    view: NewsView = "unread",
+    q: Annotated[str, Query(max_length=150)] = "",
+) -> dict[str, int]:
+    """Mark every unread news item that matches the current view and search filter."""
     now = datetime.now(UTC)
     topics = get_news_topics(session)
+    query = q.strip().casefold()
     count = 0
     with closing(
-        subscribed_news(session, now=now, published_since=now - timedelta(days=30))
+        subscribed_news(
+            session,
+            now=now,
+            history=view == "history",
+            published_since=now - timedelta(days=30) if view in ("latest", "unread") else None,
+        )
     ) as rows:
-        for item, _feed, state in rows:
-            if not visible_news(item, state, topics):
+        for item, feed, state in rows:
+            if not _matches_news_filter(item, feed, state, topics, view=view, query=query):
                 continue
             if state and state.read_at is not None:
                 continue

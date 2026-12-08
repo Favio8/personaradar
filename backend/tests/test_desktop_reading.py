@@ -46,3 +46,48 @@ def test_standalone_reader_scores_one_person_without_a_lab_or_confirmed_directio
     response["directions"] = {"d1": {"score": 88, "reason": "方法相关", "hit_concepts": ["量化"]}}
     hit = client.analyze_paper(candidate, [member]).matches[0].direction_hits[0]
     assert (hit.direction_id, hit.direction_version_id, hit.score) == (6, 8, 88)
+
+
+def test_mark_all_news_read_respects_search_and_view_filters(monkeypatch):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from app.api.routes import desktop_delivery
+
+    rows = [
+        (
+            SimpleNamespace(id=1, title="MiniCPM 5 release", summary="fast local model", url="https://a/1", original_url=None, raw={}),
+            SimpleNamespace(name="AI Daily"),
+            None,
+        ),
+        (
+            SimpleNamespace(id=2, title="Quantum optics update", summary="photonics", url="https://a/2", original_url=None, raw={}),
+            SimpleNamespace(name="Physics Feed"),
+            SimpleNamespace(read_at=None, feedback="interested"),
+        ),
+        (
+            SimpleNamespace(id=3, title="MiniCPM already read", summary="old", url="https://a/3", original_url=None, raw={}),
+            SimpleNamespace(name="AI Daily"),
+            SimpleNamespace(read_at=datetime.now(UTC), feedback=None),
+        ),
+    ]
+    saved: list[str] = []
+    monkeypatch.setattr(desktop_delivery, "get_news_topics", lambda _session: [])
+    monkeypatch.setattr(desktop_delivery, "visible_news", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(desktop_delivery, "subscribed_news", lambda *_args, **_kwargs: (row for row in rows))
+    monkeypatch.setattr(desktop_delivery, "news_identity", lambda item: f"news-{item.id}")
+    monkeypatch.setattr(
+        desktop_delivery,
+        "save_reading_state",
+        lambda _session, _kind, identity, **_kw: saved.append(identity),
+    )
+
+    session = Mock()
+    result = desktop_delivery.mark_all_news_read(Mock(), session, view="unread", q="minicpm")
+    assert result == {"marked": 1}
+    assert saved == ["news-1"]
+
+    saved.clear()
+    interested = desktop_delivery.mark_all_news_read(Mock(), session, view="interested", q="")
+    assert interested == {"marked": 1}
+    assert saved == ["news-2"]
