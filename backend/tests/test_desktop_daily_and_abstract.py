@@ -90,6 +90,33 @@ def test_prepared_papers_wait_until_delivery_time(tmp_path, monkeypatch):
     assert daily_scan.claim_due_scan(db, settings, target) == "prepared"
 
 
+def test_early_morning_slot_is_prepared_before_local_midnight(tmp_path, monkeypatch):
+    settings = desktop_settings(tmp_path)
+    db = Mock()
+    db.scalar.return_value = SimpleNamespace(id=2, open_id="local", enabled=True)
+    values = daily_scan.DailyScanInput(enabled=True, time_of_day="00:10")
+    daily_scan.save_preferences(db, settings, values, NOW - timedelta(days=2))
+    # 23:50 in Shanghai on Dec 2, twenty minutes before the 00:10 slot on Dec 3.
+    late = datetime(2026, 12, 2, 15, 50, tzinfo=UTC)
+    tomorrow = datetime(2026, 12, 2, 16, 10, tzinfo=UTC)
+    assert daily_scan.preparation_slot(late, settings, values) == tomorrow
+    assert daily_scan.preparation_slot(late - timedelta(hours=1), settings, values) == (
+        tomorrow - timedelta(days=1)
+    )
+    monkeypatch.setattr(daily_scan, "slot_job", Mock(return_value=None))
+    monkeypatch.setattr(daily_scan, "find_scan", Mock(return_value=None))
+    monkeypatch.setattr(daily_scan, "check_llm_config", Mock())
+    monkeypatch.setattr(
+        daily_scan, "build_profile_input_snapshot",
+        Mock(return_value={"confirmed_directions": [{"name": "Memory"}]}),
+    )
+    request = Mock(return_value=(JobRun(id="early", parameters={}), True))
+    monkeypatch.setattr(daily_scan, "request_scan", request)
+    assert daily_scan.claim_due_scan(db, settings, late) == "early"
+    assert request.call_args.kwargs["scheduled_for"] == tomorrow
+    assert request.call_args.kwargs["dedupe_key"] == "daily-radar-scan:2:2026-12-03"
+
+
 def test_news_digest_uses_subscriptions_at_its_slot_and_delivers_only_once(tmp_path, monkeypatch):
     settings = desktop_settings(tmp_path)
     db = Mock()

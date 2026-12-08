@@ -84,6 +84,21 @@ def local_occurrence(now: datetime, settings: Settings, prefs: DailyScanPreferen
     return datetime.combine(day, time.fromisoformat(prefs.time_of_day), zone)
 
 
+def preparation_slot(
+    now: datetime, settings: Settings, prefs: DailyScanPreferences
+) -> datetime:
+    """The slot a scan prepared now is for.
+
+    Normally today's slot. For an early time such as 00:10, preparation starts
+    before local midnight, so tomorrow's slot is used once its lead has begun.
+    """
+    today = local_occurrence(now, settings, prefs)
+    tomorrow = datetime.combine(
+        today.date() + timedelta(days=1), time.fromisoformat(prefs.time_of_day), today.tzinfo
+    )
+    lead = PAPER_PREPARE_LEAD if settings.desktop_managed else timedelta()
+    return tomorrow if tomorrow - lead <= now else today
+
 def slot_key(account_id: int, scheduled_for: datetime) -> str:
     return f"daily-radar-scan:{account_id}:{scheduled_for.date().isoformat()}"
 
@@ -135,7 +150,7 @@ def claim_due_scan(session: Session, settings: Settings, now: datetime) -> str |
         return None
     lock_workspace_scans(session)
     prefs = read_preferences(settings)
-    slot = local_occurrence(now, settings, prefs)
+    slot = preparation_slot(now, settings, prefs)
     lead = PAPER_PREPARE_LEAD if settings.desktop_managed else timedelta()
     if (
         not prefs.enabled or slot - lead > now

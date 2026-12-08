@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -362,9 +363,14 @@ def _scan_papers(
         direction_ids = set(read_delivery(settings).paper_directions) if scan and (
             scan.scheduled_for or scan.parameters.get("scheduled_directions")
         ) else set()
+        if prepared_before and (
+            set(job.parameters.get("delivery_direction_ids", [])) != direction_ids
+        ):
+            # The user changed the scheduled directions during the preparation lead.
+            # Prepare again for the current directions instead of failing the slot.
+            logger.info("Scheduled directions changed after preparation; preparing again")
+            prepared_before = False
         if prepared_before:
-            if set(job.parameters.get("delivery_direction_ids", [])) != direction_ids:
-                raise RuntimeError("Scheduled paper directions changed after preparation")
             service = PipelineService(session, pipeline_settings)
             prepared = dict(job.result)
             plan = scan.result.get("plan") if scan else None
@@ -501,11 +507,11 @@ def _scan_papers(
                 job, evaluate_decisions=True, profile_version=profile_version
             )
         if scan and scan.scheduled_for:
-            from app.services.daily_scan import local_occurrence, read_preferences
+            from app.services.daily_scan import preparation_slot, read_preferences
 
             now = datetime.now(UTC)
             prefs = read_preferences(settings)
-            slot = local_occurrence(now, settings, prefs)
+            slot = preparation_slot(now, settings, prefs)
             if (
                 not prefs.enabled
                 or scan.scheduled_for.astimezone(slot.tzinfo).date() != slot.date()
@@ -524,30 +530,57 @@ def _scan_papers(
         if scan is not None:
             _begin_publication(session, scan, "papers")
         result = service.push(job, prepared)
+        # The papers are delivered once push returns. A later notification, export or
+        # notice failure must not mark the phase failed, which would schedule a re-run
+        # of the same slot and deliver a second batch.
+        followup_failures: list[str] = []
+
+        def follow_up(label: str, action: Callable[[], Any]) -> Any:
+            try:
+                return action()
+            except Exception:
+                session.rollback()
+                logger.exception("Paper follow-up step failed after publishing: %s", label)
+                followup_failures.append(label)
+                return None
+
         notification = (
-            notify_single_user_scan_results(session, settings, job_id=job.id)
+            follow_up(
+                "飞书通知",
+                lambda: notify_single_user_scan_results(session, settings, job_id=job.id),
+            )
             if settings.feishu_notification_mode != "off"
             else None
         )
     finally:
         with suppress(LockError):
             lock.release()
-    auto_export_ids = enqueue_auto_must_read_exports(session, settings, job_id=job.id)
-    if auto_export_ids:
-        session.commit()
-        for export_id in auto_export_ids:
-            try:
-                run_zotero_export.apply_async(args=[export_id], task_id=export_id, retry=False)
-            except (OperationalError, OSError):
-                logger.warning("Zotero queue unavailable for export %s", export_id)
-                mark_export_queue_failed(session, export_id)
+
+    def queue_auto_exports() -> None:
+        auto_export_ids = enqueue_auto_must_read_exports(session, settings, job_id=job.id)
+        if auto_export_ids:
+            session.commit()
+            for export_id in auto_export_ids:
+                try:
+                    run_zotero_export.apply_async(args=[export_id], task_id=export_id, retry=False)
+                except (OperationalError, OSError):
+                    logger.warning("Zotero queue unavailable for export %s", export_id)
+                    mark_export_queue_failed(session, export_id)
+
+    follow_up("Zotero 自动归档", queue_auto_exports)
     push = result.get("push")
     scoped_push = push.get(LOCAL_CHAT) if isinstance(push, dict) else None
     published = scoped_push.get("count", 0) if isinstance(scoped_push, dict) else 0
     candidates = prepared.get("candidates", 0)
     if scan is not None and scan.scheduled_for is not None:
-        _record_paper_delivery(session, settings, job, scan)
+        scheduled_scan = scan
+        follow_up(
+            "桌面通知",
+            lambda: _record_paper_delivery(session, settings, job, scheduled_scan),
+        )
     notes = []
+    if followup_failures:
+        notes.append(f"论文已推送，{'、'.join(followup_failures)}未完成")
     if prepared.get("fallback_reason"):
         notes.append(str(prepared["fallback_reason"]))
     if prepared.get("analysis_failures"):
@@ -592,6 +625,7 @@ def _scan_papers(
         if goal_unmet or prepared.get("table_target_unconfirmed")
         or result.get("errors") or prepared.get("vision_unavailable")
         or prepared.get("failed_sources") or prepared.get("analysis_failures")
+        or followup_failures
         or (notification and (notification["failed"] or notification["unknown"]))
         else "completed",
     }

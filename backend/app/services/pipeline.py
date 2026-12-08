@@ -124,7 +124,13 @@ from app.services.recommendations import (
     member_realtime_quota_remaining,
 )
 from app.services.single_user import LOCAL_CHAT, LOCAL_SCHOLAR, delivery_chats, is_local_delivery
-from app.services.sources.base import PaperCandidate, PaperSource, dedupe_by_doi, from_arxiv_paper
+from app.services.sources.base import (
+    PaperCandidate,
+    PaperSource,
+    dedupe_by_doi,
+    from_arxiv_paper,
+    published_since,
+)
 from app.services.sources.crossref import CrossrefSource
 from app.services.sources.pubmed import PubMedSource
 from app.services.sources.semantic_scholar import SemanticScholarSource
@@ -973,7 +979,7 @@ class PipelineService:
                 # The user's exact reference remains in scope regardless of publication date.
                 return exact_items[:1], {}, [], len(hits)
             pool = dedupe_by_doi(
-                [p for p in hits if p.published_at is None or p.published_at >= cutoff]
+                [p for p in hits if published_since(p, cutoff)]
             )
             return self._shortlist_and_screen(
                 pool, contexts, limit, lite=len(pool) <= limit, allow_rescue=False,
@@ -1165,7 +1171,7 @@ class PipelineService:
                 if added:
                     fallback_reason = f"Semantic Scholar 暂不可用，已改查 {' 和 '.join(added)}"
         pool = dedupe_by_doi(
-            [p for p in hits if p.published_at is None or p.published_at >= cutoff]
+            [p for p in hits if published_since(p, cutoff)]
         )
         selected, scores, screen_errors, count = self._shortlist_and_screen(
             pool, contexts, candidate_limit,

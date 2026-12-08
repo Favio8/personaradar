@@ -194,7 +194,9 @@ class CrossrefSource(PaperSource):
                     raw={
                         "venue": container,
                         "type": item.get("type"),
-                        "date_precision": "day" if len(first_part) >= 3 else "year",
+                        "date_precision": ("day", "month", "year")[
+                            3 - min(3, max(1, len(first_part)))
+                        ],
                     },
                 )
             )

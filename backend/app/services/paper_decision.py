@@ -299,11 +299,12 @@ def evaluate_paper_decision(
     followup_enabled = uses_visual_followup(settings)
     visual_review: list[dict[str, Any]] = []
     checked_figures: list[EvidenceItem] = []
-    if followup_enabled:
-        abstract_evidence = [
-            item for item in abstract_evidence if _quote_excerpt(paper.abstract or "", item)
-        ]
-        base.evidence = abstract_evidence.copy()
+    # Abstract evidence must quote the abstract in every mode. The critic is told these
+    # are verified observations, so an invented quote must not reach it or the reader.
+    abstract_evidence = [
+        item for item in abstract_evidence if _quote_excerpt(paper.abstract or "", item)
+    ]
+    base.evidence = abstract_evidence.copy()
     if tier == "must_read" and threshold <= base.raw_relevance < MUST_READ_THRESHOLD:
         tier = "daily_digest"
         downgrade_reason = "相关性达到速览门槛，未达到精读门槛"
@@ -387,8 +388,9 @@ def evaluate_paper_decision(
         base.key_results = checked_results
         if tier != "must_read":
             base.must_read_reason = ""
-            if not abstract_evidence:
-                tier = "discard"
+    if tier != "must_read" and not abstract_evidence:
+        # Without a verified abstract quote or checked figure there is nothing to cite.
+        tier = "discard"
 
     def _window_page_excerpt(page_text: str, figures: list[EvidenceItem], limit: int = 4500) -> str:
         if len(page_text) <= limit:

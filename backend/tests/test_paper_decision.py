@@ -137,6 +137,26 @@ def test_complete_and_missing_visuals(llm):
     assert evaluate(llm)["decision"]["tier"] == "daily_digest"
 
 
+def test_invented_abstract_quote_is_dropped_without_visual_followup(llm):
+    # Split text/vision models skip the follow-up path but must still quote the abstract.
+    settings = Settings(
+        _env_file=None, llm_provider="ollama",
+        minicpm_text_model="openbmb/minicpm5-2b:2b",
+        minicpm_vision_model="openbmb/minicpm-v4.7:1b",
+    )
+    llm.assess_paper_decision.return_value["tier"] = "daily_digest"
+    llm.assess_paper_decision.return_value["evidence"] = [
+        dict(abstract(), observed="Achieves state of the art on ImageNet"),
+    ]
+    result = evaluate(llm, settings=settings)
+    assert result["decision"]["tier"] == "discard"
+    assert not result["deliverable"]
+    llm.assess_paper_decision.return_value["evidence"] = [abstract()]
+    kept = evaluate(llm, settings=settings)
+    assert kept["decision"]["evidence"] == [abstract()]
+    assert kept["deliverable"]
+
+
 def test_pdf_cache_os_error_downgrades_instead_of_dropping(llm):
     load_pdf = Mock(side_effect=PermissionError("file is locked"))
     result = evaluate(llm, load_pdf=load_pdf)
@@ -455,8 +475,10 @@ def test_persist_match_snapshot_and_qualification(llm, critic_passed):
     analysis = PaperAnalysis(
         summary_zh="摘要", matches=[MatchAssessment(member_profile_id=1, score=88, reason="match")]
     )
+    paper = make_paper(1, "Event cameras")
+    paper.abstract = "Method A uses event cameras."
     qualified = pipeline._persist_analysis(
-        make_paper(1, "Event cameras"),
+        paper,
         analysis,
         [make_profile(1, "group")],
         None,

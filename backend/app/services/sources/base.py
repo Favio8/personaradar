@@ -59,6 +59,31 @@ def from_arxiv_paper(paper: ArxivPaper) -> PaperCandidate:
     )
 
 
+def published_since(paper: PaperCandidate, cutoff: datetime) -> bool:
+    """Whether a paper may have been published on or after ``cutoff``.
+
+    Sources report month- or year-only dates as the first day of the period. A
+    June 2026 paper is stored as June 1 and must still match a window starting
+    June 20, so compare the end of the reported period instead.
+    Undated papers pass: the source's own date filter selected them.
+    """
+    published = paper.published_at
+    if published is None:
+        return True
+    precision = str(paper.raw.get("date_precision") or "day")
+    if precision == "year":
+        end = published.replace(year=published.year + 1, month=1, day=1)
+    elif precision == "month":
+        end = (
+            published.replace(year=published.year + 1, month=1, day=1)
+            if published.month == 12
+            else published.replace(month=published.month + 1, day=1)
+        )
+    else:
+        return published >= cutoff
+    return end > cutoff
+
+
 SOURCE_PRIORITY: dict[str, int] = {
     "arxiv": 0,
     "crossref": 1,

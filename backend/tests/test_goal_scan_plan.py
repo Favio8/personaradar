@@ -465,6 +465,106 @@ def test_scheduled_papers_prepare_without_pushing_until_the_slot(tmp_path, monke
     notice.assert_called_once_with(db, settings, job, scan)
 
 
+def test_failed_desktop_notice_after_push_keeps_the_delivery(tmp_path, monkeypatch):
+    from app.services.daily_scan import DailyScanInput, save_preferences
+
+    now = datetime(2026, 12, 2, 1, 0, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz is None else now.astimezone(tz)
+
+    settings = Settings(
+        _env_file=None, desktop_managed=True, single_user_mode=True,
+        workspace_settings_dir=tmp_path, schedule_timezone="Asia/Shanghai",
+    )
+    db = Mock()
+    db.execute.return_value = []
+    save_preferences(db, settings, DailyScanInput(enabled=True), now - timedelta(hours=2))
+    monkeypatch.setattr(radar_scan, "datetime", Clock)
+    monkeypatch.setattr(radar_scan, "get_redis", Mock())
+    model = Mock(last_call_metadata={"model": "fixture"})
+    model.plan_goal_search.return_value = plan_for("arxiv")
+    monkeypatch.setattr(radar_scan, "LlmService", Mock(return_value=model))
+    runner = Mock()
+    runner.prepare.return_value = {"candidate_source": "goal_plan:arxiv", "candidates": 2}
+    runner.push.return_value = {"push": {radar_scan.LOCAL_CHAT: {"count": 2}}}
+    monkeypatch.setattr("app.services.pipeline.PipelineService", Mock(return_value=runner))
+    monkeypatch.setattr(
+        radar_scan, "_record_paper_delivery", Mock(side_effect=RuntimeError("disk full"))
+    )
+    scan = pending_job(profile_snapshot={"input_version": "v1"})
+    scan.scheduled_for = now
+    job = JobRun(id="job", parameters={}, result={})
+
+    result = radar_scan._scan_papers(db, settings, job, scan=scan)
+
+    runner.push.assert_called_once()
+    db.rollback.assert_called()
+    assert result["published"] == 2
+    assert result["status"] == "partial"
+    assert "桌面通知未完成" in result["retrieval_note"]
+
+
+def test_changed_directions_during_the_lead_prepare_again_instead_of_failing(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from app.services import desktop_delivery
+    from app.services.daily_scan import DailyScanInput, save_preferences
+
+    now = datetime(2026, 12, 2, 0, 45, tzinfo=UTC)
+    slot = datetime(2026, 12, 2, 1, 0, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz is None else now.astimezone(tz)
+
+    settings = Settings(
+        _env_file=None, desktop_managed=True, single_user_mode=True,
+        workspace_settings_dir=tmp_path, schedule_timezone="Asia/Shanghai",
+    )
+    db = Mock()
+    db.execute.return_value = []
+    save_preferences(db, settings, DailyScanInput(enabled=True), now - timedelta(hours=2))
+    directions = {"ids": [1]}
+    monkeypatch.setattr(
+        desktop_delivery, "read_delivery",
+        lambda _settings: SimpleNamespace(paper_directions=directions["ids"], archive_rule=None),
+    )
+    monkeypatch.setattr(radar_scan, "datetime", Clock)
+    monkeypatch.setattr(radar_scan, "get_redis", Mock())
+    model = Mock(last_call_metadata={"model": "fixture"})
+    model.plan_goal_search.return_value = plan_for("arxiv")
+    monkeypatch.setattr(radar_scan, "LlmService", Mock(return_value=model))
+    first = {"candidate_source": "goal_plan:arxiv", "candidates": 2}
+    second = {"candidate_source": "goal_plan:arxiv", "candidates": 3}
+    runner = Mock()
+    runner.prepare.side_effect = [first, second]
+    runner.push.return_value = {"push": {radar_scan.LOCAL_CHAT: {"count": 1}}}
+    monkeypatch.setattr("app.services.pipeline.PipelineService", Mock(return_value=runner))
+    monkeypatch.setattr(radar_scan, "_record_paper_delivery", Mock())
+    scan = pending_job(profile_snapshot={"input_version": "v1"})
+    scan.scheduled_for = slot
+    job = JobRun(id="prepared-job", parameters={}, result={})
+
+    assert radar_scan._scan_papers(db, settings, job, scan=scan)["status"] == "prepared"
+    assert job.parameters["delivery_direction_ids"] == [1]
+
+    directions["ids"] = [1, 2]
+    now = slot
+    due = radar_scan._scan_papers(db, settings, job, scan=scan, prepared_before=True)
+
+    assert due["published"] == 1
+    assert runner.prepare.call_count == 2
+    assert runner.prepare.call_args.kwargs["delivery_direction_ids"] == {1, 2}
+    assert job.parameters["delivery_direction_ids"] == [1, 2]
+    runner.push.assert_called_once_with(job, second)
+
+
 def test_desktop_keeps_legacy_news_requests_off_the_paper_scan(monkeypatch):
     from app.workers.radar_tasks import run_desktop_news
 
