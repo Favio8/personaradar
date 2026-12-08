@@ -46,6 +46,26 @@ def matching_topic(item: NewsItem, key: str) -> bool:
     return bool(re.search(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", title))
 
 
+def matched_followed_topics(
+    item: NewsItem, topics: list[DesktopNewsTopic]
+) -> list[str]:
+    return [
+        topic.label
+        for topic in topics
+        if topic.preference == "followed" and matching_topic(item, topic.key)
+    ]
+
+
+def matched_blocked_topics(
+    item: NewsItem, topics: list[DesktopNewsTopic]
+) -> list[str]:
+    return [
+        topic.label
+        for topic in topics
+        if topic.preference == "blocked" and matching_topic(item, topic.key)
+    ]
+
+
 def get_news_topics(session: Session) -> list[DesktopNewsTopic]:
     return list(session.scalars(select(DesktopNewsTopic).order_by(DesktopNewsTopic.label)))
 
@@ -81,6 +101,7 @@ def subscribed_news(
     *,
     now: datetime,
     published_since: datetime | None = None,
+    published_before: datetime | None = None,
     created_since: datetime | None = None,
     item_id: int | None = None,
     history: bool = False,
@@ -109,14 +130,14 @@ def subscribed_news(
         base = base.where(
             (NewsFeed.visibility == "official") | (NewsFeed.owner_open_id == LOCAL_SCHOLAR)
         )
-    if published_since:
-        base = base.where(NewsItem.published_at >= published_since)
     if created_since:
         base = base.where(
             NewsItem.created_at >= created_since, NewsItem.created_at > NewsFeed.desktop_baseline_at
         )
     ranked = base.subquery()
-    rows = session.execute(
+    # Apply published_at window AFTER row_number() deduplication so a story
+    # republished on a newer day is never double-counted in an older date archive.
+    outer = (
         select(NewsItem, NewsFeed, DesktopReadingState)
         .join(ranked, ranked.c.id == NewsItem.id)
         .join(NewsFeed, NewsFeed.id == NewsItem.feed_id)
@@ -125,8 +146,15 @@ def subscribed_news(
             and_(DesktopReadingState.kind == "news", DesktopReadingState.identity == identity),
         )
         .where(ranked.c.position == 1)
-        .order_by(NewsItem.published_at.desc(), NewsItem.id.desc())
-        .execution_options(yield_per=100)
+    )
+    if published_since is not None:
+        outer = outer.where(NewsItem.published_at >= published_since)
+    if published_before is not None:
+        outer = outer.where(NewsItem.published_at < published_before)
+    rows = session.execute(
+        outer.order_by(NewsItem.published_at.desc(), NewsItem.id.desc()).execution_options(
+            yield_per=100
+        )
     )
     try:
         yield from rows.tuples()
@@ -148,7 +176,10 @@ def visible_news(
 
 
 def news_payload(
-    item: NewsItem, feed: NewsFeed, state: DesktopReadingState | None = None
+    item: NewsItem,
+    feed: NewsFeed,
+    state: DesktopReadingState | None = None,
+    topics: list[DesktopNewsTopic] | None = None,
 ) -> dict[str, object]:
     from app.services.safe_http import safe_article_url
 
@@ -170,6 +201,8 @@ def news_payload(
         "read_at": state.read_at if state else None,
         "feedback": state.feedback if state else None,
         "topics": list(topic_labels(item).values()),
+        "matched_followed_topics": matched_followed_topics(item, topics) if topics else [],
+        "matched_blocked_topics": matched_blocked_topics(item, topics) if topics else [],
     }
 
 

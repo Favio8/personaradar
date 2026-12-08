@@ -78,6 +78,7 @@ jobs:
         run: >-
           uv run pytest
           tests/test_recommendation_filters.py
+          tests/test_desktop_reading.py
           tests/test_news_feeds.py
           tests/test_web_source_monitor.py
           tests/test_aihot_acceptance.py

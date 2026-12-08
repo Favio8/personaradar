@@ -1,5 +1,7 @@
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from datetime import date as date_cls
+from datetime import time as dt_time
 from itertools import islice
 from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
@@ -45,6 +47,7 @@ from app.services.desktop_delivery import (
 from app.services.desktop_reading import (
     fetch_news_introduction,
     get_news_topics,
+    matched_followed_topics,
     news_identity,
     news_payload,
     save_reading_state,
@@ -56,7 +59,12 @@ from app.services.desktop_reading import (
 )
 from app.services.jobs import create_job, mark_job_failed
 from app.services.member_chats import profile_for_open_id
-from app.services.news_feeds import NewsFeedPrefError, list_member_feed_options, normalize_feed_url
+from app.services.news_feeds import (
+    NewsFeedPrefError,
+    effective_feed_ids_for_open_id,
+    list_member_feed_options,
+    normalize_feed_url,
+)
 from app.services.news_rss import NewsRssError, NewsRssService
 from app.services.radar_scan import lock_workspace_scans
 from app.services.recommendation_filters import (
@@ -284,6 +292,22 @@ class TopicUpdate(BaseModel):
 
 
 NewsView = Literal["latest", "unread", "history", "interested"]
+InterestScope = Literal["all", "starred", "topics"]
+
+
+def _parse_local_date_bounds(
+    date_str: str | None, timezone_name: str
+) -> tuple[datetime | None, datetime | None]:
+    if not date_str:
+        return None, None
+    try:
+        day = date_cls.fromisoformat(date_str)
+    except ValueError as exc:
+        raise HTTPException(422, "日期格式无效，请使用 YYYY-MM-DD") from exc
+    zone = ZoneInfo(timezone_name)
+    start = datetime.combine(day, dt_time.min, zone).astimezone(UTC)
+    end = datetime.combine(day + timedelta(days=1), dt_time.min, zone).astimezone(UTC)
+    return start, end
 
 
 def _matches_news_filter(
@@ -295,14 +319,106 @@ def _matches_news_filter(
     view: NewsView,
     query: str,
     item_id: int | None = None,
+    interest_scope: InterestScope = "all",
+    active_feed_ids: set[int] | None = None,
 ) -> bool:
-    if not (view == "history" or item_id is not None or visible_news(item, state, topics)):
+    if query and query not in f"{item.title}\n{item.summary}\n{feed.name}".casefold():
         return False
-    if view == "unread" and state and state.read_at is not None:
+    if item_id is not None or view == "history":
+        return True
+    if view == "interested":
+        if state and state.feedback == "hidden":
+            return False
+        is_starred = bool(state and state.feedback == "interested")
+        in_active_feed = active_feed_ids is None or (
+            bool(getattr(feed, "enabled", True)) and getattr(feed, "id", None) in active_feed_ids
+        )
+        has_followed_topic = (
+            in_active_feed
+            and visible_news(item, state, topics)
+            and bool(matched_followed_topics(item, topics))
+        )
+        if interest_scope == "starred":
+            return is_starred
+        if interest_scope == "topics":
+            return has_followed_topic
+        return is_starred or has_followed_topic
+    if not visible_news(item, state, topics):
         return False
-    if view == "interested" and not (state and state.feedback == "interested"):
-        return False
-    return not query or query in f"{item.title}\n{item.summary}\n{feed.name}".casefold()
+    return not (view == "unread" and state and state.read_at is not None)
+
+
+@router.get("/news/history-dates")
+def list_news_history_dates(
+    _: Local,
+    session: Db,
+    q: Annotated[str, Query(max_length=150)] = "",
+    page: Annotated[int, Query(ge=1, le=200)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=90)] = 30,
+) -> dict[str, object]:
+    """Group historical news into local calendar-day archive buckets."""
+    now = datetime.now(UTC)
+    tz_name = get_settings().schedule_timezone
+    zone = ZoneInfo(tz_name)
+    topics = get_news_topics(session)
+    active_feed_ids = set(effective_feed_ids_for_open_id(session, LOCAL_SCHOLAR))
+    query = q.strip().casefold()
+    buckets: dict[str, dict[str, Any]] = {}
+    total_items = 0
+    with closing(subscribed_news(session, now=now, history=True)) as rows:
+        for item, feed, state in rows:
+            if not _matches_news_filter(
+                item, feed, state, topics, view="history", query=query
+            ):
+                continue
+            total_items += 1
+            day_key = item.published_at.astimezone(zone).date().isoformat()
+            bucket = buckets.get(day_key)
+            if bucket is None:
+                bucket = {
+                    "date": day_key,
+                    "total": 0,
+                    "unread": 0,
+                    "interested": 0,
+                    "hidden": 0,
+                    "sources": [],
+                    "_source_set": set(),
+                    "preview_titles": [],
+                }
+                buckets[day_key] = bucket
+            bucket["total"] += 1
+            if not state or state.read_at is None:
+                bucket["unread"] += 1
+            if state and state.feedback == "hidden":
+                bucket["hidden"] += 1
+            elif (state and state.feedback == "interested") or (
+                bool(getattr(feed, "enabled", True))
+                and getattr(feed, "id", None) in active_feed_ids
+                and visible_news(item, state, topics)
+                and matched_followed_topics(item, topics)
+            ):
+                bucket["interested"] += 1
+            if feed.name not in bucket["_source_set"]:
+                bucket["_source_set"].add(feed.name)
+                if len(bucket["sources"]) < 8:
+                    bucket["sources"].append(feed.name)
+            if len(bucket["preview_titles"]) < 3:
+                bucket["preview_titles"].append(item.title)
+
+    ordered = [
+        {k: v for k, v in bucket.items() if k != "_source_set"}
+        for _, bucket in sorted(buckets.items(), key=lambda pair: pair[0], reverse=True)
+    ]
+    start = (page - 1) * page_size
+    end = start + page_size
+    return {
+        "timezone": tz_name,
+        "total_days": len(ordered),
+        "total_items": total_items,
+        "has_more": end < len(ordered),
+        "dates": ordered[start:end],
+        "topics": [{"label": topic.label, "preference": topic.preference} for topic in topics],
+    }
 
 
 @router.get("/news")
@@ -313,32 +429,53 @@ def list_subscription_news(
     page: Annotated[int, Query(ge=1, le=1000)] = 1,
     item_id: Annotated[int | None, Query(ge=1)] = None,
     q: Annotated[str, Query(max_length=150)] = "",
+    date: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}-\d{2}$")] = None,
+    interest_scope: InterestScope = "all",
 ) -> dict[str, object]:
     now = datetime.now(UTC)
+    tz_name = get_settings().schedule_timezone
     topics = get_news_topics(session)
     query = q.strip().casefold()
-    with closing(
-        subscribed_news(
-            session,
-            now=now,
-            history=view == "history" or item_id is not None,
-            published_since=now - timedelta(days=30)
-            if view in ("latest", "unread") and item_id is None
-            else None,
-            item_id=item_id,
-        )
-    ) as rows:
+    published_since: datetime | None = None
+    published_before: datetime | None = None
+    if item_id is None and date is not None:
+        published_since, published_before = _parse_local_date_bounds(date, tz_name)
+    elif view in ("latest", "unread") and item_id is None:
+        published_since = now - timedelta(days=30)
+    active_feed_ids = (
+        set(effective_feed_ids_for_open_id(session, LOCAL_SCHOLAR))
+        if view == "interested" and item_id is None
+        else None
+    )
+    sub_kwargs: dict[str, Any] = {
+        "now": now,
+        "history": view in ("history", "interested") or item_id is not None,
+        "published_since": published_since,
+        "item_id": item_id,
+    }
+    if published_before is not None:
+        sub_kwargs["published_before"] = published_before
+    with closing(subscribed_news(session, **sub_kwargs)) as rows:
         candidates = (
-            news_payload(item, feed, state)
+            news_payload(item, feed, state, topics)
             for item, feed, state in rows
             if _matches_news_filter(
-                item, feed, state, topics, view=view, query=query, item_id=item_id
+                item,
+                feed,
+                state,
+                topics,
+                view=view,
+                query=query,
+                item_id=item_id,
+                interest_scope=interest_scope,
+                active_feed_ids=active_feed_ids,
             )
         )
         batch = list(islice(candidates, (page - 1) * 30, page * 30 + 1))
     return {
         "items": batch[:30],
         "has_more": len(batch) > 30,
+        "timezone": tz_name,
         "topics": [{"label": topic.label, "preference": topic.preference} for topic in topics],
     }
 
@@ -485,22 +622,45 @@ def mark_all_news_read(
     session: Db,
     view: NewsView = "unread",
     q: Annotated[str, Query(max_length=150)] = "",
+    date: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}-\d{2}$")] = None,
+    interest_scope: InterestScope = "all",
 ) -> dict[str, int]:
-    """Mark every unread news item that matches the current view and search filter."""
+    """Mark every unread news item that matches the current view, date and search filter."""
     now = datetime.now(UTC)
+    tz_name = get_settings().schedule_timezone
     topics = get_news_topics(session)
     query = q.strip().casefold()
+    published_since: datetime | None = None
+    published_before: datetime | None = None
+    if date is not None:
+        published_since, published_before = _parse_local_date_bounds(date, tz_name)
+    elif view in ("latest", "unread"):
+        published_since = now - timedelta(days=30)
+    active_feed_ids = (
+        set(effective_feed_ids_for_open_id(session, LOCAL_SCHOLAR))
+        if view == "interested"
+        else None
+    )
+    sub_kwargs: dict[str, Any] = {
+        "now": now,
+        "history": view in ("history", "interested"),
+        "published_since": published_since,
+    }
+    if published_before is not None:
+        sub_kwargs["published_before"] = published_before
     count = 0
-    with closing(
-        subscribed_news(
-            session,
-            now=now,
-            history=view == "history",
-            published_since=now - timedelta(days=30) if view in ("latest", "unread") else None,
-        )
-    ) as rows:
+    with closing(subscribed_news(session, **sub_kwargs)) as rows:
         for item, feed, state in rows:
-            if not _matches_news_filter(item, feed, state, topics, view=view, query=query):
+            if not _matches_news_filter(
+                item,
+                feed,
+                state,
+                topics,
+                view=view,
+                query=query,
+                interest_scope=interest_scope,
+                active_feed_ids=active_feed_ids,
+            ):
                 continue
             if state and state.read_at is not None:
                 continue

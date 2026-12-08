@@ -1,24 +1,51 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, App, Button, Card, Drawer, Dropdown, Empty, Input, List, Segmented, Space, Tag, Typography } from 'antd'
+import { ArrowLeftOutlined, CalendarOutlined, DownOutlined, LeftOutlined, RightOutlined, StarFilled, StarOutlined } from '@ant-design/icons'
+import { Alert, App, Button, Card, Drawer, Dropdown, Empty, Input, List, Segmented, Space, Spin, Tag, Typography } from 'antd'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { serviceWaitText } from '../desktopBridge'
 import Markdown from './Markdown'
+import { formatArchiveDateHeading, normalizeTopicKey, topicRuleFor, type TopicRule } from './newsArchiveHelpers'
 import { safeHttpUrl } from './safeUrl'
 import { useWorkspaceRuntime } from './workspaceRuntime'
 
 const root = '/api/member/radar/delivery'
 const queryKey = ['subscription-news']
 type View = 'unread' | 'latest' | 'interested' | 'history'
+type InterestScope = 'all' | 'starred' | 'topics'
 type SummaryScope = 'full_article' | 'rss_excerpt' | null
 type Story = {
   id: number; title: string; source: string; url: string | null; published_at: string; summary: string
   ai_summary: string | null; ai_summary_scope?: SummaryScope; ai_summary_stale?: boolean
   can_summarize: boolean; read_at: string | null
   feedback: 'interested' | 'hidden' | null; topics: string[]
+  matched_followed_topics?: string[]
+  matched_blocked_topics?: string[]
 }
-type Page = { items: Story[]; has_more: boolean; topics: { label: string; preference: 'followed' | 'blocked' }[] }
+type Page = {
+  items: Story[]
+  has_more: boolean
+  timezone?: string
+  topics: TopicRule[]
+}
+type HistoryDateBucket = {
+  date: string
+  total: number
+  unread: number
+  interested: number
+  hidden: number
+  sources: string[]
+  preview_titles: string[]
+}
+type HistoryDatesPage = {
+  timezone: string
+  total_days: number
+  total_items: number
+  has_more: boolean
+  dates: HistoryDateBucket[]
+  topics: TopicRule[]
+}
 type Summary = {
   status: 'idle' | 'pending' | 'completed' | 'failed'
   summary?: string
@@ -139,6 +166,9 @@ export default function SubscriptionNews() {
   const refreshWait = serviceWaitText(useWorkspaceRuntime(), 'news')
   const [params, setParams] = useSearchParams()
   const [view, setView] = useState<View>('unread')
+  const [interestScope, setInterestScope] = useState<InterestScope>('all')
+  const [selectedDate, setSelectedDate] = useState<string | null>(null)
+  const [datesPage, setDatesPage] = useState(1)
   const [search, setSearch] = useState('')
   const [q, setQ] = useState('')
   const [page, setPage] = useState(1)
@@ -148,17 +178,41 @@ export default function SubscriptionNews() {
   const client = useQueryClient()
   const { message } = App.useApp()
   const linked = Number(params.get('news'))
+
+  const showingDateIndex = view === 'history' && selectedDate === null
+
+  const historyDates = useQuery({
+    queryKey: [...queryKey, 'history-dates', datesPage, q],
+    enabled: view === 'history',
+    queryFn: () => {
+      const searchParams = new URLSearchParams({ page: String(datesPage), page_size: '30' })
+      if (q) searchParams.set('q', q)
+      return api<HistoryDatesPage>(`${root}/news/history-dates?${searchParams.toString()}`)
+    },
+    refetchInterval: showingDateIndex ? 30_000 : false,
+  })
+
+  const activeListKey = [...queryKey, view, page, q, selectedDate ?? '', view === 'interested' ? interestScope : '']
   const query = useQuery({
-    queryKey: [...queryKey, view, page, q],
-    queryFn: () => api<Page>(`${root}/news?${new URLSearchParams({ view, page: String(page), q })}`),
+    queryKey: activeListKey,
+    enabled: !showingDateIndex,
+    queryFn: () => {
+      const searchParams = new URLSearchParams({ view, page: String(page) })
+      if (q) searchParams.set('q', q)
+      if (view === 'history' && selectedDate) searchParams.set('date', selectedDate)
+      if (view === 'interested') searchParams.set('interest_scope', interestScope)
+      return api<Page>(`${root}/news?${searchParams.toString()}`)
+    },
     refetchInterval: 20_000,
   })
+
   const detail = useQuery({
     queryKey: [...queryKey, linked],
     enabled: linked > 0,
     queryFn: () => api<Page>(`${root}/news?item_id=${linked}`),
     retry: false,
   })
+
   const reading = useMutation({
     mutationFn: ({ id, read, feedback }: {
       id: number; read?: boolean; feedback?: 'interested' | 'hidden' | 'clear'; deferRefresh?: boolean
@@ -166,20 +220,30 @@ export default function SubscriptionNews() {
     onSuccess: (_, variables) => {
       if (variables.deferRefresh) {
         const stamp = variables.read ? new Date().toISOString() : null
-        client.setQueryData<Page>([...queryKey, view, page, q], old => old ? {
+        client.setQueryData<Page>(activeListKey, old => old ? {
           ...old,
           items: old.items.map(item => item.id === variables.id ? { ...item, read_at: stamp } : item),
         } : old)
       } else {
         void client.invalidateQueries({ queryKey })
       }
+      if (variables.feedback !== undefined) {
+        const nextFeedback = variables.feedback === 'clear' ? null : variables.feedback
+        setSelected(prev => prev && prev.id === variables.id ? { ...prev, feedback: nextFeedback } : prev)
+        if (variables.feedback === 'interested') void message.success('已标记为感兴趣，可在「感兴趣」查看')
+        else if (variables.feedback === 'hidden') void message.success('已隐藏这条资讯，可在「历史」中恢复')
+        else void message.success('已更新标记')
+      }
     },
     onError: error => void message.error(error.message),
   })
+
   const markAllRead = useMutation({
     mutationFn: () => {
       const searchParams = new URLSearchParams({ view })
       if (q) searchParams.set('q', q)
+      if (view === 'history' && selectedDate) searchParams.set('date', selectedDate)
+      if (view === 'interested') searchParams.set('interest_scope', interestScope)
       return api<{ marked: number }>(`${root}/news/read-all?${searchParams.toString()}`, { method: 'POST' })
     },
     onSuccess: res => {
@@ -189,20 +253,25 @@ export default function SubscriptionNews() {
     },
     onError: error => void message.error(error.message),
   })
+
   const topic = useMutation({
     mutationFn: ({ item_id, label, preference }: { item_id?: number; label: string; preference: 'followed' | 'blocked' | 'clear' }) =>
       api(`${root}/news-topics`, { method: 'PUT', body: JSON.stringify({ item_id, label, preference }) }),
     onSuccess: (_, change) => {
       void client.invalidateQueries({ queryKey })
-      if (change.preference !== 'clear') void message.success(`已${change.preference === 'blocked' ? '屏蔽' : '关注'}「${change.label}」`)
+      if (change.preference === 'followed') void message.success(`已关注主题「${change.label}」，匹配资讯将显示在「感兴趣」`)
+      else if (change.preference === 'blocked') void message.success(`已屏蔽主题「${change.label}」`)
+      else void message.success(`已取消主题规则「${change.label}」`)
     },
     onError: error => void message.error(error.message),
   })
+
   const refresh = useMutation({
     mutationFn: () => api(`${root}/refresh`, { method: 'POST' }),
     onSuccess: () => void message.success('正在检查订阅源，有更新时列表会自动刷新'),
     onError: error => void message.error(error.message),
   })
+
   const active = selected ?? detail.data?.items[0]
   const openStory = (item: Story, opener: HTMLElement) => {
     trigger.current = opener
@@ -218,7 +287,28 @@ export default function SubscriptionNews() {
       if (opener.isConnected) opener.focus({ preventScroll: true })
     })
   }
-  const hasUnread = (query.data?.items ?? []).some(item => !item.read_at)
+
+  const allRules = query.data?.topics ?? historyDates.data?.topics ?? []
+  const followedRules = allRules.filter(rule => rule.preference === 'followed')
+  const timezone = query.data?.timezone ?? historyDates.data?.timezone
+  const hasUnread = !showingDateIndex && (query.data?.items ?? []).some(item => !item.read_at)
+
+  const archiveDates = historyDates.data?.dates ?? []
+  const selectedDateIndex = selectedDate ? archiveDates.findIndex(row => row.date === selectedDate) : -1
+  const newerDate = selectedDateIndex > 0 ? archiveDates[selectedDateIndex - 1].date : null
+  const olderDate = selectedDateIndex >= 0 && selectedDateIndex < archiveDates.length - 1 ? archiveDates[selectedDateIndex + 1].date : null
+  const selectedBucket = selectedDateIndex >= 0 ? archiveDates[selectedDateIndex] : null
+
+  const switchView = (next: View) => {
+    setView(next)
+    setPage(1)
+    if (next !== 'history') setSelectedDate(null)
+    if (next === 'history') setDatesPage(1)
+  }
+
+  const markReadLabel = view === 'history' && selectedDate
+    ? (q ? '当前结果标为已读' : '当日标为已读')
+    : (q || view === 'interested' ? '当前结果标为已读' : '全部标为已读')
 
   return <div className="radar-panel">
     <Space wrap>
@@ -230,84 +320,281 @@ export default function SubscriptionNews() {
           { label: '感兴趣', value: 'interested' },
           { label: '历史', value: 'history' },
         ]}
-        onChange={value => { setView(value); setPage(1) }}
+        onChange={switchView}
       />
       <Input.Search allowClear aria-label="搜索资讯" placeholder="搜索资讯" value={search}
-        onChange={event => setSearch(event.target.value)} onSearch={value => { setQ(value.trim()); setPage(1) }} />
+        onChange={event => {
+          const next = event.target.value
+          setSearch(next)
+          if (!next) { setQ(''); setPage(1); setDatesPage(1) }
+        }}
+        onSearch={value => { setQ(value.trim()); setPage(1); setDatesPage(1) }} />
       <Button onClick={() => refresh.mutate()} loading={refresh.isPending}
         disabled={Boolean(refreshWait)} title={refreshWait}>立即检查</Button>
       {hasUnread && (
         <Button onClick={() => markAllRead.mutate()} loading={markAllRead.isPending}>
-          {q || view === 'interested' || view === 'history' ? '当前结果标为已读' : '全部标为已读'}
+          {markReadLabel}
         </Button>
       )}
-      <Button onClick={() => setShowRules(true)}>主题设置</Button>
+      <Button onClick={() => setShowRules(true)}>
+        主题设置{allRules.length > 0 ? `（${allRules.length}）` : ''}
+      </Button>
       <Link to="/settings?tab=delivery">管理订阅源</Link>
     </Space>
-    {query.error ? <Alert type="error" title="无法读取订阅资讯" action={<Button onClick={() => void query.refetch()}>重试</Button>} />
-      : <List loading={query.isPending} dataSource={query.data?.items ?? []}
-        locale={{
-          emptyText: <Empty description={view === 'unread' ? '当前未读资讯已全部看完' : '暂无符合条件的资讯'}>
-            {view === 'unread' && <Space wrap>
-              <Button size="small" onClick={() => { setView('latest'); setPage(1) }}>查看全部最新</Button>
-              <Button size="small" onClick={() => { setView('history'); setPage(1) }}>查看历史</Button>
-            </Space>}
-          </Empty>,
-        }}
-        renderItem={item => {
-          const safeUrl = safeHttpUrl(item.url)
-          return <List.Item>
-            <Card className="ink-card desktop-reading-card" data-read={Boolean(item.read_at) || undefined} style={{ width: '100%' }}>
-              <Space orientation="vertical">
-                <Button type="link" className="subscription-title" onClick={event => openStory(item, event.currentTarget)}>{item.title}</Button>
-                <Space wrap><Tag>{item.source}</Tag><Typography.Text type="secondary">{new Date(item.published_at).toLocaleString('zh-CN')}</Typography.Text>
-                  {item.read_at ? <Tag>已读</Tag> : <Tag color="blue">未读</Tag>}
-                  {item.ai_summary && item.ai_summary_scope === 'full_article' && <Tag color="green">AI 全文速览</Tag>}
-                  {item.feedback === 'hidden' && <Tag>已隐藏</Tag>}
-                  {item.topics.slice(0, 4).map(label => <Tag key={label}>{label}</Tag>)}
+
+    {view === 'interested' && (
+      <div className="news-interest-bar">
+        <Segmented<InterestScope>
+          size="small"
+          value={interestScope}
+          options={[
+            { label: '全部感兴趣', value: 'all' },
+            { label: '单条收藏', value: 'starred' },
+            { label: '关注主题', value: 'topics' },
+          ]}
+          onChange={value => { setInterestScope(value); setPage(1) }}
+        />
+        {followedRules.length > 0 && (
+          <Space wrap size={4}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>已关注主题：</Typography.Text>
+            {followedRules.map(rule => (
+              <Tag
+                key={rule.label}
+                color="cyan"
+                closable
+                onClose={event => {
+                  event.preventDefault()
+                  topic.mutate({ label: rule.label, preference: 'clear' })
+                }}
+              >
+                {rule.label}
+              </Tag>
+            ))}
+          </Space>
+        )}
+      </div>
+    )}
+
+    {view === 'history' && selectedDate && (() => {
+      const formatted = formatArchiveDateHeading(selectedDate, timezone)
+      return <div className="news-archive-bar">
+        <Space wrap>
+          <Button size="small" icon={<ArrowLeftOutlined />} onClick={() => { setSelectedDate(null); setPage(1) }}>
+            返回日期归档
+          </Button>
+          <Typography.Text strong className="news-archive-bar-title">
+            <CalendarOutlined /> {formatted.heading}
+          </Typography.Text>
+          {formatted.weekday && <Tag>{formatted.weekday}</Tag>}
+          {formatted.relative && <Tag color="blue">{formatted.relative}</Tag>}
+          {selectedBucket && <Typography.Text type="secondary">共 {selectedBucket.total} 条</Typography.Text>}
+        </Space>
+        <Space size={6}>
+          <Button size="small" icon={<LeftOutlined />} disabled={!newerDate}
+            onClick={() => { if (newerDate) { setSelectedDate(newerDate); setPage(1) } }}>较新一天</Button>
+          <Button size="small" icon={<RightOutlined />} iconPlacement="end" disabled={!olderDate}
+            onClick={() => { if (olderDate) { setSelectedDate(olderDate); setPage(1) } }}>较早一天</Button>
+        </Space>
+      </div>
+    })()}
+
+    {showingDateIndex ? (
+      historyDates.error ? (
+        <Alert type="error" title="无法读取历史归档" action={<Button onClick={() => void historyDates.refetch()}>重试</Button>} />
+      ) : historyDates.isPending ? (
+        <div style={{ padding: 32, textAlign: 'center' }}><Spin /></div>
+      ) : archiveDates.length === 0 ? (
+        <Empty description={q ? `没有找到包含「${q}」的历史资讯` : '暂无历史归档资讯'} />
+      ) : (
+        <>
+          <Typography.Text type="secondary">
+            {q
+              ? `搜索「${q}」命中 ${historyDates.data?.total_days ?? 0} 天 · 共 ${historyDates.data?.total_items ?? 0} 条，点击日期进入查看`
+              : `按日期归档 · 共 ${historyDates.data?.total_days ?? 0} 天 · ${historyDates.data?.total_items ?? 0} 条历史资讯，点击日期进入查看`}
+          </Typography.Text>
+          <div className="news-archive-grid">
+            {archiveDates.map(bucket => {
+              const formatted = formatArchiveDateHeading(bucket.date, timezone)
+              return <Card
+                key={bucket.date}
+                hoverable
+                className="ink-card news-archive-card"
+                onClick={() => { setSelectedDate(bucket.date); setPage(1) }}
+                role="button"
+                tabIndex={0}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    setSelectedDate(bucket.date)
+                    setPage(1)
+                  }
+                }}
+              >
+                <div className="news-archive-card-head">
+                  <Space size={6} wrap>
+                    <Typography.Text strong className="news-archive-date">{formatted.heading}</Typography.Text>
+                    {formatted.weekday && <Tag>{formatted.weekday}</Tag>}
+                    {formatted.relative && <Tag color="blue">{formatted.relative}</Tag>}
+                  </Space>
+                  <Tag color="default" className="ink-mono">{bucket.total} 条</Tag>
+                </div>
+                <Space wrap size={4} style={{ marginTop: 8 }}>
+                  {bucket.unread > 0 && <Tag color="blue">{bucket.unread} 未读</Tag>}
+                  {bucket.interested > 0 && <Tag color="cyan">{bucket.interested} 感兴趣</Tag>}
+                  {bucket.hidden > 0 && <Tag>{bucket.hidden} 已隐藏</Tag>}
+                  {bucket.sources.slice(0, 4).map(source => <Tag key={source}>{source}</Tag>)}
+                  {bucket.sources.length > 4 && <Typography.Text type="secondary" style={{ fontSize: 12 }}>+{bucket.sources.length - 4}</Typography.Text>}
                 </Space>
-                {item.summary && <Typography.Paragraph ellipsis={{ rows: 2 }}>{item.summary}</Typography.Paragraph>}
-                <Space wrap>
-                  <Button size="small" onClick={event => openStory(item, event.currentTarget)}>
-                    {item.summary.trim() ? '查看完整摘要' : '查看详情'}
-                  </Button>
-                  <Dropdown menu={{ items: [
-                    { key: 'item', label: item.feedback === 'interested' ? '取消感兴趣' : '仅标记这条资讯' },
-                    ...item.topics.map(label => ({ key: 'topic:' + label, label: `关注主题 · ${label}` })),
-                  ], onClick: ({ key }) => key === 'item'
-                    ? reading.mutate({ id: item.id, feedback: item.feedback === 'interested' ? 'clear' : 'interested' })
-                    : topic.mutate({ item_id: item.id, label: key.slice(6), preference: 'followed' }) }}>
-                    <Button size="small" type={item.feedback === 'interested' ? 'primary' : 'default'}>感兴趣</Button>
-                  </Dropdown>
-                  <Dropdown menu={{ items: [
-                    { key: 'item', label: item.feedback === 'hidden' ? '恢复这条资讯' : '仅隐藏这条资讯' },
-                    ...item.topics.map(label => ({ key: 'topic:' + label, label: `屏蔽主题 · ${label}` })),
-                  ], onClick: ({ key }) => key === 'item'
-                    ? reading.mutate({ id: item.id, feedback: item.feedback === 'hidden' ? 'clear' : 'hidden' })
-                    : topic.mutate({ item_id: item.id, label: key.slice(6), preference: 'blocked' }) }}>
-                    <Button size="small">不感兴趣</Button>
-                  </Dropdown>
-                  {item.read_at
-                    ? <Button size="small" type="link" onClick={() => reading.mutate({ id: item.id, read: false })}>标为未读</Button>
-                    : <Button size="small" type="link" onClick={() => reading.mutate({ id: item.id, read: true })}>标为已读</Button>}
-                  {safeUrl && <Button size="small" type="link" href={safeUrl} target="_blank" rel="noopener noreferrer"
-                    onClick={() => { if (!item.read_at) reading.mutate({ id: item.id, read: true, deferRefresh: true }) }}>原文</Button>}
+                {bucket.preview_titles.length > 0 && (
+                  <ul className="news-archive-previews">
+                    {bucket.preview_titles.map((title, idx) => <li key={idx}>{title}</li>)}
+                  </ul>
+                )}
+              </Card>
+            })}
+          </div>
+          {(datesPage > 1 || historyDates.data?.has_more) && <Space>
+            <Button disabled={datesPage === 1} onClick={() => setDatesPage(datesPage - 1)}>上一页</Button>
+            <Typography.Text>第 {datesPage} 页</Typography.Text>
+            <Button disabled={!historyDates.data?.has_more} onClick={() => setDatesPage(datesPage + 1)}>下一页</Button>
+          </Space>}
+        </>
+      )
+    ) : query.error ? (
+      <Alert type="error" title="无法读取订阅资讯" action={<Button onClick={() => void query.refetch()}>重试</Button>} />
+    ) : (
+      <>
+        <List loading={query.isPending} dataSource={query.data?.items ?? []}
+          locale={{
+            emptyText: <Empty description={
+              view === 'unread' ? '当前未读资讯已全部看完'
+                : view === 'interested' ? '暂无感兴趣的内容。点击「感兴趣」可直接收藏单条，或展开箭头关注主题。'
+                  : '暂无符合条件的资讯'
+            }>
+              {view === 'unread' && <Space wrap>
+                <Button size="small" onClick={() => switchView('latest')}>查看全部最新</Button>
+                <Button size="small" onClick={() => switchView('history')}>按日期查看历史</Button>
+              </Space>}
+              {view === 'history' && selectedDate && q && (
+                <Button size="small" onClick={() => { setSelectedDate(null); setPage(1) }}>在全部日期中搜索「{q}」</Button>
+              )}
+            </Empty>,
+          }}
+          renderItem={item => {
+            const safeUrl = safeHttpUrl(item.url)
+            const followedMatched = item.matched_followed_topics ?? []
+            const followedKeys = new Set(followedMatched.map(normalizeTopicKey))
+            const blockedMatched = item.matched_blocked_topics ?? []
+            const followMenuItems = item.topics.map(label => {
+              const rule = topicRuleFor(label, allRules)
+              return {
+                key: (rule === 'followed' ? 'clear:' : 'follow:') + label,
+                label: rule === 'followed' ? `取消关注主题 · ${label}` : `关注主题 · ${label}`,
+              }
+            })
+            const blockMenuItems = item.topics.map(label => {
+              const rule = topicRuleFor(label, allRules)
+              return {
+                key: (rule === 'blocked' ? 'clear:' : 'block:') + label,
+                label: rule === 'blocked' ? `取消屏蔽主题 · ${label}` : `屏蔽主题 · ${label}`,
+              }
+            })
+            return <List.Item>
+              <Card className="ink-card desktop-reading-card" data-read={Boolean(item.read_at) || undefined} style={{ width: '100%' }}>
+                <Space orientation="vertical">
+                  <Button type="link" className="subscription-title" onClick={event => openStory(item, event.currentTarget)}>{item.title}</Button>
+                  <Space wrap>
+                    <Tag>{item.source}</Tag>
+                    <Typography.Text type="secondary">{new Date(item.published_at).toLocaleString('zh-CN')}</Typography.Text>
+                    {item.read_at ? <Tag>已读</Tag> : <Tag color="blue">未读</Tag>}
+                    {item.feedback === 'interested' && <Tag color="gold">已收藏</Tag>}
+                    {followedMatched.map(label => <Tag key={'f-' + label} color="cyan">已关注 · {label}</Tag>)}
+                    {item.ai_summary && item.ai_summary_scope === 'full_article' && <Tag color="green">AI 全文速览</Tag>}
+                    {item.feedback === 'hidden' && <Tag>已隐藏</Tag>}
+                    {blockedMatched.map(label => <Tag key={'b-' + label}>已屏蔽 · {label}</Tag>)}
+                    {item.topics.filter(label => !followedKeys.has(normalizeTopicKey(label))).slice(0, 4).map(label => <Tag key={label}>{label}</Tag>)}
+                  </Space>
+                  {item.summary && <Typography.Paragraph ellipsis={{ rows: 2 }}>{item.summary}</Typography.Paragraph>}
+                  <Space wrap>
+                    <Button size="small" onClick={event => openStory(item, event.currentTarget)}>
+                      {item.summary.trim() ? '查看完整摘要' : '查看详情'}
+                    </Button>
+                    <Space.Compact size="small">
+                      <Button
+                        size="small"
+                        icon={item.feedback === 'interested' ? <StarFilled /> : <StarOutlined />}
+                        type={item.feedback === 'interested' ? 'primary' : 'default'}
+                        onClick={() => reading.mutate({ id: item.id, feedback: item.feedback === 'interested' ? 'clear' : 'interested' })}
+                      >
+                        {item.feedback === 'interested' ? '已感兴趣' : '感兴趣'}
+                      </Button>
+                      {followMenuItems.length > 0 && (
+                        <Dropdown
+                          trigger={['click']}
+                          menu={{
+                            items: followMenuItems,
+                            onClick: ({ key }) => {
+                              if (key.startsWith('clear:')) {
+                                topic.mutate({ label: key.slice(6), preference: 'clear' })
+                              } else {
+                                topic.mutate({ item_id: item.id, label: key.slice(7), preference: 'followed' })
+                              }
+                            },
+                          }}
+                        >
+                          <Button size="small" type={item.feedback === 'interested' ? 'primary' : 'default'} icon={<DownOutlined />} aria-label="关注主题选项" />
+                        </Dropdown>
+                      )}
+                    </Space.Compact>
+                    <Space.Compact size="small">
+                      <Button
+                        size="small"
+                        onClick={() => reading.mutate({ id: item.id, feedback: item.feedback === 'hidden' ? 'clear' : 'hidden' })}
+                      >
+                        {item.feedback === 'hidden' ? '恢复显示' : '不感兴趣'}
+                      </Button>
+                      {blockMenuItems.length > 0 && (
+                        <Dropdown
+                          trigger={['click']}
+                          menu={{
+                            items: blockMenuItems,
+                            onClick: ({ key }) => {
+                              if (key.startsWith('clear:')) {
+                                topic.mutate({ label: key.slice(6), preference: 'clear' })
+                              } else {
+                                topic.mutate({ item_id: item.id, label: key.slice(6), preference: 'blocked' })
+                              }
+                            },
+                          }}
+                        >
+                          <Button size="small" icon={<DownOutlined />} aria-label="屏蔽主题选项" />
+                        </Dropdown>
+                      )}
+                    </Space.Compact>
+                    {item.read_at
+                      ? <Button size="small" type="link" onClick={() => reading.mutate({ id: item.id, read: false })}>标为未读</Button>
+                      : <Button size="small" type="link" onClick={() => reading.mutate({ id: item.id, read: true })}>标为已读</Button>}
+                    {safeUrl && <Button size="small" type="link" href={safeUrl} target="_blank" rel="noopener noreferrer"
+                      onClick={() => { if (!item.read_at) reading.mutate({ id: item.id, read: true, deferRefresh: true }) }}>原文</Button>}
+                  </Space>
                 </Space>
-              </Space>
-            </Card>
-          </List.Item>
-        }} />}
-    {(page > 1 || query.data?.has_more) && <Space>
-      <Button disabled={page === 1} onClick={() => setPage(page - 1)}>上一页</Button>
-      <Typography.Text>第 {page} 页</Typography.Text>
-      <Button disabled={!query.data?.has_more} onClick={() => setPage(page + 1)}>下一页</Button>
-    </Space>}
+              </Card>
+            </List.Item>
+          }} />
+        {(page > 1 || query.data?.has_more) && <Space>
+          <Button disabled={page === 1} onClick={() => setPage(page - 1)}>上一页</Button>
+          <Typography.Text>第 {page} 页</Typography.Text>
+          <Button disabled={!query.data?.has_more} onClick={() => setPage(page + 1)}>下一页</Button>
+        </Space>}
+      </>
+    )}
+
     {active && <StoryDetail key={active.id} item={active} close={close} />}
     {linked > 0 && detail.isError && <Alert type="warning" title="无法打开这条资讯" closable onClose={close} />}
     <Drawer title="资讯主题" open={showRules} onClose={() => setShowRules(false)}>
-      <List dataSource={query.data?.topics ?? []} locale={{ emptyText: '还没有关注或屏蔽的主题' }}
+      <List dataSource={allRules} locale={{ emptyText: '还没有关注或屏蔽的主题' }}
         renderItem={rule => <List.Item actions={[<Button key="clear" onClick={() => topic.mutate({ label: rule.label, preference: 'clear' })}>取消</Button>]}>
-          <Tag>{rule.preference === 'blocked' ? '已屏蔽' : '已关注'}</Tag>{rule.label}
+          <Tag color={rule.preference === 'blocked' ? 'default' : 'cyan'}>{rule.preference === 'blocked' ? '已屏蔽' : '已关注'}</Tag>{rule.label}
         </List.Item>} />
     </Drawer>
   </div>
