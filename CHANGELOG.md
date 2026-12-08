@@ -2,7 +2,7 @@
 
 All notable changes to **PersonaRadar** are documented in this file.
 
-## [Unreleased]
+## [0.2.27] - 2026-12-08
 
 ### 安全与发布
 - **防 DNS 重绑定校验收紧至代理精确端口**：本机代理仅放行对当前协议生效且未被 `NO_PROXY` 绕过的精确 `(IP, 端口)`，防止经回环地址访问 Ollama、PostgreSQL 等无关本地端口；同步补全八进制/十六进制/缩写 IP 拦截、错误响应体大小上限，以及论文全文抓取（`paper_documents`）和主题网页抓取（`topic_free_sources`）的连接后 peer 校验。
