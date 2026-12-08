@@ -1,4 +1,5 @@
 use reqwest::{Client, StatusCode, Url};
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -17,6 +18,12 @@ const RELEASES: &str = "https://api.github.com/repos/Favio8/personaradar/release
 const RELEASE_PAGE: &str = "https://github.com/Favio8/personaradar/releases/latest";
 const DOWNLOADS: &str = "https://github.com/Favio8/personaradar/releases/download";
 const MAX_CHECKSUM_BYTES: usize = 16 * 1024;
+const MAX_SIGNATURE_BYTES: usize = 1024;
+/// Ed25519 key that signs every release's SHA256SUMS.txt. The private half is kept
+/// offline and in the RELEASE_SIGNING_KEY GitHub secret, never in this repository.
+/// desktop/distribution/sign_release.py reads this constant to refuse a mismatched key.
+const RELEASE_PUBLIC_KEY_HEX: &str =
+    "6a9253ad539bd770abe44c5b6bc25289977e61419bfcfbdac49ae794596abccc";
 const MAX_INSTALLER_BYTES: usize = 512 * 1024 * 1024;
 static API_PAUSE_UNTIL: AtomicU64 = AtomicU64::new(0);
 
@@ -584,29 +591,80 @@ fn installer_client() -> reqwest::Result<Client> {
         .build()
 }
 
-async fn public_digest(tag: &str, filename: &str) -> Option<String> {
-    let asset_client = asset_client(Duration::from_secs(8)).ok()?;
-    let mut response = asset_client
-        .get(format!("{DOWNLOADS}/{tag}/SHA256SUMS.txt"))
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?;
+async fn fetch_small(client: &Client, url: &str, limit: usize) -> Option<Vec<u8>> {
+    let mut response = client.get(url).send().await.ok()?.error_for_status().ok()?;
     if response
         .content_length()
-        .is_some_and(|size| size > MAX_CHECKSUM_BYTES as u64)
+        .is_some_and(|size| size > limit as u64)
     {
         return None;
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
-        if bytes.len() + chunk.len() > MAX_CHECKSUM_BYTES {
+        if bytes.len() + chunk.len() > limit {
             return None;
         }
         bytes.extend_from_slice(&chunk);
     }
-    manifest_digest(std::str::from_utf8(&bytes).ok()?, filename)
+    Some(bytes)
+}
+
+fn decode_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let text = text.trim();
+    if text.len() != N * 2 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (index, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Verify the detached signature over the exact manifest bytes.
+fn manifest_signed_by(manifest: &[u8], signature_text: &[u8], public_key_hex: &str) -> bool {
+    let Some(key) = decode_hex::<32>(public_key_hex) else {
+        return false;
+    };
+    let Ok(key) = VerifyingKey::from_bytes(&key) else {
+        return false;
+    };
+    let Some(signature) = std::str::from_utf8(signature_text)
+        .ok()
+        .and_then(decode_hex::<64>)
+    else {
+        return false;
+    };
+    key.verify_strict(manifest, &Signature::from_bytes(&signature))
+        .is_ok()
+}
+
+/// Checksum of `filename` from the release's signed SHA256SUMS.txt.
+///
+/// The GitHub asset digest and the manifest are both served by the release
+/// itself, so neither proves who built the installer. Only a manifest signed by
+/// RELEASE_PUBLIC_KEY_HEX is trusted.
+async fn signed_digest(tag: &str, filename: &str) -> Result<String, &'static str> {
+    let client = asset_client(Duration::from_secs(8)).map_err(|_| "无法建立更新校验连接")?;
+    let manifest = fetch_small(
+        &client,
+        &format!("{DOWNLOADS}/{tag}/SHA256SUMS.txt"),
+        MAX_CHECKSUM_BYTES,
+    )
+    .await
+    .ok_or("无法取得安装包校验清单")?;
+    let signature = fetch_small(
+        &client,
+        &format!("{DOWNLOADS}/{tag}/SHA256SUMS.txt.sig"),
+        MAX_SIGNATURE_BYTES,
+    )
+    .await
+    .ok_or("此版本缺少发布签名，已停止自动更新")?;
+    if !manifest_signed_by(&manifest, &signature, RELEASE_PUBLIC_KEY_HEX) {
+        return Err("发布签名校验失败，已停止自动更新");
+    }
+    let manifest = std::str::from_utf8(&manifest).map_err(|_| "安装包校验清单格式无效")?;
+    manifest_digest(manifest, filename).ok_or("校验清单中没有此安装包")
 }
 
 async fn check_public_release(
@@ -647,7 +705,7 @@ async fn check_public_release(
     let mut assets = vec![];
     if published > installed {
         let name = installer_name(published);
-        if let Some(digest) = public_digest(&tag, &name).await {
+        if let Ok(digest) = signed_digest(&tag, &name).await {
             assets.push(Asset {
                 name,
                 digest: Some(format!("sha256:{digest}")),
@@ -756,12 +814,14 @@ async fn download_update_job(
         return Err("发布版本已变化，请重新检查更新。".into());
     }
     let filename = installer_name(version);
-    let expected = match release.sha256 {
-        Some(digest) => digest,
-        None => public_digest(&tag, &filename)
-            .await
-            .ok_or("无法取得安装包校验值")?,
-    };
+    let expected = signed_digest(&tag, &filename).await?;
+    if release
+        .sha256
+        .as_deref()
+        .is_some_and(|published| !published.eq_ignore_ascii_case(&expected))
+    {
+        return Err("发布信息与签名校验清单不一致，已停止自动更新".into());
+    }
 
     if cancel_flag.load(Ordering::Relaxed) {
         manager.set_cancelled(job_id);
@@ -1251,6 +1311,63 @@ mod tests {
         assert_eq!(manifest_digest(&manifest, installer), Some(checksum));
         assert!(manifest_digest(&manifest, "unrelated.exe").is_none());
         assert!(manifest_digest(&manifest.repeat(2), installer).is_none());
+    }
+
+    #[test]
+    fn manifest_signature_is_bound_to_the_embedded_key_and_exact_bytes() {
+        // Produced by sign_release.py with the real release key, so this also proves
+        // the Python signer and the Rust verifier agree on the format.
+        let manifest = format!(
+            "{}  PersonaRadar-0.0.1-Windows-x64-Setup.exe\n",
+            "a".repeat(64)
+        );
+        let signature = b"0341a664b277e3d9be5171b9e21986d6d3fd507933ecc406133a38544a75dbf7\
+e656ca0ee70ba2a9394d4b06ee39fdc7e887a9e72e3b7b6913d74f112c38b109\n";
+        assert!(manifest_signed_by(
+            manifest.as_bytes(),
+            signature,
+            RELEASE_PUBLIC_KEY_HEX
+        ));
+
+        let tampered = manifest.replacen('a', "b", 1);
+        assert!(!manifest_signed_by(
+            tampered.as_bytes(),
+            signature,
+            RELEASE_PUBLIC_KEY_HEX
+        ));
+
+        use ed25519_dalek::{Signer, SigningKey};
+        let other = SigningKey::from_bytes(&[7u8; 32]);
+        let forged: String = other
+            .sign(manifest.as_bytes())
+            .to_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert!(!manifest_signed_by(
+            manifest.as_bytes(),
+            forged.as_bytes(),
+            RELEASE_PUBLIC_KEY_HEX
+        ));
+        let other_key: String = other
+            .verifying_key()
+            .to_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert!(manifest_signed_by(
+            manifest.as_bytes(),
+            forged.as_bytes(),
+            &other_key
+        ));
+
+        assert!(!manifest_signed_by(manifest.as_bytes(), b"", RELEASE_PUBLIC_KEY_HEX));
+        assert!(!manifest_signed_by(
+            manifest.as_bytes(),
+            b"zz".repeat(64).as_slice(),
+            RELEASE_PUBLIC_KEY_HEX
+        ));
+        assert!(!manifest_signed_by(manifest.as_bytes(), signature, "00"));
     }
 
     #[test]

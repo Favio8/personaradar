@@ -17,6 +17,9 @@ permissions:
 jobs:
   checks:
     name: Tests before release
+    # Tests never need the release job's write token.
+    permissions:
+      contents: read
     uses: ./.github/workflows/ci.yml
 
   build-windows:
@@ -25,7 +28,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Check release tag matches the app version
         shell: pwsh
@@ -38,32 +41,32 @@ jobs:
           if ($tag -ne "v$version") { throw "Tag $tag does not match tauri.release.json version $version" }
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 11
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: desktop/src-tauri -> target
 
       - name: Install cargo-binstall
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
         with:
           tool: cargo-binstall
 
@@ -93,6 +96,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist/windows | Format-Table Name, Length -AutoSize
 
+      - name: Sign checksum manifest
+        shell: pwsh
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          # The updater refuses any release whose SHA256SUMS.txt lacks a valid signature.
+          if (-not $env:RELEASE_SIGNING_KEY) { throw "Set the RELEASE_SIGNING_KEY repository secret before releasing." }
+          python -m pip install --disable-pip-version-check --quiet "cryptography>=42"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python desktop/distribution/sign_release.py dist/windows/SHA256SUMS.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Publish GitHub Release
         shell: pwsh
         env:
@@ -108,6 +123,8 @@ jobs:
           $sums = "dist/windows/SHA256SUMS.txt"
           if (-not (Test-Path $exe)) { throw "Missing installer: $exe" }
           if (-not (Test-Path $sums)) { throw "Missing checksums: $sums" }
+          $sig = "$sums.sig"
+          if (-not (Test-Path $sig)) { throw "Missing checksum signature: $sig" }
 
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
           $pyScript = @'
@@ -129,8 +146,8 @@ jobs:
 
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $exe $sums --clobber
+            gh release upload $tag $exe $sums $sig --clobber
             gh release edit $tag --title "PersonaRadar $version" --notes-file $notesFile --latest
           } else {
-            gh release create $tag $exe $sums --title "PersonaRadar $version" --notes-file $notesFile --latest
+            gh release create $tag $exe $sums $sig --title "PersonaRadar $version" --notes-file $notesFile --latest
           }

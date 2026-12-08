@@ -71,3 +71,9 @@ Remove-Item Env:PERSONARADAR_WORKSPACE
 
 验证安装内容可运行 `python desktop/distribution/verify_install.py "<安装目录>\app\runtime"`。验收使用独立资料库、内置推理服务和只包含 Windows 系统目录的 PATH，覆盖首次启动与二次启动后的数据保留。
 
+### 发布签名
+
+应用内更新只信任带有效 Ed25519 签名的 `SHA256SUMS.txt`。公钥写在 `desktop/src-tauri/src/updates.rs` 的 `RELEASE_PUBLIC_KEY_HEX`，私钥只存放在维护者的离线备份和仓库 Secret `RELEASE_SIGNING_KEY`（PKCS#8 PEM）中，不进入仓库。发布工作流在打包后运行 `python desktop/distribution/sign_release.py dist/windows/SHA256SUMS.txt` 生成 `SHA256SUMS.txt.sig`，并与安装包一起上传；Secret 缺失或与内置公钥不匹配时发布会失败。缺少签名、签名不符或 GitHub 资产摘要与签名清单不一致时，应用会拒绝自动安装。
+
+更换密钥时，先用旧私钥签名一个内置新公钥的版本，之后的版本再改用新私钥签名。私钥丢失后，已安装的客户端无法再自动更新，只能手动下载安装包。
+
