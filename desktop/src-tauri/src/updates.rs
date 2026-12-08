@@ -255,11 +255,27 @@ fn build_windows_update_script(app_pid: u32, supervisor_pid: Option<u32>) -> Str
             "$relaunch = $env:PR_RELAUNCH\r\n",
             "$installDir = $env:PR_INSTALL_DIR\r\n",
             "$logPath = $env:PR_UPDATE_LOG\r\n",
+            "$expectedHash = $env:PR_SHA256\r\n",
             "$targetVer = if ($env:PR_TARGET_VERSION) {{ $env:PR_TARGET_VERSION }} else {{ '新版本' }}\r\n",
             "function Write-Log([string]$msg) {{\r\n",
             "  if ($logPath) {{\r\n",
             "    try {{ Add-Content -LiteralPath $logPath -Value \"$(Get-Date -Format 's') $msg\" -Encoding UTF8 }} catch {{}}\r\n",
             "  }}\r\n",
+            "}}\r\n",
+            "function Lock-Installer {{\r\n",
+            "  # Hash through a handle that blocks writers and keep it open while the\r\n",
+            "  # installer runs, so the verified bytes are the bytes that execute.\r\n",
+            "  try {{\r\n",
+            "    $stream = [System.IO.File]::Open($installer, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)\r\n",
+            "    $sha = [System.Security.Cryptography.SHA256]::Create()\r\n",
+            "    $actual = [System.BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')\r\n",
+            "    if ($expectedHash -and $actual -ieq $expectedHash) {{ return ,$stream }}\r\n",
+            "    $stream.Dispose()\r\n",
+            "    Write-Log \"Installer hash mismatch before launch actual=$actual\"\r\n",
+            "  }} catch {{\r\n",
+            "    Write-Log \"Cannot verify installer before launch: $_\"\r\n",
+            "  }}\r\n",
+            "  return $null\r\n",
             "}}\r\n",
             "function Start-PersonaRadar {{\r\n",
             "  if ($relaunch -and (Test-Path -LiteralPath $relaunch)) {{\r\n",
@@ -283,6 +299,8 @@ fn build_windows_update_script(app_pid: u32, supervisor_pid: Option<u32>) -> Str
             "  if ($appPid -gt 0) {{ try {{ Wait-Process -Id $appPid -Timeout 30 -ErrorAction SilentlyContinue }} catch {{}} }}\r\n",
             "  if ($supPid -gt 0) {{ try {{ Wait-Process -Id $supPid -Timeout 90 -ErrorAction SilentlyContinue }} catch {{}} }}\r\n",
             "  Start-Sleep -Milliseconds 1200\r\n",
+            "  $script:lockStream = Lock-Installer\r\n",
+            "  if (-not $script:lockStream) {{ Start-PersonaRadar; exit 1 }}\r\n",
             "  $nsisArgs = if ($installDir) {{ \"/S /D=$installDir\" }} else {{ '/S' }}\r\n",
             "  $psi = New-Object System.Diagnostics.ProcessStartInfo\r\n",
             "  $psi.FileName = $installer\r\n",
@@ -343,6 +361,7 @@ fn build_windows_update_script(app_pid: u32, supervisor_pid: Option<u32>) -> Str
             "$script:stage = 'wait_app'\r\n",
             "$script:stageAt = Get-Date\r\n",
             "$script:installProc = $null\r\n",
+            "$script:lockStream = $null\r\n",
             "$script:doneAt = $null\r\n",
             "function Set-Progress([int]$val, [string]$msg) {{\r\n",
             "  $clamped = [Math]::Max(0, [Math]::Min(100, $val))\r\n",
@@ -384,6 +403,17 @@ fn build_windows_update_script(app_pid: u32, supervisor_pid: Option<u32>) -> Str
             "      }}\r\n",
             "    }}\r\n",
             "    'settle' {{\r\n",
+            "      if ($elapsed -ge 1.0 -and -not $script:lockStream) {{\r\n",
+            "        $script:lockStream = Lock-Installer\r\n",
+            "        if (-not $script:lockStream) {{\r\n",
+            "          $script:stage = 'failed'\r\n",
+            "          Set-Progress 100 '安装包校验未通过，已取消本次安装。'\r\n",
+            "          $hintLbl.Text = \"正在重新打开当前版本，可稍后重新下载更新。日志：$logPath\"\r\n",
+            "          Start-PersonaRadar\r\n",
+            "          $script:doneAt = Get-Date\r\n",
+            "          return\r\n",
+            "        }}\r\n",
+            "      }}\r\n",
             "      if ($elapsed -ge 1.0) {{\r\n",
             "        $nsisArgs = if ($installDir) {{ \"/S /D=$installDir\" }} else {{ '/S' }}\r\n",
             "        Write-Log \"Running silent installer args=$nsisArgs\"\r\n",
@@ -1195,6 +1225,7 @@ pub async fn desktop_install_update(app: tauri::AppHandle) -> Result<(), String>
             .env("PR_RELAUNCH", &relaunch_exe)
             .env("PR_UPDATE_LOG", &log_path)
             .env("PR_TARGET_VERSION", staged.tag.trim_start_matches('v'))
+            .env("PR_SHA256", &staged.sha256)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1370,6 +1401,41 @@ e656ca0ee70ba2a9394d4b06ee39fdc7e887a9e72e3b7b6913d74f112c38b109\n";
         assert!(!manifest_signed_by(manifest.as_bytes(), signature, "00"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_handoff_script_parses_and_refuses_a_swapped_installer() {
+        let dir = std::env::temp_dir().join(format!("pr-update-script-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("apply-update.ps1");
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(build_windows_update_script(0, None).as_bytes());
+        fs::write(&script, bytes).unwrap();
+        let installer = dir.join("installer.exe");
+        fs::write(&installer, b"verified bytes").unwrap();
+        let good = format!("{:x}", Sha256::digest(b"verified bytes"));
+
+        // Parse the generated script, then call Lock-Installer from it in isolation.
+        let probe = format!(
+            "$e=$null; $ast=[System.Management.Automation.Language.Parser]::ParseFile('{}',[ref]$null,[ref]$e); \
+             if ($e.Count) {{ $e | % {{ $_.Message }}; exit 2 }}; \
+             $fn=$ast.FindAll({{ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }}, $true) | ? {{ $_.Name -in 'Lock-Installer','Write-Log' }}; \
+             $fn | % {{ . ([scriptblock]::Create($_.Extent.Text)) }}; \
+             $installer='{}'; $logPath=$null; \
+             $expectedHash='{}'; $s=Lock-Installer; if (-not $s) {{ exit 3 }}; $s.Dispose(); \
+             $expectedHash='{}'; if (Lock-Installer) {{ exit 4 }}; exit 0",
+            script.display(),
+            installer.display(),
+            good,
+            "0".repeat(64),
+        );
+        let status = Command::new(powershell_executable())
+            .args(["-NoProfile", "-NonInteractive", "-Command", &probe])
+            .status()
+            .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(status.code(), Some(0));
+    }
+
     #[test]
     fn progress_percentage_and_windows_handoff_script_are_well_formed() {
         assert_eq!(compute_percent(0, Some(1000)), Some(0.0));
@@ -1384,6 +1450,9 @@ e656ca0ee70ba2a9394d4b06ee39fdc7e887a9e72e3b7b6913d74f112c38b109\n";
         assert!(script.contains("$env:PR_INSTALLER"));
         assert!(script.contains("$env:PR_INSTALL_DIR"));
         assert!(script.contains("$env:PR_TARGET_VERSION"));
+        assert!(script.contains("$env:PR_SHA256"));
+        assert!(script.contains("function Lock-Installer"));
+        assert!(script.contains("[System.IO.FileShare]::Read"));
         assert!(script.contains("System.Windows.Forms.ProgressBar"));
         assert!(script.contains("System.Diagnostics.ProcessStartInfo"));
 

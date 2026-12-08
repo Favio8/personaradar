@@ -207,6 +207,24 @@ def dump_database(backup, pg_port, password):
         pending.unlink(missing_ok=True)
 
 
+_SECRET_ENV_MARKERS = (
+    "PASSWORD", "TOKEN", "SECRET", "SESSION", "API_KEY", "DATABASE_URL", "REDIS_URL",
+    "BROKER_URL", "RESULT_BACKEND", "PGPASS",
+)
+
+
+def public_env(env):
+    """Environment for third-party children such as Ollama, without workspace secrets.
+
+    The model server needs PATH, proxies and GPU settings, but never the database,
+    Redis or admin credentials that the backend processes receive.
+    """
+    return {
+        key: value for key, value in env.items()
+        if not any(marker in key.upper() for marker in _SECRET_ENV_MARKERS)
+    }
+
+
 SUPERVISOR_MUTEX = "cn.personaradar.standalone-supervisor"
 
 
@@ -507,7 +525,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
         timings[name] = round(time.monotonic() - started_at, 3)
         LOG.info("Startup %s: %.3fs", name, timings[name])
 
-    def start(name, args, cwd=data, extra=None):
+    def start(name, args, cwd=data, extra=None, private=False):
         path = log_dir / (name + ".log")
         if path.exists() and path.stat().st_size > 5_000_000:
             os.replace(path, path.with_suffix(".old.log"))
@@ -519,7 +537,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             stdout=stream,
             stderr=stream,
             cwd=cwd,
-            env=os.environ | (extra or {}),
+            env=(public_env(os.environ) if private else dict(os.environ)) | (extra or {}),
             creationflags=HIDDEN,
         )
         handles[name] = proc
@@ -774,7 +792,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                 start("ollama", [ROOT / "ollama/ollama.exe", "serve"], extra={
                     "OLLAMA_HOST": managed, "OLLAMA_MODELS": str(storage), "OLLAMA_NOPRUNE": "true",
                     "OLLAMA_MAX_LOADED_MODELS": "1", "OLLAMA_NUM_PARALLEL": "1",
-                })
+                }, private=True)
                 service_deadlines["model"] = time.monotonic() + 150
             except OSError:
                 LOG.exception("Could not start the bundled model service")

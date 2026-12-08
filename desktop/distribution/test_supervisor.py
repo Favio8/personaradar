@@ -99,6 +99,20 @@ def test_supervisor_mutex_is_visible_to_the_installer() -> None:
     assert not kernel.OpenMutexW(synchronize, False, supervisor.SUPERVISOR_MUTEX)
 
 
+def test_model_server_environment_drops_workspace_secrets() -> None:
+    env = {
+        "PATH": r"C:\Windows", "HTTPS_PROXY": "http://127.0.0.1:7890", "CUDA_VISIBLE_DEVICES": "0",
+        "DATABASE_URL": "postgresql://radar:pw@127.0.0.1/postgres",
+        "REDIS_URL": "redis://:pw@127.0.0.1/0", "CELERY_BROKER_URL": "redis://:pw@/1",
+        "CELERY_RESULT_BACKEND": "redis://:pw@/2", "ADMIN_API_TOKEN": "t",
+        "ADMIN_INITIAL_PASSWORD": "p", "ADMIN_SESSION_SECRET": "s",
+        "PERSONARADAR_SESSION": "x", "OPENAI_API_KEY": "k", "PGPASSWORD": "pw",
+    }
+    assert supervisor.public_env(env) == {
+        "PATH": r"C:\Windows", "HTTPS_PROXY": "http://127.0.0.1:7890", "CUDA_VISIBLE_DEVICES": "0",
+    }
+
+
 def test_installer_waits_for_the_supervisor_mutex() -> None:
     script = Path(__file__).with_name("installer.nsi").read_text(encoding="utf-8")
     assert f'w "{supervisor.SUPERVISOR_MUTEX}"' in script

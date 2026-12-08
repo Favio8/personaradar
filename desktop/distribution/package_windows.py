@@ -19,6 +19,46 @@ WEBVIEW_URL = (
 WEBVIEW_HASH = "32b9a5803be0d338b20f3faf9bd0932bead82320158c03d3807eddca081494b4"
 
 
+def runtime_inputs_digest():
+    """Hash every source file that ends up in runtime.zip besides pinned downloads.
+
+    --reuse-runtime compares this with the value recorded when runtime.zip was
+    built, so a UI-only build can never ship an older supervisor or backend.
+    """
+    import hashlib
+
+    files = [
+        HERE / "supervisor.py", HERE / "runtime-assets.json", HERE / "README.zh.md",
+        HERE / "THIRD-PARTY.md", HERE / "DISTRIBUTION.zh.md",
+        ROOT / "backend/alembic.ini", ROOT / "backend/uv.lock",
+    ]
+    for folder in ("backend/app", "backend/alembic", "desktop/distribution/notices"):
+        files += [
+            path for path in (ROOT / folder).rglob("*")
+            if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
+            and not path.name.startswith(".env")
+        ]
+    total = hashlib.sha256()
+    for path in sorted(set(files)):
+        total.update(path.relative_to(ROOT).as_posix().encode() + b"\0")
+        total.update(path.read_bytes().replace(b"\r\n", b"\n"))
+    return total.hexdigest()
+
+
+INPUTS_RECORD = BUILD / "runtime.inputs"
+
+
+def reusable_runtime():
+    path = BUILD / "runtime.zip"
+    recorded = INPUTS_RECORD.read_text("ascii").strip() if INPUTS_RECORD.is_file() else ""
+    if not path.is_file() or recorded != runtime_inputs_digest():
+        raise SystemExit(
+            "runtime.zip is missing or was built from different backend or supervisor "
+            "sources. Run without --reuse-runtime."
+        )
+    return path
+
+
 def archive():
     prepare()
     stage = Path((BUILD / "payload-path.txt").read_text(encoding="utf-8"))
@@ -47,6 +87,7 @@ def archive():
     )
     path = BUILD / "runtime.zip"
     tmp = BUILD / "runtime.in-progress.zip"
+    inputs = runtime_inputs_digest()
     entries = ("runtime", "notices", "使用说明.md", "分发说明.md", "THIRD-PARTY.md")
     excluded_prefixes = ("runtime/python/Scripts", "runtime/python/Lib/test")
     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
@@ -65,6 +106,7 @@ def archive():
                     continue
                 bundle.write(item, rel)
     tmp.replace(path)
+    INPUTS_RECORD.write_text(inputs + "\n", encoding="ascii")
     return path
 
 
@@ -147,4 +189,4 @@ if __name__ == "__main__":
         if not pnpm:
             raise SystemExit("Install pnpm on the build machine before packaging.")
         subprocess.run([pnpm, "install", "--frozen-lockfile"], cwd=ROOT/"frontend", check=True)
-    installer(BUILD / "runtime.zip" if options.reuse_runtime else archive(), build_desktop())
+    installer(reusable_runtime() if options.reuse_runtime else archive(), build_desktop())
