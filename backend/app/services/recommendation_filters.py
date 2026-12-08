@@ -110,6 +110,7 @@ def recommendation_conditions(
     timezone: str,
     q: str | None = None,
     recent_days: int | None = None,
+    exclude_recent_days: int | None = None,
     read_state: ReadState = "all",
     direction_id: int | None = None,
     date_from: datetime | None = None,
@@ -129,6 +130,11 @@ def recommendation_conditions(
         from app.services.desktop_reading import recent_paper_cutoff
 
         conditions.append(delivery_date >= recent_paper_cutoff(recent_days, timezone))
+    if desktop and exclude_recent_days is not None and not focused:
+        # Delivery history lists what the home feed no longer shows, so the two never overlap.
+        from app.services.desktop_reading import recent_paper_cutoff
+
+        conditions.append(delivery_date < recent_paper_cutoff(exclude_recent_days, timezone))
     if desktop and read_state != "all" and not focused:
         from app.services.desktop_reading import paper_is_read_expr
 

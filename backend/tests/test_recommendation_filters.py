@@ -145,6 +145,7 @@ def _seed(session: Session) -> None:
 def _list(session: Session, **kwargs: Any) -> dict[str, Any]:
     params: dict[str, Any] = {
         "q": None, "status": "pushed", "recommendation_id": None, "recent_days": None,
+        "exclude_recent_days": None,
         "read_state": "all", "direction_id": None, "tier": "all",
         "page": 1, "page_size": 20,
     }
@@ -198,6 +199,30 @@ def test_date_range_bounds_are_inclusive(db: Session) -> None:
     newest = NOW - timedelta(minutes=1)
     oldest = NOW - timedelta(minutes=3)
     assert _ids(_list(db, date_from=oldest, date_to=newest)) == [1, 2, 3]
+
+
+def test_history_excludes_the_home_feed_window(db: Session, monkeypatch) -> None:
+    from app.services import desktop_reading
+
+    # Pretend the home feed shows only today, and push paper 1 three days ago.
+    today = NOW.replace(hour=0, minute=0)
+    monkeypatch.setattr(desktop_reading, "recent_paper_cutoff", lambda days, tz: today)
+    old = db.get(MemberRecommendation, 1)
+    assert old is not None
+    old.pushed_at = old.recommended_at = NOW - timedelta(days=3)
+    db.commit()
+
+    home = _list(db, recent_days=1)
+    history = _list(db, exclude_recent_days=1)
+    assert 1 not in _ids(home)
+    assert _ids(history) == [1]
+    assert history["facets"]["all"] == 1
+    assert not set(_ids(home)) & set(_ids(history))
+    # A link to one recommendation still opens it regardless of the window.
+    assert _ids(_list(db, exclude_recent_days=1, recommendation_id=5)) == [5]
+    assert desktop_delivery.mark_all_papers_read(
+        PRINCIPAL, db, exclude_recent_days=1
+    ) == {"marked": 1}
 
 
 def test_mark_all_read_only_touches_the_filtered_papers(db: Session) -> None:

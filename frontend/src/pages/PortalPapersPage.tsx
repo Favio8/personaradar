@@ -6,6 +6,7 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Collapse,
   DatePicker,
   Empty,
@@ -184,6 +185,7 @@ export default function PortalPapersPage({
   embedded = false,
   emptyHint,
   recentDays,
+  historyAfterDays,
   directions,
   initialFeed,
   defaultReadState = 'all',
@@ -192,6 +194,8 @@ export default function PortalPapersPage({
   embedded?: boolean
   emptyHint?: string
   recentDays?: number
+  /** Delivery history: hide the papers the home feed already shows for this many days. */
+  historyAfterDays?: number
   directions?: { direction_id: number; name: string }[]
   initialFeed?: boolean
   defaultReadState?: 'all' | 'unread' | 'read'
@@ -215,6 +219,7 @@ export default function PortalPapersPage({
   const [filters, setFilters] = useState<Filters>(initialFilters)
   const [search, setSearch] = useState('')
   const [direction, setDirection] = useState<number>()
+  const [includeRecent, setIncludeRecent] = useState(false)
   const [commentPanels, setCommentPanels] = useState<Record<number, boolean>>({})
 
   const [reading, setReading] = useState<{ title: string; url: string } | null>(null)
@@ -277,6 +282,9 @@ export default function PortalPapersPage({
   // Filters that also scope "mark all as read", so the bulk action matches what is listed.
   const scope = new URLSearchParams()
   if (!focused && recentDays) scope.set('recent_days', String(recentDays))
+  if (!focused && historyAfterDays && !includeRecent) {
+    scope.set('exclude_recent_days', String(historyAfterDays))
+  }
   if (!focused && direction) scope.set('direction_id', String(direction))
   // A notification link targets one recommendation, so earlier search filters must not hide it.
   if (!focused && filters.q) scope.set('q', filters.q)
@@ -480,6 +488,10 @@ export default function PortalPapersPage({
           value={filters.range}
           onChange={(range) => setFilters((prev) => ({ ...prev, range, page: 1 }))}
         />
+        {historyAfterDays ? <Checkbox checked={includeRecent}
+          onChange={event => { setIncludeRecent(event.target.checked); setFilters(previous => ({ ...previous, page: 1 })) }}>
+          包含最近 {historyAfterDays} 天
+        </Checkbox> : null}
         {directions && <Select allowClear aria-label="按研究方向筛选" placeholder="全部研究方向" value={direction}
           options={directions.map(item => ({ label: item.name, value: item.direction_id }))}
           onChange={value => { setDirection(value); setFilters(previous => ({ ...previous, page: 1 })) }} />}
@@ -582,11 +594,13 @@ export default function PortalPapersPage({
           const unreadEmpty = embedded && readState === 'unread' && !hasActiveFilter
           return (
             <Card><Empty description={unreadEmpty
-              ? '近期推荐论文已全部阅读完毕，已读论文可在「推送历史」中随时回看。'
+              ? '近期推荐论文已全部阅读完毕，可切换到「已读」回看，更早的论文在「推送历史」。'
               : hasActiveFilter ? '当前筛选条件下没有推荐记录'
+              : historyAfterDays && !includeRecent ? `最近 ${historyAfterDays} 天的推送在「论文推荐」中，这里暂时没有更早的记录。`
               : embedded ? emptyHint ?? '还没有论文推荐。填写研究目标即可开始扫描。' : '没有符合条件的推荐记录'}>
               <Space wrap>
-                {unreadEmpty && <Button size="small" onClick={() => setReadState('all')}>显示全部（含已读）</Button>}
+                {unreadEmpty && <Button size="small" onClick={() => setReadState('read')}>查看已读</Button>}
+                {historyAfterDays && !includeRecent ? <Button size="small" onClick={() => setIncludeRecent(true)}>包含最近 {historyAfterDays} 天</Button> : null}
                 {unreadEmpty && onOpenHistory && <Button size="small" type="primary" onClick={onOpenHistory}>查看推送历史</Button>}
                 {tierFilter !== 'all' && <Button size="small" onClick={() => setTierFilter('all')}>查看全部推荐</Button>}
                 {listQuery.data.page > 1 && listQuery.data.total > 0 && <Button size="small"
