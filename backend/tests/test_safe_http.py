@@ -147,41 +147,150 @@ def test_fetch_rejects_declared_oversize_body(monkeypatch: Any) -> None:
 
 
 class _Peer:
-    def __init__(self, address: str) -> None:
+    def __init__(self, address: str, port: int = 443) -> None:
         self.address = address
+        self.port = port
 
     def get_extra_info(self, name: str) -> object:
-        return (self.address, 443) if name == "server_addr" else None
+        return (self.address, self.port) if name == "server_addr" else None
+
+
+def test_blocks_shorthand_octal_and_hex_loopback_literals() -> None:
+    for url in (
+        "http://127.1/rss",
+        "http://127.0.1/rss",
+        "http://0177.0.0.1/rss",
+        "http://0x7f.0.0.1/rss",
+        "http://0x7f000001/rss",
+        "http://[::ffff:127.0.0.1]/rss",
+        "http://example.com:99999/rss",
+    ):
+        with pytest.raises(UnsafeUrlError):
+            assert_public_http_url(url, resolve=False)
 
 
 def test_fetch_rejects_dns_rebinding_to_loopback_peer(monkeypatch: Any) -> None:
     monkeypatch.setattr("app.services.safe_http.assert_public_http_url", lambda url, **_kw: url)
-    monkeypatch.setattr("app.services.safe_http._proxy_ips", lambda: set())
+    monkeypatch.setattr("app.services.safe_http.urllib.request.getproxies", lambda: {})
     use_mock_http(
         monkeypatch,
         lambda request: httpx.Response(
-            200, content=b"secret", extensions={"network_stream": _Peer("127.0.0.1")}
+            200, content=b"secret", extensions={"network_stream": _Peer("127.0.0.1", 11434)}
         ),
     )
     with pytest.raises(UnsafeUrlError):
         fetch_public_http("https://rebind.example/rss", headers={}, timeout=5)
 
 
-def test_fetch_allows_local_proxy_peer(monkeypatch: Any) -> None:
+def test_fetch_allows_only_configured_local_proxy_port(monkeypatch: Any) -> None:
     monkeypatch.setattr("app.services.safe_http.assert_public_http_url", lambda url, **_kw: url)
-    monkeypatch.setattr("app.services.safe_http._proxy_ips", lambda: {"127.0.0.1"})
+    monkeypatch.setattr(
+        "app.services.safe_http.urllib.request.getproxies",
+        lambda: {"https": "http://127.0.0.1:7890"},
+    )
     use_mock_http(
         monkeypatch,
         lambda request: httpx.Response(
             200,
             headers={"content-type": "text/xml; charset=utf-8"},
             content="<rss>中文</rss>".encode(),
-            extensions={"network_stream": _Peer("127.0.0.1")},
+            extensions={"network_stream": _Peer("127.0.0.1", 7890)},
         ),
     )
     response = fetch_public_http("https://example.com/rss", headers={}, timeout=5)
     assert response.text == "<rss>中文</rss>"
     assert str(response.url) == "https://example.com/rss"
+
+    # Same loopback IP on a different port (e.g., Ollama 11434) MUST be blocked!
+    use_mock_http(
+        monkeypatch,
+        lambda request: httpx.Response(
+            200,
+            content=b'{"models": []}',
+            extensions={"network_stream": _Peer("127.0.0.1", 11434)},
+        ),
+    )
+    with pytest.raises(UnsafeUrlError):
+        fetch_public_http("https://rebind.example/api/tags", headers={}, timeout=5)
+
+    # IPv4-mapped IPv6 on the wrong port is also blocked.
+    use_mock_http(
+        monkeypatch,
+        lambda request: httpx.Response(
+            200,
+            content=b"secret",
+            extensions={"network_stream": _Peer("::ffff:127.0.0.1", 11434)},
+        ),
+    )
+    with pytest.raises(UnsafeUrlError):
+        fetch_public_http("https://rebind.example/api/tags", headers={}, timeout=5)
+
+
+def test_fetch_rejects_local_proxy_peer_when_scheme_or_no_proxy_disallows(monkeypatch: Any) -> None:
+    monkeypatch.setattr("app.services.safe_http.assert_public_http_url", lambda url, **_kw: url)
+    # Only http proxy configured, not https
+    monkeypatch.setattr(
+        "app.services.safe_http.urllib.request.getproxies",
+        lambda: {"http": "http://127.0.0.1:7890"},
+    )
+    use_mock_http(
+        monkeypatch,
+        lambda request: httpx.Response(
+            200,
+            content=b"secret",
+            extensions={"network_stream": _Peer("127.0.0.1", 7890)},
+        ),
+    )
+    with pytest.raises(UnsafeUrlError):
+        fetch_public_http("https://rebind.example/rss", headers={}, timeout=5)
+
+    # Host matches NO_PROXY -> loopback proxy port must not be allowed
+    monkeypatch.setattr(
+        "app.services.safe_http.urllib.request.getproxies",
+        lambda: {"https": "http://127.0.0.1:7890", "no": "rebind.example"},
+    )
+    with pytest.raises(UnsafeUrlError):
+        fetch_public_http("https://rebind.example/rss", headers={}, timeout=5)
+
+
+def test_fetch_bounds_error_response_body(monkeypatch: Any) -> None:
+    monkeypatch.setattr("app.services.safe_http.assert_public_http_url", lambda url, **_kw: url)
+    read_chunks = 0
+
+    def huge_error_chunks() -> Any:
+        nonlocal read_chunks
+        for _ in range(1000):
+            read_chunks += 1
+            yield b"e" * 4096
+
+    use_mock_http(monkeypatch, lambda request: httpx.Response(500, content=huge_error_chunks()))
+    with pytest.raises(httpx.HTTPStatusError):
+        fetch_public_http("https://example.com/err", headers={}, timeout=5, max_bytes=8192)
+    assert read_chunks <= 4
+
+
+def test_assert_public_peer_explicit_proxy_and_trust_env_false(monkeypatch: Any) -> None:
+    from app.services.safe_http import assert_public_peer
+
+    monkeypatch.setattr(
+        "app.services.safe_http.urllib.request.getproxies",
+        lambda: {"https": "http://127.0.0.1:7890"},
+    )
+    req = httpx.Request("GET", "https://example.com/paper.pdf")
+    # With trust_env=False and no explicit proxy_url, system env proxy is ignored and blocked.
+    resp_env = httpx.Response(
+        200, request=req, extensions={"network_stream": _Peer("127.0.0.1", 7890)}
+    )
+    with pytest.raises(UnsafeUrlError):
+        assert_public_peer(resp_env, proxy_url=None, trust_env=False)
+
+    # With explicit proxy_url, only that exact (IP, port) is allowed.
+    resp_explicit = httpx.Response(
+        200, request=req, extensions={"network_stream": _Peer("127.0.0.1", 8080)}
+    )
+    assert_public_peer(resp_explicit, proxy_url="http://127.0.0.1:8080", trust_env=False)
+    with pytest.raises(UnsafeUrlError):
+        assert_public_peer(resp_env, proxy_url="http://127.0.0.1:8080", trust_env=False)
 
 
 def test_fetch_returns_decoded_gzip_body(monkeypatch: Any) -> None:

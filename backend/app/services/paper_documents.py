@@ -26,7 +26,7 @@ from app.core.config import Settings
 from app.db.models import Paper
 from app.db.models_paper_insights import PaperDocument
 from app.services.pdf_text import extracted_text
-from app.services.safe_http import assert_public_http_url, safe_article_url
+from app.services.safe_http import assert_public_http_url, assert_public_peer, safe_article_url
 
 
 class FulltextUnavailable(ValueError):
@@ -66,24 +66,38 @@ def observed_urls(text: str) -> list[str]:
 
 def fetch_bytes(url: str, settings: Settings, deadline: float) -> tuple[bytes, str, str]:
     limit = settings.topic_knowledge_max_file_mb * 1024 * 1024
+    proxy = settings.topic_search_proxy or None
     with httpx.Client(
-        proxy=settings.topic_search_proxy or None,
+        proxy=proxy,
         trust_env=False,
         follow_redirects=False,
         timeout=min(20, max(1, deadline - time.monotonic())),
     ) as client:
         for _ in range(4):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise FulltextUnavailable("fetch_limit", "全文超出获取预算")
             assert_public_http_url(url)
-            with client.stream("GET", url, headers={"User-Agent": "ResearchRadar/1.0"}) as response:
+            with client.stream(
+                "GET",
+                url,
+                headers={"User-Agent": "ResearchRadar/1.0"},
+                timeout=min(20.0, max(1.0, remaining)),
+            ) as response:
+                assert_public_peer(response, proxy_url=proxy, trust_env=False)
                 if response.is_redirect:
-                    url = urljoin(url, response.headers.get("location", ""))
+                    location = (response.headers.get("location") or "").strip()
+                    if not location:
+                        raise FulltextUnavailable("redirect_limit", "全文跳转缺少目标地址")
+                    url = urljoin(url, location)
                     continue
                 if response.status_code in (401, 402, 403):
                     raise FulltextUnavailable("access_restricted", "全文访问受限")
                 response.raise_for_status()
                 if response.status_code != 200:
                     raise FulltextUnavailable("unexpected_status", "全文响应尚未完整可用")
-                if int(response.headers.get("content-length") or 0) > limit:
+                raw_length = (response.headers.get("content-length") or "").strip()
+                if raw_length.isdigit() and int(raw_length) > limit:
                     raise FulltextUnavailable("document_too_large", "全文超过文件大小上限")
                 body = bytearray()
                 for chunk in response.iter_bytes():
@@ -384,7 +398,7 @@ def page_images(
 
 def visible_page_text(body: bytes, pages: list[int]) -> dict[int, str]:
     """Read only the area that is rendered for visual review, including the crop box."""
-    import pypdfium2 as pdfium  # type: ignore[import-untyped]
+    import pypdfium2 as pdfium
 
     result: dict[int, str] = {}
     with PDFIUM_LOCK:

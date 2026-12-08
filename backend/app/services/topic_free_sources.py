@@ -15,7 +15,7 @@ import httpx
 import trafilatura
 from pypdf import PdfReader
 
-from app.services.safe_http import assert_public_http_url, safe_article_url
+from app.services.safe_http import assert_public_http_url, assert_public_peer, safe_article_url
 from app.services.topic_search_runtime import SearchRuntime, SourceFailure
 from app.services.topic_sources import LABELS, _matches_query, plain_text
 
@@ -358,25 +358,39 @@ def semantic(runtime: SearchRuntime, query: str) -> tuple[list[Row], None]:
 
 def public_fetch(runtime: SearchRuntime, url: str) -> tuple[bytes, str]:
     deadline = min(runtime.deadline, time.monotonic() + 12)
+    proxy = runtime.settings.topic_search_proxy or None
     with httpx.Client(
-        proxy=runtime.settings.topic_search_proxy or None,
+        proxy=proxy,
         trust_env=False,
         follow_redirects=False,
         timeout=8,
     ) as client:
         for _ in range(4):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SourceFailure("文档超过获取预算")
             if (urlsplit(url).hostname or "").lower() == "aihot.news":
                 raise SourceFailure("AIHOT 只通过公开摘要 API 读取")
             assert_public_http_url(url)
-            with client.stream("GET", url, headers={"User-Agent": "ResearchRadar/1.0"}) as resp:
+            with client.stream(
+                "GET",
+                url,
+                headers={"User-Agent": "ResearchRadar/1.0"},
+                timeout=min(8.0, max(1.0, remaining)),
+            ) as resp:
+                assert_public_peer(resp, proxy_url=proxy, trust_env=False)
                 if resp.is_redirect:
-                    url = urljoin(url, resp.headers.get("location", ""))
+                    location = (resp.headers.get("location") or "").strip()
+                    if not location:
+                        raise SourceFailure("文档跳转缺少目标地址")
+                    url = urljoin(url, location)
                     continue
                 resp.raise_for_status()
                 if resp.status_code != 200:
                     raise SourceFailure("页面需要验证或无法取得正文")
                 limit = 10 * 1024 * 1024
-                if int(resp.headers.get("content-length") or "0") > limit:
+                raw_length = (resp.headers.get("content-length") or "").strip()
+                if raw_length.isdigit() and int(raw_length) > limit:
                     raise SourceFailure("文档超过大小限制")
                 body = bytearray()
                 for chunk in resp.iter_bytes():
