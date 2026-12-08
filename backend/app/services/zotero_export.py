@@ -461,9 +461,10 @@ def _note_token(row: ZoteroExport, stage: str, version: str) -> str:
 
 def _matching_pair(session: Session, row: ZoteroExport) -> Select[tuple[ZoteroExport]]:
     # Serialize different collection destinations for the same paper while preserving
-    # each destination's individual receipt.
+    # each destination's individual receipt. FOR NO KEY UPDATE still serializes exports
+    # but lets feedback and other rows that reference the paper insert meanwhile.
     session.execute(
-        select(Paper.id).where(Paper.id == row.paper_id).with_for_update()
+        select(Paper.id).where(Paper.id == row.paper_id).with_for_update(key_share=True)
     )
     return select(ZoteroExport).where(
         ZoteroExport.id != row.id,
@@ -512,7 +513,23 @@ def _write_paired_notes(
             row.note_html = prior.note_html
             row.note_key = prior.note_key
         else:
-            row.note_html = prepare_reading_note(row.note_context, settings)
+            # The reading note is written by the local model and can take minutes.
+            # Release the paper and receipt locks first so feedback, reading and other
+            # exports are not blocked, then check again for a draft made meanwhile.
+            context = dict(row.note_context)
+            session.commit()
+            draft = prepare_reading_note(context, settings)
+            row = session.execute(locked_query).scalar_one()
+            if row.note_html:
+                return _write_paired_notes(session, settings, client, row, locked_query)
+            prior = session.scalar(
+                _matching_pair(session, row).where(
+                    ZoteroExport.note_version == row.note_version,
+                    ZoteroExport.note_html.is_not(None),
+                ).order_by(ZoteroExport.note_key.is_not(None).desc()).limit(1)
+            )
+            row.note_html = prior.note_html if prior else draft
+            row.note_key = prior.note_key if prior else row.note_key
         # Keep the actual draft before sending it, including when a response gets lost.
         session.commit()
         row = session.execute(locked_query).scalar_one()
@@ -613,7 +630,7 @@ def execute_zotero_export(
         # Different destinations can enqueue the same paper. Serialize parent lookup/creation.
         paper_query = select(Paper).where(Paper.id == row.paper_id)
         if row.item_key is None:
-            paper_query = paper_query.with_for_update()
+            paper_query = paper_query.with_for_update(key_share=True)
         paper = session.execute(paper_query).scalar_one()
         summary = session.scalar(select(PaperSummary).where(PaperSummary.paper_id == row.paper_id))
         if not row.item_key:
