@@ -1,0 +1,293 @@
+import { useEffect, useRef, useState } from 'react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
+import { App, Drawer } from 'antd'
+import { api } from '../../api'
+import { resolveApiUrl } from '../../desktopBridge'
+import { finishStartupPreview } from '../../startupPreview'
+import type { PageResult, PortalRecommendation, ZoteroExportReceipt } from '../../types'
+import { EvidenceAuditDrawer } from '../EvidenceShowcase'
+import PaperAbstractDrawer from '../PaperAbstractDrawer'
+import {
+  buildDecisionTrail,
+  evidenceImageUrl,
+  formatDecisionModels,
+  parseEvidenceReading,
+  primaryVisualEvidence,
+  SOURCE_DISPLAY_NAMES,
+} from '../paperDecisionDisplay'
+import { safeHttpUrl } from '../safeUrl'
+import { latestExportByPaper, zoteroExportStatusMeta, zoteroReasonText } from '../zoteroDisplay'
+import ZoteroSaveModal, { type ZoteroTarget } from './ZoteroSaveModal'
+
+export type ReadState = 'unread' | 'all' | 'read'
+export type TierFilter = 'all' | 'must_read' | 'visual' | 'downgraded'
+export type FeedbackAction = 'interested' | 'not_relevant'
+type FeedPage = PageResult<PortalRecommendation> & { facets?: Record<TierFilter, number> }
+
+const PAGE_STEP = 20
+/** The recommendations endpoint caps page_size at 100; older items live in the delivery history. */
+const PAGE_LIMIT = 100
+export const FEEDBACK_LABELS: Record<FeedbackAction, string> = { interested: '喜欢', not_relevant: '不感兴趣' }
+
+export interface FeedOptions {
+  recentDays?: number
+  initialFeed?: boolean
+  defaultReadState?: ReadState
+  /** Off while another tab is shown, so the list and receipt polling do not run unseen. */
+  enabled?: boolean
+}
+
+export interface ReceiptView {
+  receipt: ZoteroExportReceipt
+  label: string
+  tone: 'ok' | 'writing' | 'partial' | 'failed'
+  savedNotes: number
+  expectedNotes: number
+  reason: string | null
+  /** An export is still being written, so a second export must wait. */
+  busy: boolean
+  /** Label for the Zotero button: a new save, a resumable retry, or a missing PDF. */
+  actionLabel: string
+}
+
+/** Same status rules as the classic paper card receipt line. */
+export function receiptView(receipt: ZoteroExportReceipt | undefined): ReceiptView | null {
+  if (!receipt) return null
+  const expectedNotes = receipt.notes_expected ?? 1
+  const savedNotes = Number(Boolean(receipt.note_key)) + Number(Boolean(receipt.recommendation_note_key))
+  const incomplete = receipt.status === 'succeeded' && (!receipt.item_key || savedNotes !== expectedNotes)
+  const meta = incomplete ? { label: '回执不完整', active: false }
+    : receipt.status === 'running' && receipt.item_key
+      ? { label: receipt.pdf_status === 'pending' ? '正在保存 PDF' : '正在整理笔记', active: true }
+    : receipt.status === 'partial' && receipt.pdf_status === 'failed' && savedNotes === expectedNotes
+      ? { label: '论文和笔记已保存，PDF 待补传', active: false }
+      : zoteroExportStatusMeta(receipt.status)
+  const tone = meta.active ? 'writing'
+    : receipt.status === 'succeeded' && !incomplete && receipt.pdf_status !== 'failed' ? 'ok'
+      : receipt.status === 'failed' ? 'failed' : 'partial'
+  return {
+    receipt, label: meta.label, tone, savedNotes, expectedNotes, busy: meta.active,
+    reason: incomplete ? zoteroReasonText('readback_mismatch') : zoteroReasonText(receipt.error_code, receipt.error_message),
+    actionLabel: receipt.retryable && ['partial', 'failed'].includes(receipt.status) ? '重试续补'
+      : receipt.item_key && ['failed', 'unavailable'].includes(receipt.pdf_status ?? '') ? '补传 PDF' : '存入 Zotero',
+  }
+}
+
+/** Everything a compact layout shows about the model's verification of one recommendation. */
+export function evidenceOf(item: PortalRecommendation) {
+  const snapshot = item.decision ?? null
+  const decision = snapshot?.decision ?? null
+  const visual = snapshot ? primaryVisualEvidence(snapshot) : null
+  const downgraded = Boolean(snapshot?.downgrade_reason)
+  return {
+    snapshot,
+    decision,
+    visual,
+    reading: visual ? parseEvidenceReading(visual.observed) : null,
+    cropUrl: snapshot?.document_id && visual ? evidenceImageUrl(item.id, visual, 'crop') : null,
+    downgraded,
+    corroborated: Boolean(decision?.critic_passed && !downgraded),
+    trail: snapshot ? buildDecisionTrail(snapshot) : [],
+    models: snapshot ? formatDecisionModels(snapshot) : [],
+    mustRead: decision?.tier === 'must_read',
+  }
+}
+
+export function tierLabel(item: PortalRecommendation): string {
+  const snapshot = item.decision
+  if (!snapshot) return '推荐'
+  if (snapshot.downgrade_reason) return '降级速览'
+  return snapshot.decision.tier === 'must_read' ? '精读' : '速览'
+}
+
+export function summaryOf(item: PortalRecommendation): string {
+  return item.decision?.decision.summary_zh || item.paper.summary_zh || item.paper.abstract
+}
+
+export function venueOf(paper: PortalRecommendation['paper']): string {
+  if (paper.venue) return paper.venue
+  const parts = [SOURCE_DISPLAY_NAMES[paper.source] ?? paper.source]
+  if (paper.categories.length > 0) parts.push(paper.categories[0])
+  if (paper.published_at) parts.push(paper.published_at.slice(0, 7))
+  return parts.join(' · ')
+}
+
+export function authorsOf(paper: PortalRecommendation['paper'], limit = 6): string {
+  return paper.authors.slice(0, limit).join(', ') + (paper.authors.length > limit ? ' 等' : '')
+}
+
+/**
+ * Data and actions for the paper recommendation tab, shared by the compact layouts.
+ * Query keys and endpoints match the classic cards so caches and invalidations stay in sync.
+ */
+export function useRecommendationFeed({ recentDays, initialFeed, defaultReadState = 'unread', enabled = true }: FeedOptions) {
+  const { message } = App.useApp()
+  const client = useQueryClient()
+  const [searchParams] = useSearchParams()
+  const linked = Number(searchParams.get('recommendation'))
+  const focused = Number.isSafeInteger(linked) && linked > 0
+  const [readState, setReadStateValue] = useState<ReadState>(defaultReadState)
+  const [tier, setTierValue] = useState<TierFilter>('all')
+  const [query, setQueryValue] = useState('')
+  const [pageSize, setPageSize] = useState(PAGE_STEP)
+  const [reading, setReading] = useState<{ title: string; url: string } | null>(null)
+  const [abstractItem, setAbstractItem] = useState<PortalRecommendation | null>(null)
+  const [auditItem, setAuditItem] = useState<PortalRecommendation | null>(null)
+  const [zoteroTarget, setZoteroTarget] = useState<ZoteroTarget | null>(null)
+
+  // Filters that also scope "mark all as read", so the bulk action matches what is listed.
+  const scope = new URLSearchParams()
+  if (!focused && recentDays) scope.set('recent_days', String(recentDays))
+  if (!focused && query) scope.set('q', query)
+  if (!focused && tier !== 'all') scope.set('tier', tier)
+  const scopeQuery = scope.toString()
+  const params = new URLSearchParams()
+  if (focused) params.set('recommendation_id', String(linked))
+  scope.forEach((value, key) => params.set(key, value))
+  if (!focused && readState !== 'all') params.set('read_state', readState)
+  params.set('status', 'pushed')
+  params.set('page', '1')
+  params.set('page_size', String(pageSize))
+  const listKey = params.toString()
+
+  const list = useQuery({
+    queryKey: ['portal-recommendations', listKey],
+    queryFn: () => api<FeedPage>(`/api/member/recommendations?${listKey}`),
+    placeholderData: keepPreviousData,
+    enabled,
+  })
+  useEffect(() => {
+    if (initialFeed && !list.isPending) finishStartupPreview()
+  }, [initialFeed, list.isPending])
+
+  const readingState = useMutation({
+    mutationFn: ({ id, read }: { id: number; read: boolean; deferRefresh?: boolean }) =>
+      api(`/api/member/radar/delivery/papers/${id}/reading`, { method: 'PUT', body: JSON.stringify({ read }) }),
+    onSuccess: (_, variables) => {
+      if (variables.deferRefresh) {
+        const stamp = variables.read ? new Date().toISOString() : null
+        client.setQueryData<FeedPage>(['portal-recommendations', listKey], old => old ? {
+          ...old, items: old.items.map(it => it.id === variables.id ? { ...it, read_at: stamp } : it),
+        } : old)
+        // Keep this list stable while other cached views (read tab, facets, history) refetch later.
+        void client.invalidateQueries({ queryKey: ['portal-recommendations'], refetchType: 'none' })
+      } else {
+        void client.invalidateQueries({ queryKey: ['portal-recommendations'] })
+      }
+    },
+    onError: error => void message.error(error.message),
+  })
+  const markAllRead = useMutation({
+    mutationFn: () => api<{ marked: number }>(
+      `/api/member/radar/delivery/papers/read-all${scopeQuery ? `?${scopeQuery}` : ''}`, { method: 'POST' }),
+    onSuccess: res => {
+      setPageSize(PAGE_STEP)
+      void client.invalidateQueries({ queryKey: ['portal-recommendations'] })
+      void message.success(res.marked > 0 ? `已将 ${res.marked} 篇论文标为已读` : '当前没有未读论文')
+    },
+    onError: error => void message.error(error.message),
+  })
+  const feedback = useMutation({
+    mutationFn: (values: { paper_id: number; action: FeedbackAction }) =>
+      api('/api/member/feedback', { method: 'POST', body: JSON.stringify(values) }),
+    onSuccess: (_data, values) => {
+      void message.success(`已记录「${FEEDBACK_LABELS[values.action]}」反馈`)
+      for (const key of ['portal-recommendations', 'portal-overview', 'portal-bookmarks', 'portal-feedback-history', 'radar-profile-events']) {
+        void client.invalidateQueries({ queryKey: [key] })
+      }
+    },
+    onError: (error: Error) => void message.error(error.message),
+  })
+
+  const exportsQuery = useQuery({
+    queryKey: ['zotero-exports'], enabled,
+    queryFn: () => api<{ items: ZoteroExportReceipt[] }>('/api/member/zotero/exports'),
+    refetchInterval: q => q.state.data?.items?.some(item => zoteroExportStatusMeta(item.status).active) ? 2000 : false,
+  })
+  const recent = exportsQuery.data?.items
+  const latest = latestExportByPaper(recent ?? [])
+  // The history endpoint returns the latest 50 receipts across all papers.
+  const olderPaperIds = recent && recent.length >= 50
+    ? [...new Set(list.data?.items.map(item => item.paper.id))].filter(id => !latest[id])
+    : []
+  const olderExports = useQuery({
+    queryKey: ['zotero-exports', 'older', olderPaperIds], enabled: enabled && olderPaperIds.length > 0,
+    queryFn: async () => (await Promise.all(olderPaperIds.map(id =>
+      api<{ items: ZoteroExportReceipt[] }>(`/api/member/zotero/exports?paper_id=${id}&limit=1`)))).flatMap(page => page.items),
+    refetchInterval: q => q.state.data?.some(item => zoteroExportStatusMeta(item.status).active) ? 2000 : false,
+  })
+  const older = olderExports.data
+  const byPaper = { ...latestExportByPaper(older ?? []), ...latest }
+  const pendingExports = useRef(new Set<string>())
+  useEffect(() => {
+    const receipts = [...(recent ?? []), ...(older ?? [])]
+    if (receipts.some(item => pendingExports.current.has(item.export_id) && item.status === 'succeeded' && item.item_key && item.note_key)) {
+      void client.invalidateQueries({ queryKey: ['radar-profile-events'] })
+    }
+    pendingExports.current = new Set(receipts.filter(item => item.status !== 'succeeded').map(item => item.export_id))
+  }, [recent, older, client])
+
+  const markRead = (item: PortalRecommendation) => {
+    if (!item.read_at && 'read_at' in item) readingState.mutate({ id: item.id, read: true, deferRefresh: true })
+  }
+  const resetPage = () => setPageSize(PAGE_STEP)
+  const items = list.data?.items ?? []
+  const total = list.data?.total ?? 0
+
+  const overlays = <>
+    {abstractItem && <PaperAbstractDrawer key={abstractItem.id} recId={abstractItem.id}
+      title={abstractItem.paper.title} original={abstractItem.paper.abstract}
+      sourceUrl={abstractItem.paper.url} onClose={() => setAbstractItem(null)} />}
+    {zoteroTarget && <ZoteroSaveModal key={zoteroTarget.paperId} target={zoteroTarget} onClose={() => setZoteroTarget(null)} />}
+    <Drawer title={reading?.title} open={!!reading} onClose={() => setReading(null)} size="min(960px, 100vw)" zIndex={1010} destroyOnHidden>
+      {reading && <iframe className="radar-reading-frame" title={reading.title} src={reading.url} />}
+    </Drawer>
+    {auditItem?.decision && <EvidenceAuditDrawer key={auditItem.id} open recId={auditItem.id}
+      paperTitle={auditItem.paper.title} snapshot={auditItem.decision} embedded
+      onClose={() => setAuditItem(null)}
+      onOpenPdf={page => setReading({ title: auditItem.paper.title,
+        url: resolveApiUrl(`/api/member/radar/readings/${auditItem.id}/pdf`) + (page ? `#page=${page}` : '') })}
+      onOpenNote={() => setReading({ title: auditItem.paper.title,
+        url: resolveApiUrl(`/api/member/radar/readings/${auditItem.id}/note`) })} />}
+  </>
+
+  return {
+    list, items, total, focused, facets: list.data?.facets,
+    hasMore: !focused && items.length < total && pageSize < PAGE_LIMIT,
+    reachedLimit: !focused && items.length < total && pageSize >= PAGE_LIMIT,
+    loadMore: () => setPageSize(size => Math.min(PAGE_LIMIT, size + PAGE_STEP)),
+    readState, setReadState: (value: ReadState) => { setReadStateValue(value); resetPage() },
+    tier, setTier: (value: TierFilter) => { setTierValue(value); resetPage() },
+    query, setQuery: (value: string) => { setQueryValue(value.trim()); resetPage() },
+    hasScopedFilter: Boolean(query || tier !== 'all'),
+    markAllRead, readingState, feedback,
+    receiptFor: (item: PortalRecommendation) => receiptView(byPaper[item.paper.id]),
+    overlayOpen: Boolean(reading || abstractItem || auditItem || zoteroTarget),
+    markRead,
+    sendFeedback: (item: PortalRecommendation, action: FeedbackAction) => {
+      if (!item.feedback_actions.includes(action)) feedback.mutate({ paper_id: item.paper.id, action })
+    },
+    toggleRead: (item: PortalRecommendation) => readingState.mutate({ id: item.id, read: !item.read_at }),
+    openReading: (item: PortalRecommendation, asset: 'note' | 'pdf', page?: number | null) => {
+      markRead(item)
+      setReading({ title: item.paper.title,
+        url: resolveApiUrl(`/api/member/radar/readings/${item.id}/${asset}`) + (page ? `#page=${page}` : '') })
+    },
+    openAbstract: (item: PortalRecommendation) => { markRead(item); setAbstractItem(item) },
+    openAudit: (item: PortalRecommendation) => { markRead(item); setAuditItem(item) },
+    openZotero: (item: PortalRecommendation) => {
+      const view = receiptView(byPaper[item.paper.id])
+      if (view?.busy) return
+      setZoteroTarget({ paperId: item.paper.id, recommendationId: item.id, title: item.paper.title, receipt: view?.receipt })
+    },
+    links: (item: PortalRecommendation) => ({
+      paper: safeHttpUrl(item.paper.url),
+      pdf: safeHttpUrl(item.paper.pdf_url),
+      localPdf: Boolean(item.decision?.document_id),
+    }),
+    overlays,
+  }
+}
+
+export type RecommendationFeed = ReturnType<typeof useRecommendationFeed>

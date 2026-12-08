@@ -583,6 +583,7 @@ a.ink-paper-title.ant-typography:hover { color: var(--ink-indigo); }
   .radar-brand { margin: 0 4px 10px; font-size: 18px; }
   .radar-sidebar nav { display: flex; flex-wrap: wrap; gap: 2px; }
   .radar-sidebar nav a { padding: 8px; gap: 5px; }
+  .radar-sidebar nav .radar-subnav { display: contents; }
   .radar-sidebar nav a[aria-current='page'] { box-shadow: inset 0 -2px 0 var(--ink-vermilion); }
   .radar-layers { grid-template-columns: 1fr; }
   .radar-workspace { padding-block: 20px; }
@@ -600,6 +601,8 @@ a.ink-paper-title.ant-typography:hover { color: var(--ink-indigo); }
 .radar-sidebar nav a:hover { background: #1f3a5f0d; color: var(--ink-indigo); }
 .radar-sidebar nav a[aria-current="page"] { background: #1f3a5f11; color: var(--ink-indigo); font-weight: 600; }
 .radar-sidebar .radar-settings-link::before { border-color: var(--ink-line); }
+.radar-subnav { display: grid; gap: 2px; margin: 0 0 4px 21px; padding-left: 8px; border-left: 1px solid var(--ink-line); }
+.radar-sidebar nav .radar-subnav a { min-height: 32px; padding: 6px 10px; font-size: 13px; }
 .radar-shell .ink-layer.ant-card, .radar-shell .ink-paper.ant-card { background: var(--ink-surface); }
 .radar-reading-frame { height: 100%; min-height: 50vh; width: 100%; border: 0; }
 button.ink-evidence-pill { border: 0; cursor: pointer; color: var(--ink-indigo); text-decoration: underline; text-underline-offset: 3px; }

@@ -22,6 +22,7 @@ import {
 } from '@ant-design/icons'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api'
+import { isManagedWorkspace } from '../desktopBridge'
 import { useAppearance } from './appearance'
 import InkSealMark from './BrandMark'
 import { useModelReadiness } from './modelReadiness'
@@ -32,7 +33,9 @@ import { supportCreateLink } from '../supportTypes'
 import './SingleUserShell.css'
 
 export function SingleUserShell({ embeddingAvailable, children }: { embeddingAvailable: boolean; children?: ReactNode }) {
-  const { palette, motion, reducedMotion } = useAppearance()
+  const { palette, motion, reducedMotion, feedLayout } = useAppearance()
+  const location = useLocation()
+  const feedTab = new URLSearchParams(location.search).get('tab')
   const { readiness, settings, status } = useModelReadiness()
   const engineTone = readiness.canRunModel ? 'ready' : readiness.state === 'downloading' || readiness.state === 'checking' ? 'busy' : 'warn'
   const isOllama = settings.data?.llm_provider === 'ollama'
@@ -70,14 +73,20 @@ export function SingleUserShell({ embeddingAvailable, children }: { embeddingAva
   }
   return (
     <ConfigProvider theme={{ token: { motion: !reducedMotion } }}>
-    <div className="radar-shell" data-palette={palette} data-motion={motion}>
+    <div className="radar-shell" data-palette={palette} data-motion={motion} data-feed-layout={feedLayout}>
       <aside className="radar-sidebar">
         <Link to="/" className="radar-brand">
           <InkSealMark />
           <span>PersonaRadar</span>
         </Link>
         <nav aria-label="个人科研工作台">
-          <NavLink to="/" end><BookOutlined />论文推送</NavLink>
+          {feedLayout === 'classic' ? <NavLink to="/" end><BookOutlined />论文推送</NavLink> : <>
+            <Link to="/" aria-current={location.pathname === '/' && !feedTab ? 'page' : undefined}><BookOutlined />论文推送</Link>
+            <div className="radar-subnav" role="group" aria-label="论文推送内容">
+              {isManagedWorkspace() && <Link to="/?tab=history" aria-current={location.pathname === '/' && feedTab === 'history' ? 'page' : undefined}>推送历史</Link>}
+              <Link to="/?tab=news" aria-current={location.pathname === '/' && feedTab === 'news' ? 'page' : undefined}>研究资讯</Link>
+            </div>
+          </>}
           <NavLink to="/profile"><ExperimentOutlined />动态科研画像</NavLink>
           <NavLink to="/search"><SearchOutlined />主题检索与探索</NavLink>
           <NavLink to="/settings" className="radar-settings-link"><SettingOutlined />设置</NavLink>

@@ -4,7 +4,7 @@ import { CheckOutlined, DownOutlined, RadarChartOutlined, UpOutlined } from '@an
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import DeliveryInbox from '../components/DeliveryInbox'
 import { deliveryKey, deliveryTime, type DeliveryStatus } from '../components/deliveryHelpers'
-import { Alert, Button, Drawer, Input, List, Space, Tabs, Tag } from 'antd'
+import { Alert, Button, Drawer, Input, List, Space, Spin, Tabs, Tag } from 'antd'
 import { api } from '../api'
 import { PageTitle } from '../components/Common'
 import { DisclosureChevron } from '../components/DisclosureChevron'
@@ -18,6 +18,10 @@ import { ModelReadinessBody } from '../components/LocalModelSetup'
 import { useModelReadiness } from '../components/modelReadiness'
 import { useWorkspaceRuntime } from '../components/workspaceRuntime'
 import PortalPapersPage from './PortalPapersPage'
+import { useAppearance } from '../components/appearance'
+import ClarityFeed from '../components/feed/ClarityFeed'
+import EditionFeed from '../components/feed/EditionFeed'
+import { formatShortTime, type FeedChrome } from '../components/feed/feedModel'
 
 interface ScanPhase {
   status: string; progress?: number; retrieval_note?: string; candidates?: number; published?: number; source_failures?: number; error?: string
@@ -249,6 +253,7 @@ function FirstRunGuide({ setup, profileReady }: { setup: ReturnType<typeof useMo
 
 export default function RadarFeedPage() {
   const runtime = useWorkspaceRuntime()
+  const { feedLayout: layout } = useAppearance()
   const client = useQueryClient()
   const managed = isManagedWorkspace()
   const [params, setParams] = useSearchParams()
@@ -339,6 +344,92 @@ export default function RadarFeedPage() {
       {item.phases.papers.failed_sources?.length ? '重试失败来源' : '重试未完成阶段'}</Button>}
   </Space>
 
+  const historyDrawer = (
+    <Drawer title="扫描记录" width="min(760px, 100vw)" open={historyOpen} onClose={() => setHistoryOpen(false)}>
+      {history.error && <Alert type="error" title="无法读取扫描记录"
+        action={<Button onClick={() => void history.refetch()}>重试</Button>} />}
+      {scanAction.error && <Alert type="error" title={scanAction.error.message} />}
+      <List itemLayout="horizontal" loading={history.isPending} dataSource={history.data?.items ?? []}
+        locale={{ emptyText: '暂无扫描记录' }} renderItem={item => <List.Item
+          actions={[<Button key="details" type="link" onClick={() => setSelectedScan(item.id)}>查看详情</Button>]}>
+          <List.Item.Meta title={item.goal || '按科研画像扫描'}
+            description={item.created_at && new Date(item.created_at).toLocaleString()} />
+          <Tag>{labels[item.status] ?? item.status}</Tag>
+        </List.Item>} />
+      <Space wrap>
+        {historyPage > 1 && <Button onClick={() => { setSelectedScan(undefined); setHistoryPage(page => page - 1) }}>上一页</Button>}
+        {history.data?.has_more && <Button onClick={() => { setSelectedScan(undefined); setHistoryPage(page => page + 1) }}>下一页</Button>}
+      </Space>
+      {displayedScan && <ScanTaskBar key={displayedScan.id} scan={displayedScan} history actions={actionsFor(displayedScan)} />}
+    </Drawer>
+  )
+
+  if (layout !== 'classic') {
+    const latest = scan.data
+    const recentDays = managed ? prefs.data?.preferences?.paper_history_days ?? 7 : undefined
+    const attention = Boolean(latest && (active(latest.status) || terminalFailure(latest.status)))
+    const paperPhase = latest?.phases.papers
+    const chrome: FeedChrome = {
+      managed, tab,
+      setTab: key => setParams(key === 'papers' ? {} : { tab: key }),
+      topActions: <Space wrap>
+        <Button onClick={() => { setHistoryPage(1); setSelectedScan(undefined); setHistoryOpen(true) }}>扫描记录</Button>
+        {managed && <DeliveryInbox />}
+      </Space>,
+      notices: <>
+        {runtime?.background_status === 'starting' && <span role="status">资料已可阅读，后台服务正在启动。</span>}
+        {runtime?.background_status === 'degraded' && <Alert type="warning" showIcon title="部分后台服务暂不可用，已保存的资料仍可阅读。" />}
+        {start.isError && <Alert type="error" showIcon title={start.error.message} />}
+        {showGuide && <FirstRunGuide setup={setup} profileReady={!needsProfile} />}
+        {scan.isError && <Alert type="error" title="无法读取扫描状态" action={<Button onClick={() => void scan.refetch()}>重试</Button>} />}
+        {!historyOpen && scanAction.error && <Alert type="error" title={scanAction.error.message} />}
+      </>,
+      scanBar: latest && attention ? <ScanTaskBar key={latest.id} scan={latest} actions={actionsFor(latest)} /> : null,
+      scanLine: latest ? {
+        label: labels[latest.status] ?? latest.status,
+        tone: statusTone(latest.status),
+        summary: inFlight(latest.status) && paperPhase?.progress !== undefined ? `论文 ${paperPhase.progress}%` : phaseSummary(latest),
+        at: formatShortTime(latest.created_at),
+        running: inFlight(latest.status),
+        goal: latest.goal,
+      } : null,
+      openScan: () => { setHistoryPage(1); setSelectedScan(latest?.id); setHistoryOpen(true) },
+      schedule: <div className="delivery-schedule-summary">
+        {managed && paperSchedule.data?.next_run_at && <span>论文 · {deliveryTime(paperSchedule.data.next_run_at, paperSchedule.data.timezone)}</span>}
+        {managed && prefs.data?.news_schedule?.next_run_at && <span>资讯 · {deliveryTime(prefs.data.news_schedule.next_run_at, prefs.data.timezone)}</span>}
+        {managed && prefs.data?.preferences?.realtime && <span>资讯即时提醒已启用</span>}
+        {managed && <Link to="/settings?tab=delivery">推送与资讯源设置</Link>}
+        {params.has('recommendation') && <Button type="link" onClick={() => setParams({})}>查看全部推荐</Button>}
+      </div>,
+      historyTab: managed ? <PortalPapersPage embedded defaultReadState="all" directions={prefs.data?.directions ?? []}
+        historyAfterDays={prefs.data?.preferences?.paper_history_days ?? 7} /> : null,
+      newsTab: managed ? <SubscriptionNews /> : <PortalNewsPage embedded />,
+      goal, setGoal, presets: GOAL_PRESETS,
+      runScan: () => { if (!blockedReason && !start.isPending) start.mutate() },
+      scanning: start.isPending,
+      blockedReason,
+      emptyHint: latest?.phases.papers.published === 0 ? (
+        latest.phases.papers.candidates
+          ? `本轮检查了 ${latest.phases.papers.candidates} 篇候选，暂无新的合格推荐。可调整目标或按关键词检索。`
+          : '本轮没有取得候选论文。可扩大检索范围，或稍后重试来源。'
+      ) : managed && !!recentDays ? '近期暂无新的论文推荐，可查看推送历史。' : undefined,
+      onOpenHistory: managed ? () => setParams({ tab: 'history' }) : undefined,
+    }
+    const feedOptions = {
+      recentDays,
+      initialFeed: managed && tab === 'papers' && !prefs.isPending,
+      defaultReadState: managed ? 'unread' as const : 'all' as const,
+    }
+    // Wait for delivery preferences so the first list request already uses the reader's history window.
+    const ready = !managed || !prefs.isPending
+    const Layout = layout === 'edition' ? EditionFeed : ClarityFeed
+    return <div className="radar-feed radar-feed-modern" data-layout={layout} data-tab={tab}>
+      {historyDrawer}
+      {ready ? <Layout key={recentDays ?? 'all'} chrome={chrome} feedOptions={feedOptions} />
+        : <div className="fc-state"><Spin /></div>}
+    </div>
+  }
+
   return (
     <div className="radar-panel radar-feed">
       <PageTitle title="论文推送" description="按科研画像推荐。查看精读依据、阅读笔记与归档位置。"
@@ -346,23 +437,7 @@ export default function RadarFeedPage() {
           <Button onClick={() => { setHistoryPage(1); setSelectedScan(undefined); setHistoryOpen(true) }}>扫描记录</Button>
           {managed && <DeliveryInbox />}
         </Space>} />
-      <Drawer title="扫描记录" width="min(760px, 100vw)" open={historyOpen} onClose={() => setHistoryOpen(false)}>
-        {history.error && <Alert type="error" title="无法读取扫描记录"
-          action={<Button onClick={() => void history.refetch()}>重试</Button>} />}
-        {scanAction.error && <Alert type="error" title={scanAction.error.message} />}
-        <List itemLayout="horizontal" loading={history.isPending} dataSource={history.data?.items ?? []}
-          locale={{ emptyText: '暂无扫描记录' }} renderItem={item => <List.Item
-            actions={[<Button key="details" type="link" onClick={() => setSelectedScan(item.id)}>查看详情</Button>]}>
-            <List.Item.Meta title={item.goal || '按科研画像扫描'}
-              description={item.created_at && new Date(item.created_at).toLocaleString()} />
-            <Tag>{labels[item.status] ?? item.status}</Tag>
-          </List.Item>} />
-        <Space wrap>
-          {historyPage > 1 && <Button onClick={() => { setSelectedScan(undefined); setHistoryPage(page => page - 1) }}>上一页</Button>}
-          {history.data?.has_more && <Button onClick={() => { setSelectedScan(undefined); setHistoryPage(page => page + 1) }}>下一页</Button>}
-        </Space>
-        {displayedScan && <ScanTaskBar key={displayedScan.id} scan={displayedScan} history actions={actionsFor(displayedScan)} />}
-      </Drawer>
+      {historyDrawer}
       {runtime?.background_status === 'starting' && <span role="status">资料已可阅读，后台服务正在启动。</span>}
       {runtime?.background_status === 'degraded' && <Alert type="warning" showIcon title="部分后台服务暂不可用，已保存的资料仍可阅读。" />}
       {managed && <div className="delivery-schedule-summary">

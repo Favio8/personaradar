@@ -3,6 +3,8 @@ import { expect, test, type Page } from '@playwright/test'
 // Local, synthetic responses keep these checks independent of anyone's research library.
 async function setup(page: Page, legacy = '', responses: Record<string, unknown> = {}, runtime = {}, preview?: object) {
   await page.addInitScript(({ runtime, preview }) => {
+    // These checks cover the classic paper cards; the compact layouts have their own spec.
+    if (!localStorage.getItem('radar.feedLayout')) localStorage.setItem('radar.feedLayout', 'classic')
     window.__TAURI_INTERNALS__ = { invoke: async <T,>(cmd: string) => {
       if (cmd === 'desktop_startup_preview') return (preview ?? null) as T
       if (cmd !== 'desktop_runtime') return false as T

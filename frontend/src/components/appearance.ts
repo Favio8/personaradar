@@ -2,7 +2,15 @@ import { useSyncExternalStore } from 'react'
 
 export type Palette = 'paper' | 'warm' | 'mist'
 export type Motion = 'system' | 'reduced'
+/** Layout of the paper feed home page: the original cards, a list + reader split, or an editorial front page. */
+export type FeedLayout = 'classic' | 'clarity' | 'edition'
 const event = 'radar-appearance'
+const feedLayouts: readonly FeedLayout[] = ['classic', 'clarity', 'edition']
+
+function readFeedLayout(): FeedLayout {
+  const stored = localStorage.getItem('radar.feedLayout')
+  return feedLayouts.includes(stored as FeedLayout) ? stored as FeedLayout : 'clarity'
+}
 
 function subscribe(callback: () => void) {
   window.addEventListener(event, callback)
@@ -30,8 +38,10 @@ export function useAppearance() {
   const palette = useSyncExternalStore(subscribe, () => localStorage.getItem('radar.palette') || 'paper')
   const motion = useSyncExternalStore(subscribe, () => localStorage.getItem('radar.motion') || 'system')
   const systemReduced = useSyncExternalStore(subscribeMotionQuery, systemPrefersReducedMotion, () => false)
+  const feedLayout = useSyncExternalStore(subscribe, readFeedLayout)
   return {
-    palette, motion,
+    palette, motion, feedLayout,
+    setFeedLayout(value: FeedLayout) { localStorage.setItem('radar.feedLayout', value); window.dispatchEvent(new Event(event)) },
     /** True when either the OS or the in-app setting asks for less motion. */
     reducedMotion: motion === 'reduced' || systemReduced,
     setPalette(value: Palette) { localStorage.setItem('radar.palette', value); window.dispatchEvent(new Event(event)) },

@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest'
+import type { PortalRecommendation, ZoteroExportReceipt } from '../../types'
+import { tierOptions } from './feedModel'
+import { evidenceOf, receiptView, tierLabel, type RecommendationFeed } from './useRecommendationFeed'
+
+const receipt = (patch: Partial<ZoteroExportReceipt>): ZoteroExportReceipt => ({
+  export_id: 'e1', paper_id: 1, status: 'succeeded', mode: 'local', library_id: 'lib', collection_key: 'C1',
+  collection_path: '论文 / 序列建模', trigger: 'manual', item_key: 'I1', note_key: 'N1', retryable: false,
+  error_code: null, error_message: null, created_at: '2026-12-07T00:00:00Z', finished_at: null, ...patch,
+})
+
+const recommendation = (decision: PortalRecommendation['decision']): PortalRecommendation => ({
+  id: 7, chat_id: 'c', chat_name: null, channel: 'digest', status: 'pushed', score: 94, reason: '命中画像', rank: 1,
+  recommended_at: '2026-12-06T09:05:00Z', pushed_at: null, feedback_actions: [], comment_count: 0, decision,
+  paper: { id: 1, source: 'arxiv', title: 'Attention Is All You Need', abstract: 'abstract', summary_zh: null, authors: [],
+    url: 'https://arxiv.org/abs/1706.03762', pdf_url: null, categories: ['cs.CL'], published_at: '2017-06-12', venue: '' },
+})
+
+const snapshot = (patch: Partial<NonNullable<PortalRecommendation['decision']>> = {}): NonNullable<PortalRecommendation['decision']> => ({
+  document_id: 'doc', schema_version: 1, policy_version: 'p1', input_version: 'i1', text_model: 'minicpm5', vision_model: 'minicpm-v',
+  critic_model: null, proposed_tier: 'must_read', downgrade_reason: null, deliverable: true, gate_reasons: [],
+  decision: { schema_version: 1, tier: 'must_read', raw_relevance: 94, summary_zh: '中文摘要', core_method: '', key_results: [],
+    must_read_reason: '', topic_fit: [], critic_passed: true, critic_reason: '',
+    evidence: [{ source_id: 'pdf', page: 8, locator: 'Table 2', observed: 'Transformer (base model) · BLEU / EN-DE = 27.3' }] },
+  ...patch,
+})
+
+describe('receiptView', () => {
+  it('reports a complete export as saved', () => {
+    expect(receiptView(receipt({}))).toMatchObject({ tone: 'ok', savedNotes: 1, busy: false, actionLabel: '存入 Zotero' })
+  })
+  it('offers a resumable retry for a partial export and a PDF upload for a missing attachment', () => {
+    expect(receiptView(receipt({ status: 'partial', retryable: true }))?.actionLabel).toBe('重试续补')
+    expect(receiptView(receipt({ pdf_status: 'unavailable' }))?.actionLabel).toBe('补传 PDF')
+  })
+  it('blocks a second export while notes are still being written', () => {
+    expect(receiptView(receipt({ status: 'running' }))).toMatchObject({ tone: 'writing', busy: true })
+  })
+  it('flags a succeeded export without its note as incomplete', () => {
+    expect(receiptView(receipt({ note_key: null }))).toMatchObject({ label: '回执不完整', tone: 'partial' })
+  })
+})
+
+describe('evidenceOf', () => {
+  it('uses the visual reading and its local PDF crop', () => {
+    const evidence = evidenceOf(recommendation(snapshot()))
+    expect(evidence.visual?.page).toBe(8)
+    expect(evidence.corroborated).toBe(true)
+    expect(evidence.reading).toEqual({ row: 'Transformer (base model)', metric: 'BLEU / EN-DE', value: '27.3' })
+    expect(evidence.cropUrl).toContain('/api/member/radar/readings/7/evidence-image?page=8')
+    expect(tierLabel(recommendation(snapshot()))).toBe('精读')
+  })
+  it('never calls a downgraded reading corroborated', () => {
+    const item = recommendation(snapshot({ downgrade_reason: '读数不一致' }))
+    expect(evidenceOf(item).corroborated).toBe(false)
+    expect(tierLabel(item)).toBe('降级速览')
+  })
+  it('has no crop without an archived PDF', () => {
+    expect(evidenceOf(recommendation(snapshot({ document_id: null }))).cropUrl).toBeNull()
+    expect(evidenceOf(recommendation(null)).trail).toEqual([])
+  })
+})
+
+describe('tierOptions', () => {
+  const feed = (tier: RecommendationFeed['tier'], facets: RecommendationFeed['facets']) =>
+    ({ tier, facets, focused: false }) as RecommendationFeed
+  it('hides the tier filter when nothing can be filtered', () => {
+    expect(tierOptions(feed('all', { all: 3, must_read: 0, visual: 0, downgraded: 0 }))).toEqual([])
+  })
+  it('keeps an active empty filter visible so it can be cleared', () => {
+    expect(tierOptions(feed('downgraded', { all: 3, must_read: 1, visual: 0, downgraded: 0 })).map(option => option.value))
+      .toEqual(['all', 'must_read', 'downgraded'])
+  })
+})

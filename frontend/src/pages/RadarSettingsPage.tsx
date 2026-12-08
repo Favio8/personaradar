@@ -3,7 +3,8 @@ import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, App, Button, Card, Collapse, Descriptions, Form, Input, Modal, Select, Segmented, Space, Spin, Tabs, Typography } from 'antd'
 import { RightOutlined } from '@ant-design/icons'
-import { useAppearance, type Palette, type Motion } from '../components/appearance'
+import '../components/feed/feedLayouts.css'
+import { useAppearance, type FeedLayout, type Palette, type Motion } from '../components/appearance'
 import { api } from '../api'
 import LocalModelSetup from '../components/LocalModelSetup'
 import { LOCAL_MODELS_KEY } from '../components/modelReadiness'
@@ -138,9 +139,26 @@ function GeneralSettings() {
   </Card>
 }
 
+const feedLayoutOptions: { value: FeedLayout; title: string; detail: string }[] = [
+  { value: 'classic', title: '经典卡片', detail: '每篇论文展开为完整卡片，取证、模型与操作一次看全。' },
+  { value: 'clarity', title: '澄明 · 列表与阅读', detail: '左侧紧凑列表，右侧阅读一篇；研究目标收进 Ctrl/⌘ K，支持 J/K/L/X/Z 快捷键。' },
+  { value: 'edition', title: '研究晨报', detail: '按报纸版面排列当天推荐：头版精读、页边取证记录、版末设定下期目标。' },
+]
+
 function AppearanceSettings() {
-  const { palette, motion, setPalette, setMotion } = useAppearance()
+  const { palette, motion, feedLayout, setPalette, setMotion, setFeedLayout } = useAppearance()
   return <Card className="ink-card" title="阅读外观"><Form layout="vertical">
+    <Form.Item label="论文推送布局">
+      <div className="feed-layout-options" role="group" aria-label="论文推送布局">
+        {feedLayoutOptions.map(option => <button key={option.value} type="button"
+          aria-pressed={feedLayout === option.value} className="feed-layout-option" data-layout={option.value}
+          onClick={() => setFeedLayout(option.value)}>
+          <span className="feed-layout-thumb" aria-hidden="true"><i /><i /><i /></span>
+          <strong>{option.title}</strong>
+          <span>{option.detail}</span>
+        </button>)}
+      </div>
+    </Form.Item>
     <Form.Item label="配色"><Segmented value={palette} onChange={v => setPalette(v as Palette)} options={[
       { label: '纸白', value: 'paper' }, { label: '暖纸', value: 'warm' }, { label: '雾蓝', value: 'mist' },
     ]} /></Form.Item>
