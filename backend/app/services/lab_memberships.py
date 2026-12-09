@@ -435,21 +435,3 @@ def context_hash(contexts: list[dict[str, Any]]) -> str:
     return hashlib.sha256(
         json.dumps(contexts, ensure_ascii=False, sort_keys=True, default=str).encode()
     ).hexdigest()
-
-
-def joined_open_ids(session: Session, open_ids: set[str]) -> set[str]:
-    if not open_ids:
-        return set()
-    return set(
-        session.scalars(
-            select(MemberAccount.open_id)
-            .join(LabDirectionMembership, LabDirectionMembership.account_id == MemberAccount.id)
-            .join(LabDirection, LabDirection.id == LabDirectionMembership.direction_id)
-            .where(
-                MemberAccount.open_id.in_(open_ids),
-                MemberAccount.enabled.is_(True),
-                LabDirectionMembership.active.is_(True),
-                LabDirection.status == "active",
-            )
-        )
-    )

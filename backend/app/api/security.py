@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 import jwt
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -59,19 +59,6 @@ def session_secret() -> str:
 
 def _session_secret() -> str:
     return session_secret()
-
-
-def require_admin_token(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
-) -> None:
-    expected = get_settings().admin_api_token.get_secret_value()
-    provided = credentials.credentials if credentials else ""
-    if not expected or not secrets.compare_digest(provided, expected):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid admin API token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
 
 
 def require_admin(

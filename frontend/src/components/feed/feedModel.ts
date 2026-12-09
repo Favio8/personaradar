@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { ReadState, ReceiptView, RecommendationFeed, TierFilter } from './useRecommendationFeed'
+import type { ReceiptView, RecommendationFeed, TierFilter } from './useRecommendationFeed'
 
 export type FeedTab = 'papers' | 'history' | 'news'
 
@@ -47,10 +47,6 @@ export interface ScanLine {
   progress?: number
   goal?: string
 }
-
-export const READ_STATES: { value: ReadState; label: string }[] = [
-  { value: 'unread', label: '未读' }, { value: 'all', label: '全部' }, { value: 'read', label: '已读' },
-]
 
 export function tierOptions(feed: RecommendationFeed): { value: TierFilter; label: string; count: number; tone?: 'warn' }[] {
   const facets = feed.facets

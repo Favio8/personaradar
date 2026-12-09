@@ -771,14 +771,6 @@ def load_hot_event(
     }
 
 
-def invalidate_hot_scopes(session: Session, feed_ids: list[int] | None = None) -> None:
-    # Input fingerprints enforce correctness even if no cached scope currently exists.
-    query = select(HotRankingSnapshot)
-    for snapshot in session.scalars(query):
-        if feed_ids is None or set(snapshot.feed_ids) & set(feed_ids):
-            snapshot.status = "invalidated"
-
-
 def cleanup_history(session: Session, now: datetime) -> int:
     total = 0
     for model, column in (

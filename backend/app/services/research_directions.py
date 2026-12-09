@@ -1230,20 +1230,5 @@ def seed_paper_ids_by_open_id(
     return seeds
 
 
-def seed_paper_ids(session: Session, account_id: int) -> set[int]:
-    rows = session.execute(
-        select(DirectionPaperReference.paper_id)
-        .join(ResearchDirection, ResearchDirection.id == DirectionPaperReference.direction_id)
-        .where(
-            ResearchDirection.owner_account_id == account_id,
-            ResearchDirection.archived_at.is_(None),
-            DirectionPaperReference.version_id == ResearchDirection.active_version_id,
-            DirectionPaperReference.paper_id.is_not(None),
-            DirectionPaperReference.user_verified_at.is_not(None),
-        )
-    ).all()
-    return {int(row[0]) for row in rows if row[0] is not None}
-
-
 def resolve_paper(session: Session, paper_id: int) -> Paper | None:
     return session.get(Paper, paper_id)

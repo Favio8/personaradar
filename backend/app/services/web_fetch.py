@@ -103,24 +103,6 @@ def reserve_firecrawl_budget(
         return 1
 
 
-def firecrawl_budget_status(
-    settings: Settings, redis_client: Any | None = None
-) -> dict[str, object]:
-    used = 0
-    if redis_client is not None:
-        try:
-            used = int(redis_client.get(_budget_key(settings)) or 0)
-        except Exception:  # noqa: BLE001 - status is best effort
-            used = 0
-    limit = settings.lab_firecrawl_daily_limit
-    return {
-        "date": _budget_key(settings).rsplit(":", 1)[-1],
-        "limit": limit,
-        "used": used,
-        "remaining": max(0, limit - used),
-    }
-
-
 def _fetch_direct(url: str, settings: Settings) -> FetchedPage:
     started = time.monotonic()
     # A syntactically unsafe URL must never reach either fetcher. A public

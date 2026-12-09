@@ -49,13 +49,6 @@ _DIGEST_SUMMARY_LIMIT = 200
 _REALTIME_SUMMARY_LIMIT = 180
 
 
-def _keyword_jaccard(a: list[str], b: list[str]) -> float:
-    set_a, set_b = set(a), set(b)
-    if not set_a or not set_b:
-        return 0.0
-    return len(set_a & set_b) / len(set_a | set_b)
-
-
 def _is_same_topic(a: DigestItem, b: DigestItem) -> bool:
     if a.is_classic or b.is_classic:
         return False

@@ -39,7 +39,6 @@ from app.services.research_directions import (
     DirectionError,
     add_event,
     draft_scope,
-    load_direction,
     lock_direction,
     payload_of,
 )
@@ -908,29 +907,3 @@ def edit_reference(
     )
     session.flush()
     return ref
-
-
-def remove_reference(
-    session: Session,
-    account_id: int,
-    direction_id: int,
-    ref_id: int,
-) -> None:
-    direction = load_direction(session, account_id, direction_id)
-    ref = session.get(DirectionPaperReference, ref_id)
-    if ref is None or ref.direction_id != direction.id or ref.version_id is not None:
-        raise DirectionError("not_found", "代表论文条目不存在", 404)
-    session.delete(ref)
-    direction.generated_revision = None
-    payload = payload_of(direction)
-    payload["draft_status"] = "draft"
-    direction.draft_payload = payload
-    direction.draft_status = "draft"
-    add_event(
-        session,
-        direction,
-        "paper_remove",
-        actor_account_id=account_id,
-        summary={"ref_id": ref_id},
-    )
-    session.flush()

@@ -5,8 +5,6 @@ and model name in use — all shared across Celery worker processes.
 """
 
 import time
-from collections.abc import Generator
-from contextlib import contextmanager
 from typing import cast
 
 from redis import Redis
@@ -41,10 +39,6 @@ def model_in_use() -> str:
 
 def _primary_model() -> str:
     return get_settings().openai_model
-
-
-def _fallback_model() -> str:
-    return get_settings().fallback_openai_model
 
 
 def consecutive_failures() -> int:
@@ -85,15 +79,3 @@ def last_switch_at() -> float:
 
 def reset() -> None:
     _client().delete(_KEY_ACTIVE, _KEY_FAILURES, _KEY_MODEL, _KEY_LAST_SWITCH)
-
-
-@contextmanager
-def using_fallback() -> Generator[None, None, None]:
-    """Temporarily force fallback provider within a context (for recovery test)."""
-    previous = active_provider()
-    switch_to_fallback()
-    try:
-        yield
-    finally:
-        if previous == PROVIDER_PRIMARY:
-            switch_to_primary()

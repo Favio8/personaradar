@@ -3,18 +3,13 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from sqlalchemy import and_, func, select
-
-from app.db.models import MemberFeedback, MemberProfile, MemberRecommendation, Paper, PaperMatch
+from app.db.models import MemberProfile, Paper, PaperMatch
 from app.services.profile_learning import build_context_keywords
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-
-    from sqlalchemy.orm import Session
 
 EXPLORE_SCORE = 50
 GROUP_POPULAR_SCORE = 45
@@ -33,13 +28,6 @@ FOLLOW_MIN_SCORE = 55
 # rescue it (PRD 3.7).
 MATCH_TYPE_EXCLUDED = "excluded"
 EXPLORE_MATCH_TYPES = frozenset({MATCH_TYPE_EXPLORE, MATCH_TYPE_GROUP_POPULAR})
-
-# Thresholds for adaptive explore boost based on interaction rate
-_LOW_INTERACTION_THRESHOLD = 0.1
-_HIGH_INTERACTION_THRESHOLD = 0.3
-_BOOST_LOW = 0.5
-_BOOST_HIGH = 2.0
-_BOOST_DEFAULT = 1.0
 
 _TOKEN_RE = re.compile(r"[\w\u4e00-\u9fff]{2,}", re.UNICODE)
 
@@ -170,54 +158,6 @@ def find_explore_signals(
     return hits
 
 
-def compute_explore_boost(session: Session, chat_id: str, days: int = 14) -> float:
-    """Return an explore slot multiplier based on recent explore interaction rate."""
-    cutoff = datetime.now(UTC) - timedelta(days=days)
-    row = session.execute(
-        select(
-            func.count(MemberRecommendation.id),
-            func.count(MemberFeedback.id),
-        )
-        .outerjoin(
-            MemberFeedback,
-            and_(
-                MemberFeedback.member_profile_id == MemberRecommendation.member_profile_id,
-                MemberFeedback.paper_id == MemberRecommendation.paper_id,
-                MemberFeedback.created_at >= cutoff,
-            ),
-        )
-        .join(
-            PaperMatch,
-            and_(
-                PaperMatch.member_profile_id == MemberRecommendation.member_profile_id,
-                PaperMatch.paper_id == MemberRecommendation.paper_id,
-            ),
-        )
-        .where(
-            MemberRecommendation.chat_id == chat_id,
-            MemberRecommendation.recommended_at >= cutoff,
-            MemberRecommendation.pushed_at.is_not(None),
-            PaperMatch.match_type.in_(["explore", "group_popular"]),
-        )
-    ).one()
-    impressions, interactions = int(row[0]), int(row[1])
-    if impressions == 0:
-        return _BOOST_DEFAULT
-    rate = interactions / impressions
-    if rate < _LOW_INTERACTION_THRESHOLD:
-        return _BOOST_LOW
-    if rate > _HIGH_INTERACTION_THRESHOLD:
-        return _BOOST_HIGH
-    return _BOOST_DEFAULT
-
-
-def explore_slots_for(
-    *, limit: int, is_sparse_profile: bool, has_explore: bool, boost: float = 1.0
-) -> int:
-    """Automatic delivery reserves no slots for lower-relevance papers."""
-    return 0
-
-
 def select_with_explore_slots(
     precise: list[PaperMatch],
     explore: list[PaperMatch],
@@ -248,11 +188,6 @@ def select_with_explore_slots(
         )
 
     return sorted(precise, key=ranking)[:limit]
-
-
-def evidence_score_threshold(match_type: str, precise_threshold: int) -> int:
-    """All automatic match types must satisfy the unboosted relevance floor."""
-    return max(65, precise_threshold)
 
 
 def partition_matches(

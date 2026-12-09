@@ -1153,14 +1153,6 @@ class NewsPipelineService:
             )
         return items
 
-    def _items_from_job(self, job: JobRun, chat_id: str) -> list[NewsDigestItem]:
-        payload = self._chat_job_payload(job, chat_id)
-        return self._items_from_ids(
-            self._parse_id_list(payload.get("news_item_ids")),
-            chat_id,
-            presentations=payload.get("presentations"),
-        )
-
     def push(self, job: JobRun, *, force: bool = False) -> dict[str, object]:
         self._session.refresh(job, ["status"])
         if job.status in {"cancel_requested", "cancelled"}:
