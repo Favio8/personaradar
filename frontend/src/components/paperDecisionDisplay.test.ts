@@ -9,6 +9,7 @@ import {
   formatEvidenceLocator,
   parseEvidenceReading,
   primaryVisualEvidence,
+  readableMethod,
 } from './paperDecisionDisplay'
 
 describe('buildRunScanInit', () => {
@@ -92,4 +93,14 @@ it('builds an auditable decision trail and selects primary table evidence', () =
   expect(trail.map(s => s.shortLabel)).toEqual([
     '初判 92 分', '选页 P.8', '核验 P.8', '质检通过 · 精读',
   ])
+})
+
+describe('readableMethod', () => {
+  it.each(['direct', 'semantic_match', 'direct_match', ' direct ', '', null, undefined])('hides match labels and empty values (%j)', value => {
+    expect(readableMethod(value)).toBe('')
+  })
+
+  it.each(['LoRA', 'BERT', 'RAG 检索增强', 'Hierarchical memory with decay'])('keeps method descriptions (%j)', value => {
+    expect(readableMethod(value)).toBe(value)
+  })
 })

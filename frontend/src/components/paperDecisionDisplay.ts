@@ -15,6 +15,11 @@ export function buildRunScanInit(goal: string, includeNews?: boolean): RequestIn
   return trimmed ? { method: 'POST', body: JSON.stringify({ goal: trimmed }) } : { method: 'POST' }
 }
 
+/** Small local models sometimes return a match label such as `direct` or `semantic_match` instead of a method description. */
+export function readableMethod(text: string | null | undefined): string {
+  const clean = text?.trim() ?? ''
+  return /^[a-z]+(?:[_-][a-z]+)*$/.test(clean) ? '' : clean
+}
 export function decisionTierMeta(tier: PaperDecisionBody['tier']) {
   switch (tier) {
     case 'must_read': return { label: '值得精读', color: 'volcano' }

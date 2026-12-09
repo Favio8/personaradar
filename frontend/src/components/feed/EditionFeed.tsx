@@ -7,6 +7,7 @@ import dayjs from 'dayjs'
 import { api } from '../../api'
 import InkSealMark from '../BrandMark'
 import { useModelReadiness } from '../modelReadiness'
+import { readableMethod } from '../paperDecisionDisplay'
 import { safeHttpUrl } from '../safeUrl'
 import { StoryBody, type Story } from '../SubscriptionNews'
 import type { PortalRecommendation } from '../../types'
@@ -72,6 +73,9 @@ function NewsBrief({ onOpen }: { onOpen: () => void }) {
   </section>
 }
 
+/** A drop cap reads well on a Chinese character or a capital letter, not on a lowercase or symbol opening. */
+const DROP_CAP = /^[\p{Script=Han}A-Z]/u
+
 /** First sentence becomes the standfirst; the rest opens the article body. */
 function splitSummary(text: string): [string, string] {
   const clean = text.trim()
@@ -108,7 +112,7 @@ function Lede({ item, feed, chrome, kicker, onDismiss }: {
   // Narrative order matches the newspaper mockup: core paper prose first (with drop cap), then key results and why it fits.
   const paragraphs = [
     opening && { key: 'opening', label: '', text: opening },
-    decision?.core_method && { key: 'method', label: '', text: decision.core_method },
+    readableMethod(decision?.core_method) && { key: 'method', label: '', text: readableMethod(decision?.core_method) },
     ...(decision?.key_results.slice(0, 2).map((text, index) => ({ key: `result-${index}`, label: '', text })) ?? []),
     item.reason && { key: 'reason', label: '', text: item.reason },
     distinctReadReason && { key: 'read', label: '', text: distinctReadReason },
@@ -143,7 +147,7 @@ function Lede({ item, feed, chrome, kicker, onDismiss }: {
       </span>
     </div>
     {(paragraphs.length > 0 || figure || evidence.downgraded) && <div className="fe-body" data-columns={paragraphs.length + (figure ? 2 : 0) > 2 || undefined}>
-      {paragraphs.slice(0, 1).map(part => <p key={part.key} className="fe-drop">{part.text}<Mark n={1} total={notes} /></p>)}
+      {paragraphs.slice(0, 1).map(part => <p key={part.key} className={DROP_CAP.test(part.text) ? 'fe-drop' : undefined}>{part.text}<Mark n={1} total={notes} /></p>)}
       {figure}
       {tail.map((part, index) => <p key={part.key}>{part.label && <b>{part.label}{'\u3000'}</b>}{part.text}
         {index === 0 && <Mark n={Math.min(3, notes)} total={notes} />}

@@ -47,7 +47,7 @@ import { sentimentTags } from '../components/sentimentTags'
 import PaperAbstractDrawer from '../components/PaperAbstractDrawer'
 import { AddPaperToDirectionModal, PaperReviewDrawer } from '../components/PaperInsight'
 import { EvidenceAuditDrawer, EvidenceStrip } from '../components/EvidenceShowcase'
-import { decisionTierMeta, formatDecisionModels, formatEvidenceLocator, SOURCE_DISPLAY_NAMES } from '../components/paperDecisionDisplay'
+import { decisionTierMeta, formatDecisionModels, formatEvidenceLocator, readableMethod, SOURCE_DISPLAY_NAMES } from '../components/paperDecisionDisplay'
 import { buildZoteroExportInit, latestExportByPaper, loadZoteroCollections, zoteroCollectionTree, zoteroExportStatusMeta, zoteroReasonText } from '../components/zoteroDisplay'
 import { newRequestKey } from '../requestKey'
 import type { PageResult, PaperComment, PortalMe, PortalRecommendation, ZoteroExportReceipt } from '../types'
@@ -737,10 +737,10 @@ export default function PortalPapersPage({
                     {directionEvidence}
                   </>}
                   {decision && snapshot ? <>
-                  {(decision.core_method || decision.key_results.length > 0) && <div className="ink-method-grid">
-                    {decision.core_method && <div>
+                  {(readableMethod(decision.core_method) || decision.key_results.length > 0) && <div className="ink-method-grid">
+                    {readableMethod(decision.core_method) && <div>
                       <span className="ink-label">关键方法</span>
-                      <p>{decision.core_method}</p>
+                      <p>{readableMethod(decision.core_method)}</p>
                     </div>}
                     {decision.key_results.length > 0 && <div>
                       <span className="ink-label">关键实验结果</span>
