@@ -193,7 +193,9 @@ span.feed-locator { cursor: default; }
 }
 .fc-tool:hover { background: var(--ink-paper); color: var(--ink-text); }
 .fc-rbody { flex: 1; min-height: 0; padding: 32px 28px 40px; }
-.fc-wrap { max-width: 720px; margin: 0 auto; display: grid; gap: 0; }
+.fc-wrap { max-width: 720px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
+/* Long venues and unbroken Latin words must not widen the reader past its pane. */
+.fc-wrap > * { min-width: 0; }
 .fc-wrap > :is(.ant-alert, .ink-scan, .ink-guide, [role='status']) { margin-bottom: 18px; }
 .fc-reader-empty { min-height: 320px; display: grid; place-items: center; font-size: 44px; color: var(--ink-line); }
 .fc-article { animation: fc-enter .18s ease-out both; }
@@ -361,7 +363,8 @@ span.feed-locator { cursor: default; }
 .fe-byline-links a, .fe-byline-links button { border: 0; background: none; padding: 0; cursor: pointer; font: inherit; color: var(--ink-text); text-decoration: underline; text-decoration-color: var(--fe-hair); text-underline-offset: 3px; }
 .fe-byline-links a:hover, .fe-byline-links button:hover { color: var(--ink-vermilion); }
 .fe-body { font-size: 16px; line-height: 1.8; text-align: justify; hyphens: auto; }
-.fe-body[data-columns] { columns: 2 280px; column-gap: 36px; }
+/* Two columns only when each can hold a comfortable measure; narrower windows read as one column instead of a gappy justified pair. */
+.fe-body[data-columns] { columns: 2 320px; column-gap: 36px; }
 .fe-body p { margin: 0 0 .9em; break-inside: avoid-column; }
 .fe-body p b { font-weight: 700; color: var(--ink-vermilion); font-size: 13px; letter-spacing: .08em; }
 .fe-body > p.fe-drop::first-letter { float: left; font: 700 64px/0.9 var(--ink-serif); color: var(--ink-vermilion); padding: 6px 10px 0 0; }

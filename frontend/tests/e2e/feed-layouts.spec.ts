@@ -248,7 +248,8 @@ test('clarity is the default layout and the sidebar links its tabs', async ({ pa
       const list = document.querySelector('.fc-list')!.getBoundingClientRect()
       const reader = document.querySelector('.fc-reader')!.getBoundingClientRect()
       return { overflowX: document.documentElement.scrollWidth - innerWidth, overflowY: document.documentElement.scrollHeight - innerHeight,
-        sideBySide: reader.left >= list.right - 1, readerRight: reader.right - innerWidth }
+        sideBySide: reader.left >= list.right - 1, readerRight: reader.right - innerWidth,
+        readerOverflow: (b => b.scrollWidth - b.clientWidth)(document.querySelector('.fc-rbody')!) }
     })
     expect(fit.sideBySide, `${width}px list and reader side by side`).toBe(true)
     expect(fit.overflowX, `${width}px horizontal overflow`).toBeLessThanOrEqual(1)
