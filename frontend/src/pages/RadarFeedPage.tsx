@@ -391,6 +391,7 @@ export default function RadarFeedPage() {
         summary: inFlight(latest.status) && paperPhase?.progress !== undefined ? `论文 ${paperPhase.progress}%` : phaseSummary(latest),
         at: formatShortTime(latest.created_at),
         running: inFlight(latest.status),
+        progress: paperPhase?.progress,
         goal: latest.goal,
       } : null,
       openScan: () => { setHistoryPage(1); setSelectedScan(latest?.id); setHistoryOpen(true) },

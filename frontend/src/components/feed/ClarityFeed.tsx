@@ -126,7 +126,7 @@ function PaperRow({ item, selected, feed, onSelect, onMove }: {
     <span className="fc-ring" data-tone={scoreTone(item)} style={{ '--v': score } as CSSProperties}
       aria-label={`匹配分 ${score}`}><i>{score}</i></span>
     <div className="fc-row-main">
-      <div className="fc-row-title">{item.paper.title}</div>
+      <div className="fc-row-title" title={item.paper.title}>{item.paper.title}</div>
       <div className="fc-row-summary">{summaryOf(item)}</div>
       <div className="fc-row-meta">
         <span className="feed-pill" data-tier={evidence.downgraded ? 'warn' : evidence.mustRead ? 'seal' : undefined}>{tierLabel(item)}</span>
@@ -281,6 +281,9 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
         <div className="fc-lh-top"><h2>{mode === 'today' ? '今日推送' : '推送历史'}</h2>
           <span>{mode === 'today' ? today() : chrome.recentDays ? `早于 ${chrome.recentDays} 天` : '全部推送'}</span></div>
         {mode === 'today' && <ScanLineRow chrome={chrome} />}
+        {mode === 'today' && chrome.scanLine?.running && <div className="fc-progress" role="progressbar" aria-label="扫描进度"
+          aria-valuenow={chrome.scanLine.progress} data-indeterminate={chrome.scanLine.progress === undefined || undefined}
+          style={{ '--p': `%` } as CSSProperties}><i /></div>}
         <CommandButton chrome={chrome} onOpen={openPalette} placeholder="检索论文，或告诉雷达本次研究目标…" />
       </header>
       <div className="fc-filters">
@@ -313,9 +316,12 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
             {mode === 'today' && !unreadEmpty && !feed.hasScopedFilter && <Link to="/search">前往主题检索</Link>}
           </Empty></div>
           : <ul className="fc-rows" role="listbox" aria-label="推荐论文">
-            <DayGroups items={items} dateOf={item => item.recommended_at} render={item =>
+            {/* Today's list is one run, as in the design; history groups by delivery day. */}
+            {mode === 'today' ? items.map(item => <PaperRow key={item.id} item={item} selected={item.id === selected?.id} feed={feed}
+              onSelect={() => select(item, true)} onMove={move} />)
+            : <DayGroups items={items} dateOf={item => item.recommended_at} render={item =>
               <PaperRow item={item} selected={item.id === selected?.id} feed={feed}
-                onSelect={() => select(item, true)} onMove={move} />} />
+                onSelect={() => select(item, true)} onMove={move} />} />}
           </ul>}
         {items.length > 0 && <div className="fc-list-foot">
           <span className="feed-muted">共 {feed.total} 篇</span>
@@ -350,7 +356,6 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
       <div className="fc-rbody" key={selected?.id ?? 'empty'}>
         <div className="fc-wrap">
           {chrome.notices}
-          {chrome.scanBar}
           {selected ? <Article item={selected} feed={feed} />
             : !feed.list.isPending && <div className="fc-reader-empty" aria-hidden="true"><RadarChartOutlined /></div>}
         </div>

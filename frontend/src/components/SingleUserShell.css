@@ -1275,7 +1275,9 @@ html[data-radar-motion='reduced'] .ink-scan-sweep { width: 100%; opacity: .6; tr
   gap: 10px; margin: 0 8px 20px; font-size: 15px; font-weight: 600; color: var(--ink-text);
 }
 .radar-shell:is([data-feed-layout='clarity'], [data-feed-layout='edition']) .radar-brand .radar-mark { width: 24px; height: 24px; }
-body:has(.desktop-controls) .radar-shell:is([data-feed-layout='clarity'], [data-feed-layout='edition']) .radar-sidebar { padding-top: 36px; }
+.radar-shell:is([data-feed-layout='clarity'], [data-feed-layout='edition']) .radar-sidebar { scrollbar-gutter: auto; }
+/* The brand sits under the window drag strip, as in the mockup; keep it clickable above the strip. */
+body:has(.desktop-controls) .radar-shell:is([data-feed-layout='clarity'], [data-feed-layout='edition']) .radar-brand { position: relative; z-index: 101; }
 .radar-nav-compact { display: grid; gap: 2px; align-content: start; flex: 1; }
 .radar-sidebar .radar-nav-compact a, .radar-sidebar .radar-settings-bottom {
   display: flex; align-items: center; gap: 10px; min-height: 0; padding: 7px 10px; border-radius: 7px;
@@ -1283,7 +1285,7 @@ body:has(.desktop-controls) .radar-shell:is([data-feed-layout='clarity'], [data-
 }
 .radar-sidebar .radar-nav-compact a:hover, .radar-sidebar .radar-settings-bottom:hover { background: color-mix(in srgb, var(--ink-warm) 70%, transparent); color: var(--ink-text); }
 .radar-sidebar .radar-nav-compact a[aria-current='page'], .radar-sidebar .radar-settings-bottom[aria-current='page'] {
-  background: var(--ink-surface); color: var(--ink-text); font-weight: 500; box-shadow: 0 0 0 1px var(--ink-line);
+  background: var(--ink-surface); color: var(--ink-text); font-weight: 400; box-shadow: 0 0 0 1px var(--ink-line);
 }
 .radar-sidebar .radar-nav-compact .anticon, .radar-sidebar .radar-settings-bottom .anticon { font-size: 15px; }
 .radar-count { margin-left: auto; font: 12px var(--ink-mono); color: var(--ink-vermilion); }
@@ -1300,4 +1302,4 @@ body:has(.desktop-controls) .radar-shell:is([data-feed-layout='clarity'], [data-
   .radar-shell:is([data-feed-layout='clarity'], [data-feed-layout='edition']) .radar-sidebar { flex-direction: row; flex-wrap: wrap; align-items: center; padding: 10px 12px; border-right: 0; border-bottom: 1px solid var(--ink-line); }
   .radar-nav-compact { display: flex; flex-wrap: wrap; flex: 1 1 100%; }
   .radar-nav-label { display: none; }
-}
+}.radar-sidebar .radar-nav-compact { gap: 2px; }

@@ -42,6 +42,8 @@ export interface ScanLine {
   summary: string
   at?: string
   running: boolean
+  /** Paper phase progress while running, 0-100. */
+  progress?: number
   goal?: string
 }
 

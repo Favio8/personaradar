@@ -262,9 +262,10 @@ span.feed-locator { cursor: default; }
   .radar-feed-modern:has(> .fc-app) { display: flex; flex: 1; min-width: 0; min-height: 0; }
   .fc-app { flex: 1; min-height: 0; }
   .fc-items, .fc-rbody { overflow-y: auto; overscroll-behavior: contain; }
-  /* The window drag strip and controls occupy the top 30px of the desktop window. */
-  body:has(.desktop-controls) .fc-rbar { padding-top: 34px; }
-  body:has(.desktop-controls) .fc-lh { padding-top: 38px; }
+  /* The window drag strip (top 28px) stays draggable between controls; toolbar controls sit above it, and the reader bar clears the window buttons. */
+  body:has(.desktop-controls) .fc-rbar { padding-right: 150px; }
+  .radar-workspace:has(> .radar-feed-modern > .fc-app) { animation: none !important; }
+  body:has(.desktop-controls) .fc-rbar :is(a, button, .ant-badge) { position: relative; z-index: 101; }
 }
 @media (max-width: 999px) {
   .fc-app { grid-template-columns: minmax(0, 1fr); border: 1px solid var(--ink-line); border-radius: 12px; overflow: hidden; }
@@ -553,25 +554,30 @@ html[data-radar-shell='paper']:has(.radar-shell[data-feed-layout='clarity']) {
 .fc-palette-schedule .delivery-schedule-summary { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0; padding: 0; border: 0; background: none; font-size: 12px; color: var(--ink-muted); }
 .fc-palette-schedule .delivery-schedule-summary a { display: none; }
 
-/* Narrower windows: the rail folds to icons and the list narrows, so the reader keeps a readable column. */
-@media (max-width: 1279px) and (min-width: 761px) {
-  .radar-shell[data-feed-layout='clarity'] { grid-template-columns: 60px minmax(0, 1fr); }
-  .radar-shell[data-feed-layout='clarity'] .radar-sidebar { padding-inline: 10px; align-items: center; }
-  .radar-shell[data-feed-layout='clarity'] .radar-brand { margin: 0 0 20px; justify-content: center; }
-  .radar-shell[data-feed-layout='clarity'] .radar-brand > span,
-  .radar-shell[data-feed-layout='clarity'] .radar-nav-text,
-  .radar-shell[data-feed-layout='clarity'] .radar-nav-label,
-  .radar-shell[data-feed-layout='clarity'] .radar-status-copy { display: none; }
-  .radar-shell[data-feed-layout='clarity'] .radar-nav-compact { width: 100%; }
-  .radar-shell[data-feed-layout='clarity'] :is(.radar-nav-compact a, .radar-settings-bottom) { position: relative; justify-content: center; padding: 9px 0; }
-  .radar-shell[data-feed-layout='clarity'] .radar-nav-compact .radar-count {
-    position: absolute; top: 2px; right: 2px; margin: 0; min-width: 16px; padding: 0 4px; border-radius: 8px;
-    background: var(--ink-vermilion); color: #fff; font-size: 10px; line-height: 16px; text-align: center;
-  }
-  .radar-shell[data-feed-layout='clarity'] .radar-nav-compact a + .radar-nav-label + a { margin-top: 14px; }
-  .radar-shell[data-feed-layout='clarity'] .radar-sidebar-status { justify-content: center; padding: 10px 0; }
-  .fc-app { grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); }
+/* The Clarity mockup is a fixed three-column grid: 216px rail, 400px list, reader. Narrower windows keep the
+   same structure and labels, shrinking the rail and list in proportion so the reader keeps a readable column. */
+@media (min-width: 761px) {
+  .radar-shell.radar-shell[data-feed-layout='clarity'] { grid-template-columns: clamp(184px, 13.5vw, 216px) minmax(0, 1fr); }
+}
+.fc-app { grid-template-columns: clamp(296px, 25vw, 400px) minmax(0, 1fr); }
+@media (max-width: 1279px) {
   .fc-rbody { padding: 26px 24px 32px; }
   .fc-title { font-size: 26px; }
   .fc-evidence[data-has-crop] { grid-template-columns: 200px minmax(0, 1fr); }
-}@media (max-width: 1279px) { .fc-dock kbd { display: none; } .fc-dock { padding-inline: 20px; } }
+  .fc-lh, .fc-filters { padding-inline: 16px; }
+  .fc-row { padding-inline: 16px; gap: 10px; }
+}
+.fc-progress { height: 2px; margin-top: 8px; border-radius: 2px; background: var(--ink-line); overflow: hidden; }
+.fc-progress i { display: block; height: 100%; width: var(--p); background: var(--ink-indigo); transition: width .4s ease; }
+.fc-progress[data-indeterminate] i { width: 30%; animation: fc-progress 1.4s ease-in-out infinite; }
+@keyframes fc-progress { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+@media (prefers-reduced-motion: reduce) { .fc-progress[data-indeterminate] i { animation: none; width: 100%; opacity: .4; } }@media (max-width: 1279px) { .fc-dock kbd { display: none; } .fc-dock { padding-inline: 20px; } }
+
+/* ---------- Clarity: final pass against the mockup's measurements ---------- */
+.fc-row-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.fc-app .ant-btn-default { background: var(--ink-surface); }.fc-lh-top h2 { line-height: 29px; }
+.fc-lh-scan { margin-top: 6px; }
+.fc-lh .fc-command { height: 38px; margin: 12px 0 4px; }
+.fc-dock .ant-btn { height: 36px; }
+.fc-rbar { flex-wrap: nowrap; white-space: nowrap; }
+@media (max-width: 1279px) { .fc-rbar .fc-keys { display: none; } .fc-rbar { gap: 2px; padding-left: 20px; } .fc-tool { padding: 5px 7px; } }
