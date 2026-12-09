@@ -1,0 +1,154 @@
+from __future__ import annotations
+
+import io
+import time
+from datetime import UTC, datetime
+
+import httpx
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+from app.core.config import Settings
+from app.db.models import Paper
+from app.services import paper_documents
+
+
+def _make_pdf(title: str) -> bytes:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+    )
+    stream = DecodedStreamObject()
+    escaped = title.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream.set_data(f"BT /F1 12 Tf 1 0 0 1 72 720 Tm ({escaped}) Tj ET".encode("ascii"))
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def test_fetch_fulltext_discovers_pdf_from_doi_landing_page_and_fallback_href(monkeypatch) -> None:
+    title = "Comparative performance and safety of three large language models"
+    pdf_bytes = _make_pdf(title)
+    landing_html = (
+        b"<html><head>"
+        b'<meta name="citation_pdf_url" '
+        b'content="https://link.springer.com/content/pdf/10.1186/s12887-026-07949-2.pdf"/>'
+        b"</head><body>"
+        b'<a href="/content/pdf/10.1186/s12887-026-07949-2_reference.pdf">Download PDF</a>'
+        b"</body></html>"
+    )
+
+    calls: list[str] = []
+
+    def fake_fetch(url: str, settings: Settings, deadline: float) -> tuple[bytes, str, str]:
+        calls.append(url)
+        if url == "https://doi.org/10.1186/s12887-026-07949-2":
+            return (
+                landing_html,
+                "text/html; charset=utf-8",
+                "https://link.springer.com/article/10.1186/s12887-026-07949-2",
+            )
+        if url == "https://link.springer.com/content/pdf/10.1186/s12887-026-07949-2.pdf":
+            req = httpx.Request("GET", url)
+            resp = httpx.Response(404, request=req)
+            raise httpx.HTTPStatusError("404", request=req, response=resp)
+        if url == "https://link.springer.com/content/pdf/10.1186/s12887-026-07949-2_reference.pdf":
+            return pdf_bytes, "application/pdf", url
+        raise AssertionError(f"unexpected url: {url}")
+
+    monkeypatch.setattr(paper_documents, "fetch_bytes", fake_fetch)
+    paper = Paper(
+        source="crossref",
+        external_id="10.1186/s12887-026-07949-2",
+        doi="10.1186/s12887-026-07949-2",
+        title=title,
+        abstract="Abstract",
+        url="https://doi.org/10.1186/s12887-026-07949-2",
+        pdf_url="",
+        published_at=datetime.now(UTC),
+    )
+    settings = Settings(_env_file=None, paper_review_vision_enabled=True)
+    doc = paper_documents.fetch_fulltext(paper, settings, time.monotonic() + 20, pdf_only=True)
+    assert doc.mime == "application/pdf"
+    assert doc.url.endswith("_reference.pdf")
+    assert len(calls) == 3
+
+
+def test_fetch_fulltext_discovers_citation_pdf_url_from_researchsquare(monkeypatch) -> None:
+    title = "Remember What Matters Utility Aware Adaptive Memory Management"
+    pdf_bytes = _make_pdf(title)
+    landing_html = (
+        b'<html><head><meta name="citation_pdf_url" '
+        b'content="https://www.researchsquare.com/article/rs-11870850/latest.pdf"/></head></html>'
+    )
+
+    def fake_fetch(url: str, settings: Settings, deadline: float) -> tuple[bytes, str, str]:
+        if url == "https://doi.org/10.21203/rs.3.rs-11870850/v1":
+            return (
+                landing_html,
+                "text/html; charset=utf-8",
+                "https://www.researchsquare.com/article/rs-11870850/v1",
+            )
+        if url == "https://www.researchsquare.com/article/rs-11870850/latest.pdf":
+            return pdf_bytes, "application/pdf", url
+        raise AssertionError(f"unexpected url: {url}")
+
+    monkeypatch.setattr(paper_documents, "fetch_bytes", fake_fetch)
+    paper = Paper(
+        source="crossref",
+        external_id="10.21203/rs.3.rs-11870850/v1",
+        doi="10.21203/rs.3.rs-11870850/v1",
+        title=title,
+        abstract="Abstract",
+        url="https://doi.org/10.21203/rs.3.rs-11870850/v1",
+        pdf_url="",
+        published_at=datetime.now(UTC),
+    )
+    settings = Settings(_env_file=None, paper_review_vision_enabled=True)
+    doc = paper_documents.fetch_fulltext(paper, settings, time.monotonic() + 20, pdf_only=True)
+    assert doc.mime == "application/pdf"
+    assert doc.url == "https://www.researchsquare.com/article/rs-11870850/latest.pdf"
+
+
+def test_fetch_fulltext_falls_back_to_oa_resolver_when_landing_blocked(monkeypatch) -> None:
+    title = "Open Access Fallback Paper on Memory Augmented Agents"
+    pdf_bytes = _make_pdf(title)
+
+    def fake_fetch(url: str, settings: Settings, deadline: float) -> tuple[bytes, str, str]:
+        if url == "https://doi.org/10.1234/oa-test":
+            raise paper_documents.FulltextUnavailable("access_restricted", "全文访问受限")
+        if url.startswith("https://api.openalex.org/works/"):
+            return (
+                b'{"best_oa_location":{"pdf_url":"https://repo.example.org/oa-test.pdf"}}',
+                "application/json",
+                url,
+            )
+        if url == "https://repo.example.org/oa-test.pdf":
+            return pdf_bytes, "application/pdf", url
+        raise AssertionError(f"unexpected url: {url}")
+
+    monkeypatch.setattr(paper_documents, "fetch_bytes", fake_fetch)
+    paper = Paper(
+        source="crossref",
+        external_id="10.1234/oa-test",
+        doi="10.1234/oa-test",
+        title=title,
+        abstract="Abstract",
+        url="https://doi.org/10.1234/oa-test",
+        pdf_url="",
+        published_at=datetime.now(UTC),
+    )
+    settings = Settings(_env_file=None, paper_review_vision_enabled=True)
+    doc = paper_documents.fetch_fulltext(paper, settings, time.monotonic() + 20, pdf_only=True)
+    assert doc.mime == "application/pdf"
+    assert doc.url == "https://repo.example.org/oa-test.pdf"
+

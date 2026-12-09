@@ -216,9 +216,7 @@ def get_settings_payload(
     same = _same_library(pref, client)
     return {
         "mode": settings.zotero_mode,
-        "library_id": _client(settings, pref).library_id
-        if settings.zotero_mode != "disabled"
-        else "",
+        "library_id": client.library_id if settings.zotero_mode != "disabled" else "",
         "default_collection_key": (
             (pref.default_collection_key if pref else None)
             or settings.zotero_default_collection_key

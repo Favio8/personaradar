@@ -41,6 +41,8 @@ _PROXY_DEFAULT_PORTS = {
     "socks5h": 1080,
 }
 _MAX_ERROR_BODY_BYTES = 64 * 1024
+# RFC 2544 benchmarking range, commonly used by Clash/Mihomo fake-ip DNS.
+_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
 
 
 class UnsafeUrlError(ValueError):
@@ -70,7 +72,7 @@ def _parse_ipv4_part(part: str) -> int | None:
 
 
 def parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    cleaned = host.strip().strip("[]")
+    cleaned = host.strip().strip("[]").rstrip(".")
     if not cleaned:
         return None
     try:
@@ -160,13 +162,9 @@ def safe_article_url(url: str) -> str | None:
     return raw.replace("\\", "").replace("(", "%28").replace(")", "%29")
 
 
-def assert_public_http_shape(url: str) -> str:
-    """Validate a public URL without local DNS resolution.
-
-    Used before handing a URL to a self-hosted scraper running on its own
-    network. The scraper must not receive localhost, private IP literals,
-    internal names or single-label Docker service names.
-    """
+def _validate_public_http_base(
+    url: str, *, blocked_message: str
+) -> tuple[str, str, str, int | None, ipaddress.IPv4Address | ipaddress.IPv6Address | None]:
     raw = (url or "").strip()
     if not raw or len(raw) > 2048:
         raise UnsafeUrlError("地址为空或过长")
@@ -189,58 +187,68 @@ def assert_public_http_shape(url: str) -> str:
     if port == 0:
         raise UnsafeUrlError("不允许访问该端口")
     if _host_is_blocked_name(host):
-        raise UnsafeUrlError("不允许抓取内网或本机地址")
+        raise UnsafeUrlError(blocked_message)
     literal = parse_ip_literal(host)
+    if literal is not None and is_blocked_ip(literal):
+        raise UnsafeUrlError(blocked_message)
+    return raw, parsed.scheme, host, port, literal
+
+
+def assert_public_http_shape(url: str) -> str:
+    """Validate a public URL without local DNS resolution.
+
+    Used before handing a URL to a self-hosted scraper running on its own
+    network. The scraper must not receive localhost, private IP literals,
+    internal names or single-label Docker service names.
+    """
+    raw, _, host, _, literal = _validate_public_http_base(
+        url, blocked_message="不允许抓取内网或本机地址"
+    )
     if literal is not None:
-        if is_blocked_ip(literal):
-            raise UnsafeUrlError("不允许抓取内网或本机地址")
         return raw
     if "." not in _hostname(host):
         raise UnsafeUrlError("不允许抓取内网或单标签主机名")
     return raw
 
 
-def assert_public_http_url(url: str, *, resolve: bool = True) -> str:
-    raw = (url or "").strip()
-    if not raw or len(raw) > 2048:
-        raise UnsafeUrlError("地址为空或过长")
-    if "\\" in raw or any(
-        ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw
-    ):
-        raise UnsafeUrlError("地址包含非法字符")
-    parsed = urlparse(raw)
-    if parsed.scheme not in {"http", "https"}:
-        raise UnsafeUrlError("只允许 http 或 https 地址")
-    if parsed.username or parsed.password:
-        raise UnsafeUrlError("不允许带用户名或密码的地址")
-    host = parsed.hostname
-    if not host:
-        raise UnsafeUrlError("地址缺少主机名")
-    try:
-        parsed_port = parsed.port
-    except ValueError as exc:
-        raise UnsafeUrlError("端口不合法") from exc
-    if parsed_port == 0:
-        raise UnsafeUrlError("不允许访问该端口")
-    if _host_is_blocked_name(host):
-        raise UnsafeUrlError("不允许订阅内网或本机地址")
-    literal = parse_ip_literal(host)
-    if literal is not None:
-        if is_blocked_ip(literal):
-            raise UnsafeUrlError("不允许订阅内网或本机地址")
+def _is_fake_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    canonical = _canonical_ip(ip)
+    return isinstance(canonical, ipaddress.IPv4Address) and canonical in _FAKE_IP_NETWORK
+
+
+def assert_public_http_url(
+    url: str,
+    *,
+    resolve: bool = True,
+    proxy_url: str | None = None,
+    trust_env: bool = True,
+) -> str:
+    raw, scheme, host, parsed_port, literal = _validate_public_http_base(
+        url, blocked_message="不允许订阅内网或本机地址"
+    )
+    if literal is not None or not resolve:
         return raw
-    if not resolve:
-        return raw
-    port = parsed_port or (443 if parsed.scheme == "https" else 80)
+    using_proxy = bool(
+        _active_proxy_urls(scheme, host, proxy_url=proxy_url, trust_env=trust_env)
+    )
+    if using_proxy and "." not in _hostname(host):
+        raise UnsafeUrlError("不允许抓取内网或单标签主机名")
+    port = parsed_port or (443 if scheme == "https" else 80)
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError as exc:
+        if using_proxy:
+            return raw
         raise UnsafeUrlError("无法解析该主机名") from exc
     if not infos:
+        if using_proxy:
+            return raw
         raise UnsafeUrlError("无法解析该主机名")
     for info in infos:
         sockaddr = info[4]
         ip = ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0])
+        if using_proxy and _is_fake_ip(ip):
+            continue
         if is_blocked_ip(ip):
             raise UnsafeUrlError("不允许订阅内网或本机地址")
     return raw
@@ -291,6 +299,27 @@ def _host_bypasses_proxy(host: str, no_proxy: str) -> bool:
     return False
 
 
+def _active_proxy_urls(
+    scheme: str = "",
+    host: str = "",
+    *,
+    proxy_url: str | None = None,
+    trust_env: bool = True,
+) -> list[str]:
+    if proxy_url:
+        return [proxy_url]
+    if not trust_env:
+        return []
+    proxies = urllib.request.getproxies()
+    if host and _host_bypasses_proxy(host, proxies.get("no", "")):
+        return []
+    scheme_key = scheme.lower()
+    if scheme_key in {"http", "https"}:
+        active = proxies.get(scheme_key) or proxies.get("all")
+        return [active] if active else []
+    return [proxies[key] for key in ("http", "https", "all") if proxies.get(key)]
+
+
 def _proxy_endpoints(
     scheme: str = "",
     host: str = "",
@@ -304,24 +333,9 @@ def _proxy_endpoints(
     loopback proxy allowlist to hit unrelated local services such as Ollama,
     PostgreSQL or Redis on other localhost ports.
     """
-    if proxy_url:
-        proxy_urls = [proxy_url]
-    elif not trust_env:
+    proxy_urls = _active_proxy_urls(scheme, host, proxy_url=proxy_url, trust_env=trust_env)
+    if not proxy_urls:
         return set()
-    else:
-        proxies = urllib.request.getproxies()
-        if host and _host_bypasses_proxy(host, proxies.get("no", "")):
-            return set()
-        scheme_key = scheme.lower()
-        if scheme_key in {"http", "https"}:
-            active = proxies.get(scheme_key) or proxies.get("all")
-            proxy_urls = [active] if active else []
-        else:
-            proxy_urls = [
-                proxies[key]
-                for key in ("http", "https", "all")
-                if proxies.get(key)
-            ]
 
     endpoints: set[tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, int]] = set()
     for raw_proxy in proxy_urls:

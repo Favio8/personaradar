@@ -371,7 +371,7 @@ def public_fetch(runtime: SearchRuntime, url: str) -> tuple[bytes, str]:
                 raise SourceFailure("文档超过获取预算")
             if (urlsplit(url).hostname or "").lower() == "aihot.news":
                 raise SourceFailure("AIHOT 只通过公开摘要 API 读取")
-            assert_public_http_url(url)
+            assert_public_http_url(url, resolve=True, proxy_url=proxy, trust_env=False)
             with client.stream(
                 "GET",
                 url,

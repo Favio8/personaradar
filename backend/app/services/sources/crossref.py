@@ -12,8 +12,22 @@ from app.services.sources.base import PaperCandidate, PaperSource
 
 logger = logging.getLogger(__name__)
 
-_SEARCH_SELECT = "DOI,title,author,abstract,container-title,issued,URL,type"
+_SEARCH_SELECT = "DOI,title,author,abstract,container-title,issued,URL,type,link"
 _RETRYABLE_STATUSES = {429, 502, 503, 504}
+
+
+def _extract_crossref_pdf_url(item: dict[str, object]) -> str:
+    links = item.get("link")
+    if not isinstance(links, list):
+        return ""
+    for link in links:
+        if not isinstance(link, dict):
+            continue
+        content_type = str(link.get("content-type") or "").casefold()
+        url = str(link.get("URL") or "").strip()
+        if url and "pdf" in content_type:
+            return url
+    return ""
 
 
 class CrossrefSource(PaperSource):
@@ -98,6 +112,7 @@ class CrossrefSource(PaperSource):
             authors=authors,
             abstract=re.sub(r"<[^>]+>", " ", str(item.get("abstract") or "")),
             url=str(item.get("URL") or f"https://doi.org/{doi}"),
+            pdf_url=_extract_crossref_pdf_url(item),
             published_at=self._issued_date(item.get("issued")),
             raw={"venue": str(venue[0]) if venue else ""},
         )
@@ -188,6 +203,7 @@ class CrossrefSource(PaperSource):
                     authors=authors,
                     abstract=abstract,
                     url=str(item.get("URL") or f"https://doi.org/{doi}"),
+                    pdf_url=_extract_crossref_pdf_url(item),
                     doi=doi,
                     categories=[],
                     published_at=published_at,

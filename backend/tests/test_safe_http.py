@@ -102,6 +102,7 @@ def test_fetch_does_not_follow_redirect_to_loopback(monkeypatch: Any) -> None:
 def test_fake_ip_dns_still_rejected(monkeypatch: Any) -> None:
     import pytest
 
+    monkeypatch.setattr("app.services.safe_http.urllib.request.getproxies", lambda: {})
     monkeypatch.setattr(
         "app.services.safe_http.socket.getaddrinfo",
         lambda *_a, **_kw: [
@@ -305,3 +306,85 @@ def test_fetch_returns_decoded_gzip_body(monkeypatch: Any) -> None:
     )
     response = fetch_public_http("https://example.com/rss", headers={}, timeout=5)
     assert response.content == b"<rss/>"
+
+
+def test_proxy_allows_unresolvable_and_fake_ip_public_hosts_while_blocking_ssrf(
+    monkeypatch: Any,
+) -> None:
+    monkeypatch.setattr(
+        "app.services.safe_http.urllib.request.getproxies",
+        lambda: {"https": "http://127.0.0.1:7890", "http": "http://127.0.0.1:7890"},
+    )
+    # Local DNS cannot resolve host (only reachable via proxy).
+    monkeypatch.setattr(
+        "app.services.safe_http.socket.getaddrinfo",
+        lambda *_a, **_kw: (_ for _ in ()).throw(socket.gaierror("No such host")),
+    )
+    assert (
+        assert_public_http_url("https://ijarsct.co.in/Paper40915.pdf", resolve=True)
+        == "https://ijarsct.co.in/Paper40915.pdf"
+    )
+
+    # Clash fake-IP DNS response (198.18.0.0/15) must not block proxied public hosts.
+    monkeypatch.setattr(
+        "app.services.safe_http.socket.getaddrinfo",
+        lambda *_a, **_kw: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.42", 443)),
+        ],
+    )
+    assert (
+        assert_public_http_url("https://ijarsct.co.in/Paper40915.pdf", resolve=True)
+        == "https://ijarsct.co.in/Paper40915.pdf"
+    )
+
+    # Literal private/loopback/fake-IP, localhost, internal suffixes, and single-label hosts
+    # MUST still be blocked even when a proxy is active.
+    for blocked in (
+        "http://127.0.0.1/secret",
+        "http://127.0.0.1./secret",
+        "http://localhost:11434/api/tags",
+        "http://10.0.0.1/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://198.18.0.42/secret",
+        "http://redis:6379/",
+        "http://postgres/",
+        "http://metadata.google.internal/",
+    ):
+        with pytest.raises(UnsafeUrlError):
+            assert_public_http_url(blocked, resolve=True)
+
+    # When NO_PROXY bypasses the proxy for a host, local DNS resolution is still enforced.
+    monkeypatch.setattr(
+        "app.services.safe_http.urllib.request.getproxies",
+        lambda: {
+            "https": "http://127.0.0.1:7890",
+            "no": "ijarsct.co.in",
+        },
+    )
+    with pytest.raises(UnsafeUrlError):
+        assert_public_http_url("https://ijarsct.co.in/Paper40915.pdf", resolve=True)
+
+
+def test_proxy_redirect_chain_blocks_internal_hop(monkeypatch: Any) -> None:
+    monkeypatch.setattr(
+        "app.services.safe_http.urllib.request.getproxies",
+        lambda: {"https": "http://127.0.0.1:7890", "http": "http://127.0.0.1:7890"},
+    )
+    monkeypatch.setattr(
+        "app.services.safe_http.socket.getaddrinfo",
+        lambda *_a, **_kw: (_ for _ in ()).throw(socket.gaierror("No such host")),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "doi.org":
+            return httpx.Response(
+                302,
+                headers={"location": "http://redis:6379/secret"},
+                request=request,
+                extensions={"network_stream": _Peer("127.0.0.1", 7890)},
+            )
+        raise AssertionError(f"must not fetch {request.url}")
+
+    use_mock_http(monkeypatch, handler)
+    with pytest.raises(UnsafeUrlError):
+        fetch_public_http("https://doi.org/10.48175/ijarsct-40915", headers={}, timeout=5)

@@ -590,6 +590,71 @@ def test_pdf_upload_rejects_an_unrelated_target():
     assert target.uploads == 0
 
 
+def test_pdf_upload_accepts_zotero_attachment_proxy_and_exists_response():
+    # Official Zotero CN attachment proxy host (files.zotero.net) must be accepted in web mode.
+    target = PdfLibrary("web")
+    target.replace_url = "https://files.zotero.net/eyJleHBpcmVzIjoxfQ/deadbeef/upload-test"
+    client = ZoteroClient(config("web"), http_client=http_client(target))
+    body = b"%PDF-1.7\nsynthetic"
+    checksum = hashlib.md5(body, usedforsecurity=False).hexdigest()
+    key = client.ensure_pdf_attachment(
+        parent_item_key="PARENT",
+        source_url="https://arxiv.org/pdf/2612.12493.pdf",
+        write_token="p1",
+    )
+    client.upload_pdf(key=key, parent_item_key="PARENT", body=body, checksum=checksum)
+    assert target.uploads == 1
+
+    # Server returning {"exists": 1} skips binary upload and passes readback.
+    exists_calls = 0
+
+    def exists_handler(req: httpx.Request) -> httpx.Response:
+        nonlocal exists_calls
+        if req.method == "POST" and req.url.path.endswith("/file"):
+            exists_calls += 1
+            return httpx.Response(200, json={"exists": 1})
+        if req.method == "GET" and req.url.path.endswith("/items/EXISTPDF"):
+            return httpx.Response(
+                200,
+                json={
+                    "key": "EXISTPDF",
+                    "version": 5,
+                    "data": {
+                        "itemType": "attachment",
+                        "parentItem": "PARENT",
+                        "linkMode": "imported_url",
+                        "contentType": "application/pdf",
+                        "md5": checksum if exists_calls > 0 else "",
+                    },
+                },
+            )
+        raise AssertionError(f"unexpected request {req.method} {req.url}")
+
+    exists_client = ZoteroClient(config("web"), http_client=http_client(exists_handler))
+    exists_client.upload_pdf(key="EXISTPDF", parent_item_key="PARENT", body=body, checksum=checksum)
+    assert exists_calls == 1
+
+    # Arbitrary non-Zotero hosts and non-HTTPS schemes must still be rejected.
+    for bad in (
+        "https://evil.example/upload-test",
+        "http://files.zotero.net/payload/sig/upload-test",
+        "https://files.zotero.net:8443/payload/sig/upload-test",
+        "https://user:pass@files.zotero.net/payload/sig/upload-test",
+    ):
+        bad_target = PdfLibrary("web")
+        bad_target.replace_url = bad
+        bad_client = ZoteroClient(config("web"), http_client=http_client(bad_target))
+        bad_key = bad_client.ensure_pdf_attachment(
+            parent_item_key="PARENT", source_url="", write_token="bad",
+        )
+        with pytest.raises(ZoteroClientError, match="有效的 PDF 上传地址"):
+            bad_client.upload_pdf(
+                key=bad_key, parent_item_key="PARENT", body=body, checksum=checksum,
+            )
+        assert bad_target.uploads == 0
+
+
+
 def test_pdf_only_retry_preserves_already_written_notes(session, paper, monkeypatch):
     settings = config("web")
     remote = PdfLibrary("web")

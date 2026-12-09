@@ -11,8 +11,9 @@ from app.schemas.llm import EvidenceItem
 from app.services.paper_documents import PDFIUM_LOCK
 
 _TABLE = re.compile(r"^\s*(?:table\s*|表\s*)([\d]+[a-z]?)(?=\W|$)", re.I)
-_CAPTION = re.compile(r"^\s*(?:table\s*|表\s*)([\d]+[a-z]?)\s*[:.：]", re.I)
-_VALUE = re.compile(r"[+\-−]?\d[\d.,]*(?:\s*(?:%|ms|s|×|x|±\s*\d[\d.]*))?", re.I)
+_CAPTION = re.compile(r"^\s*(?:table\s*|表\s*)([\d]+[a-z]?)\s*[:.：—–]", re.I)
+_VALUE = re.compile(r"[+\-−–]?\d[\d.,]*(?:\s*(?:%|ms|s|×|x|±\s*\d[\d.]*))?", re.I)
+_ROW_MARKER_RE = re.compile(r"(?:\s*\[\d+(?:\s*,\s*\d+)*\]|\s*[*†‡§★]+)+\s*$")
 
 
 @dataclass(frozen=True)
@@ -75,14 +76,18 @@ def _rows(page: Any) -> list[list[Cell]]:
 
 
 def _aligned(cell: Cell, headings: list[Cell], *, max_distance: float | None) -> Cell | None:
-    neighbors = sorted(headings, key=lambda item: abs(item.center - cell.center))
+    def _dist(heading: Cell) -> float:
+        return abs(heading.center - cell.center)
+
+    neighbors = sorted(headings, key=_dist)
     if not neighbors:
         return None
     closest = neighbors[0]
-    distance = abs(closest.center - cell.center)
-    if max_distance is not None and distance > max_distance:
+    distance = _dist(closest)
+    overlaps = max(cell.left, closest.left) <= min(cell.right, closest.right) + 4
+    if max_distance is not None and distance > max_distance and not overlaps:
         return None
-    if len(neighbors) > 1 and abs(neighbors[1].center - cell.center) - distance < 2:
+    if len(neighbors) > 1 and _dist(neighbors[1]) - distance < 2:
         return None
     return closest
 
@@ -124,7 +129,7 @@ def _column_for(
         headings = table[index]
         if len(headings) < 2 or any(_VALUE.fullmatch(h.text) for h in headings):
             continue
-        col = _aligned(cell, headings, max_distance=14)
+        col = _aligned(cell, headings, max_distance=22)
         if col is not None and _tokens(col.text):
             return index, col
     return None
@@ -143,7 +148,11 @@ def _metric_name(
 
 
 def _row_name(cell: Cell) -> str:
-    return re.sub(r"\s*\[\d+(?:\s*,\s*\d+)*\]\s*$", "", cell.text)
+    return _ROW_MARKER_RE.sub("", cell.text).strip()
+
+
+def _normalize_numeric(text: str) -> str:
+    return re.sub(r"\s", "", text).replace("−", "-").replace("–", "-").casefold()
 
 
 def bind_cell(item: EvidenceItem, rows: list[list[Cell]]) -> str | None:
@@ -156,14 +165,17 @@ def bind_cell(item: EvidenceItem, rows: list[list[Cell]]) -> str | None:
     expected = _tokens(metric)
     if not expected:
         return None
+    expected_row = _tokens(_ROW_MARKER_RE.sub("", row_name))
+    if not expected_row:
+        return None
     matches: list[str] = []
+    numeric = _normalize_numeric(value)
     for index, row in enumerate(table):
         label = _row_name(row[0])
-        if _tokens(label) != _tokens(row_name):
+        if _tokens(label) != expected_row:
             continue
-        numeric = re.sub(r"\s", "", value).casefold()
         readings = [
-            cell for cell in row[1:] if re.sub(r"\s", "", cell.text).casefold() == numeric
+            cell for cell in row[1:] if _normalize_numeric(cell.text) == numeric
         ]
         for cell in readings:
             header = _column_for(table, index, cell)
@@ -273,26 +285,12 @@ def focused_table_crop(
     return crop, (locator, row_name, metric)
 
 
-def table_crop(body: bytes, number: int, table: str) -> tuple[float, float, float, float] | None:
-    """Find a caption-above table region inside the current visible page box."""
-    with PDFIUM_LOCK:
-        try:
-            pdf = pdfium.PdfDocument(body)
-        except pdfium.PdfiumError:
-            return None
-        with pdf:
-            if not 1 <= number <= len(pdf):
-                return None
-            page = pdf[number - 1]
-            try:
-                if page.get_rotation():
-                    return None
-                rows = _rows(page)
-                left, bottom, right, top = page.get_bbox()
-            except pdfium.PdfiumError:
-                return None
-            finally:
-                page.close()
+def _crop_from_rows(
+    rows: list[list[Cell]],
+    bbox: tuple[float, float, float, float],
+    table: str,
+) -> tuple[float, float, float, float] | None:
+    left, bottom, right, top = bbox
     captions = [
         index for index, row in enumerate(rows)
         if (label := _CAPTION.match(row[0].text)) and label[1].casefold() == table.casefold()
@@ -317,6 +315,60 @@ def table_crop(body: bytes, number: int, table: str) -> tuple[float, float, floa
         max(0, right - max(cell.right for cell in cells) - 5),
         max(0, top - max(cell.top for cell in cells) - 5),
     )
+
+
+def _page_rows_and_bbox(
+    body: bytes, number: int
+) -> tuple[list[list[Cell]], tuple[float, float, float, float]] | None:
+    with PDFIUM_LOCK:
+        try:
+            pdf = pdfium.PdfDocument(body)
+        except pdfium.PdfiumError:
+            return None
+        with pdf:
+            if not 1 <= number <= len(pdf):
+                return None
+            page = pdf[number - 1]
+            try:
+                if page.get_rotation():
+                    return None
+                return _rows(page), page.get_bbox()
+            except pdfium.PdfiumError:
+                return None
+            finally:
+                page.close()
+
+
+def table_crop(body: bytes, number: int, table: str) -> tuple[float, float, float, float] | None:
+    """Find a caption-above table region inside the current visible page box."""
+    loaded = _page_rows_and_bbox(body, number)
+    if loaded is None:
+        return None
+    rows, bbox = loaded
+    return _crop_from_rows(rows, bbox, table)
+
+
+def page_table_crops(
+    body: bytes, number: int
+) -> list[tuple[str, tuple[float, float, float, float]]]:
+    """Detect all captioned data tables on a page and return (label, crop_box) pairs."""
+    loaded = _page_rows_and_bbox(body, number)
+    if loaded is None:
+        return []
+    rows, bbox = loaded
+    labels = list(
+        dict.fromkeys(
+            match[1]
+            for row in rows
+            if (match := _CAPTION.match(row[0].text))
+        )
+    )
+    results: list[tuple[str, tuple[float, float, float, float]]] = []
+    for label in labels:
+        crop = _crop_from_rows(rows, bbox, label)
+        if crop is not None:
+            results.append((label, crop))
+    return results
 
 
 def corroborate_table_cells(body: bytes, items: list[EvidenceItem]) -> list[EvidenceItem]:

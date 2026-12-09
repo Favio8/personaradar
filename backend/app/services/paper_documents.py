@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import io
+import json
 import re
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -64,27 +67,218 @@ def observed_urls(text: str) -> list[str]:
     return list(dict.fromkeys(url for url in urls if safe_article_url(url)))
 
 
+_PDF_META_NAMES = {
+    "citation_pdf_url",
+    "bepress_citation_pdf_url",
+    "eprints.document_url",
+}
+_DEPRIORITIZED_PDF_TOKENS = (
+    "supplementary",
+    "supplement",
+    "appendix",
+    "privacy",
+    "terms",
+    "license",
+    "cookie",
+    "corrigendum",
+    "erratum",
+    "editorial",
+)
+
+
+class _HtmlPdfDiscoverer(HTMLParser):
+    def __init__(self, base: str) -> None:
+        super().__init__()
+        self.base = base
+        self.meta_urls: list[str] = []
+        self.anchor_urls: list[tuple[str, str]] = []
+        self._current_href: str | None = None
+        self._current_hint: list[str] = []
+
+    def _clean(self, raw: str | None) -> str | None:
+        value = (raw or "").strip()
+        if not value:
+            return None
+        return safe_article_url(urljoin(self.base, value))
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lower = tag.lower()
+        values = {k.lower(): (v or "") for k, v in attrs}
+        if lower == "meta":
+            name = values.get("name", "").strip().casefold()
+            if name in _PDF_META_NAMES:
+                url = self._clean(values.get("content"))
+                if url:
+                    self.meta_urls.append(url)
+        elif lower == "link":
+            rel = values.get("rel", "").casefold()
+            link_type = values.get("type", "").casefold()
+            if "alternate" in rel and "pdf" in link_type:
+                url = self._clean(values.get("href"))
+                if url:
+                    self.meta_urls.append(url)
+        elif lower == "a" and values.get("href"):
+            url = self._clean(values.get("href"))
+            if url:
+                self._current_href = url
+                self._current_hint = [
+                    values.get("title", ""),
+                    values.get("aria-label", ""),
+                    values.get("data-track-action", ""),
+                    values.get("class", ""),
+                ]
+
+    def handle_data(self, data: str) -> None:
+        if self._current_href is not None and len(self._current_hint) < 12:
+            self._current_hint.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "a" and self._current_href is not None:
+            self.anchor_urls.append((self._current_href, " ".join(self._current_hint)))
+            self._current_href = None
+            self._current_hint = []
+
+
+def discover_html_pdf_urls(html: str, base_url: str, *, doi: str = "") -> list[str]:
+    """Extract likely full-text PDF links from an article landing page."""
+    parser = _HtmlPdfDiscoverer(base_url)
+    with contextlib.suppress(Exception):
+        parser.feed(html[:400_000])
+    doi_slug = doi.strip().casefold()
+    doi_tail = doi_slug.rsplit("/", 1)[-1] if "/" in doi_slug else doi_slug
+    scored: list[tuple[int, int, str]] = []
+    seen: set[str] = set()
+    for idx, url in enumerate(parser.meta_urls):
+        if url not in seen:
+            seen.add(url)
+            scored.append((0, idx, url))
+    for idx, (url, hint) in enumerate(parser.anchor_urls):
+        if url in seen:
+            continue
+        parsed = urlsplit(url)
+        path_lower = parsed.path.casefold()
+        hint_lower = hint.casefold()
+        looks_like_pdf = (
+            path_lower.endswith(".pdf")
+            or "/pdf/" in path_lower
+            or "/content/pdf/" in path_lower
+            or ("pdf" in path_lower and ("download" in path_lower or "article" in path_lower))
+            or ("download pdf" in hint_lower)
+        )
+        if not looks_like_pdf:
+            continue
+        seen.add(url)
+        deprioritized = any(
+            token in path_lower or token in hint_lower for token in _DEPRIORITIZED_PDF_TOKENS
+        )
+        matches_doi = bool(doi_tail and len(doi_tail) >= 4 and doi_tail in path_lower)
+        priority = 3 if deprioritized else (1 if matches_doi or "download pdf" in hint_lower else 2)
+        scored.append((priority, idx, url))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [url for _, _, url in scored[:6]]
+
+
+def _extract_doi(paper: Paper) -> str:
+    raw_doi = (paper.doi or "").strip()
+    if raw_doi:
+        return re.sub(r"^https?://(?:dx\.)?doi\.org/", "", raw_doi, flags=re.I).strip()
+    for candidate in (paper.url or "", paper.external_id if paper.source == "crossref" else ""):
+        match = re.search(r"(?:doi\.org/|^)(10\.\d{4,9}/\S+)", candidate.strip(), re.I)
+        if match:
+            return match.group(1).rstrip(".,;)")
+    return ""
+
+
+def _discover_oa_pdf_urls(doi: str, settings: Settings, deadline: float) -> list[str]:
+    """Query bounded open-access resolvers (OpenAlex, Unpaywall, Crossref) for a DOI PDF."""
+    if not doi or deadline - time.monotonic() < 2.0:
+        return []
+    encoded = quote(doi, safe="")
+    mailto = quote(settings.crossref_mailto or "radar@example.com", safe="@.")
+    endpoints = (
+        ("openalex", f"https://api.openalex.org/works/https://doi.org/{encoded}"),
+        ("unpaywall", f"https://api.unpaywall.org/v2/{encoded}?email={mailto}"),
+        ("crossref", f"https://api.crossref.org/works/{encoded}"),
+    )
+    found: list[str] = []
+    for kind, endpoint in endpoints:
+        sub_deadline = min(deadline, time.monotonic() + 5.0)
+        if sub_deadline - time.monotonic() < 1.0:
+            break
+        try:
+            body, _, _ = fetch_bytes(endpoint, settings, sub_deadline)
+            payload = json.loads(body.decode("utf-8", "replace"))
+        except Exception:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        raw_candidates: list[Any] = []
+        if kind == "openalex":
+            best = payload.get("best_oa_location")
+            primary = payload.get("primary_location")
+            if isinstance(best, dict):
+                raw_candidates.append(best.get("pdf_url"))
+            if isinstance(primary, dict):
+                raw_candidates.append(primary.get("pdf_url"))
+            for loc in payload.get("locations") or []:
+                if isinstance(loc, dict):
+                    raw_candidates.append(loc.get("pdf_url"))
+            oa = payload.get("open_access")
+            if isinstance(oa, dict):
+                raw_candidates.append(oa.get("oa_url"))
+        elif kind == "unpaywall":
+            best = payload.get("best_oa_location")
+            if isinstance(best, dict):
+                raw_candidates.append(best.get("url_for_pdf"))
+            for loc in payload.get("oa_locations") or []:
+                if isinstance(loc, dict):
+                    raw_candidates.append(loc.get("url_for_pdf"))
+        elif kind == "crossref":
+            message = payload.get("message")
+            if isinstance(message, dict):
+                for link in message.get("link") or []:
+                    if (
+                        isinstance(link, dict)
+                        and "pdf" in str(link.get("content-type", "")).lower()
+                    ):
+                        raw_candidates.append(link.get("URL"))
+        for candidate in raw_candidates:
+            if (
+                isinstance(candidate, str)
+                and (safe := safe_article_url(candidate))
+                and safe not in found
+            ):
+                found.append(safe)
+        if found:
+            break
+    return found[:6]
+
+
 def fetch_bytes(url: str, settings: Settings, deadline: float) -> tuple[bytes, str, str]:
     limit = settings.topic_knowledge_max_file_mb * 1024 * 1024
     proxy = settings.topic_search_proxy or None
+    trust_env = proxy is None
     with httpx.Client(
         proxy=proxy,
-        trust_env=False,
+        trust_env=trust_env,
         follow_redirects=False,
         timeout=min(20, max(1, deadline - time.monotonic())),
     ) as client:
-        for _ in range(4):
+        for _ in range(6):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise FulltextUnavailable("fetch_limit", "全文超出获取预算")
-            assert_public_http_url(url)
+            assert_public_http_url(url, resolve=True, proxy_url=proxy, trust_env=trust_env)
             with client.stream(
                 "GET",
                 url,
-                headers={"User-Agent": "ResearchRadar/1.0"},
+                headers={
+                    "User-Agent": "ResearchRadar/1.0",
+                    "Accept": "application/pdf, text/html;q=0.9, */*;q=0.5",
+                },
                 timeout=min(20.0, max(1.0, remaining)),
             ) as response:
-                assert_public_peer(response, proxy_url=proxy, trust_env=False)
+                assert_public_peer(response, proxy_url=proxy, trust_env=trust_env)
                 if response.is_redirect:
                     location = (response.headers.get("location") or "").strip()
                     if not location:
@@ -177,10 +371,13 @@ def parse_document(body: bytes, mime: str, url: str, settings: Settings) -> Full
 
 
 def validate_document_identity(document: FullDocument, paper: Paper) -> None:
-    title_words = set(re.findall(r"\w{4,}", paper.title.casefold()))
-    beginning = " ".join(item["text"] for item in document.segments[:2]).casefold()
+    norm_title = unicodedata.normalize("NFKC", paper.title).casefold()
+    title_words = set(re.findall(r"\w{4,}", norm_title))
+    beginning = unicodedata.normalize(
+        "NFKC", " ".join(item["text"] for item in document.segments[:2])
+    ).casefold()
     words = set(re.findall(r"\w{4,}", beginning))
-    compact_title = re.sub(r"\W", "", paper.title.casefold())
+    compact_title = re.sub(r"\W", "", norm_title)
     compact_text = re.sub(r"\W", "", beginning)
     exact_title = bool(compact_title and compact_title in compact_text)
     if not exact_title and (not title_words or len(title_words & words) / len(title_words) < 0.6):
@@ -195,21 +392,52 @@ def fetch_fulltext(
     extra_urls: list[str] | None = None,
     pdf_only: bool = False,
 ) -> FullDocument:
-    urls = [paper.pdf_url, paper.url, *(extra_urls or [])]
+    doi = _extract_doi(paper)
+    seed_urls: list[str | None] = [paper.pdf_url, paper.url, *(extra_urls or [])]
+    if doi:
+        seed_urls.append(f"https://doi.org/{doi}")
     if paper.source == "arxiv":
-        urls.extend(
+        seed_urls.extend(
             [
                 f"https://arxiv.org/pdf/{paper.external_id}",
                 f"https://arxiv.org/html/{paper.external_id}",
             ]
         )
+    queue: list[str] = list(dict.fromkeys(value for value in seed_urls if value))
+    tried: set[str] = set()
+    oa_checked = False
     error = FulltextUnavailable("no_fulltext", "尚未找到可读取的公开全文")
-    for url in dict.fromkeys(value for value in urls if value):
+    while queue or (pdf_only and doi and not oa_checked):
         if time.monotonic() >= deadline:
             break
+        if not queue:
+            oa_checked = True
+            for discovered in _discover_oa_pdf_urls(doi, settings, deadline):
+                if discovered not in tried and discovered not in queue:
+                    queue.append(discovered)
+            if not queue:
+                break
+        url = queue.pop(0)
+        if url in tried:
+            continue
+        tried.add(url)
         try:
             body, mime, final_url = fetch_bytes(url, settings, deadline)
             if pdf_only and not body.startswith(b"%PDF"):
+                is_html = "html" in mime.casefold() or body[:512].lstrip().startswith(
+                    (b"<", b"<!DOCTYPE", b"<!doctype")
+                )
+                if is_html:
+                    discovered_links = discover_html_pdf_urls(
+                        body.decode("utf-8", "replace"), final_url, doi=doi
+                    )
+                    # Try landing-page PDF candidates immediately before remaining fallbacks.
+                    fresh = [
+                        link
+                        for link in discovered_links
+                        if link not in tried and link not in queue
+                    ]
+                    queue = [*fresh, *queue]
                 continue
             document = parse_document(body, mime, final_url, settings)
             validate_document_identity(document, paper)
@@ -290,13 +518,20 @@ def personal_pdf(session: Session, paper: Paper, settings: Settings) -> tuple[Pa
     digest = hashlib.sha256(fetched.body).hexdigest()
     key = save_document(fetched.body, paper.id, settings, "pdf")
     coverage = {**fetched.coverage, "personal_public_pdf": True, "paper_revision": revision}
-    # Prioritize captions of result tables over incidental mentions or blank pages.
+    # Prioritize pages with detectable captioned data tables ahead of incidental mentions.
+    from app.services.pdf_table_evidence import page_table_crops
+
     captions = [
         s["page"]
         for s in fetched.segments
-        if re.search(r"^\s*(Table|表)\s*\d+\s*[:.：]", s["text"], re.I | re.M)
+        if re.search(r"(?:^|\n)\s*(?:Table|表)\s*\d+[a-z]?\s*[:.：—–]", s["text"], re.I)
     ]
-    coverage["visual_pages"] = list(dict.fromkeys([*captions, *coverage["visual_pages"]]))
+    existing_visual_pages = list(coverage.get("visual_pages") or [])
+    candidate_pages = list(dict.fromkeys([*captions, *existing_visual_pages]))[:12]
+    cropped_table_pages = [p for p in candidate_pages if page_table_crops(fetched.body, p)]
+    coverage["visual_pages"] = list(
+        dict.fromkeys([*cropped_table_pages, *captions, *existing_visual_pages])
+    )
     stmt = (
         insert(PaperDocument)
         .values(

@@ -3,6 +3,7 @@
 import hashlib
 import html
 import json
+import logging
 import re
 import time
 from collections.abc import Iterator
@@ -15,10 +16,15 @@ from app.core.config import Settings
 from app.db.models import Paper, PaperSummary
 from app.services.content_events import canonical_content_url
 from app.services.direction_papers import arxiv_base, normalize_arxiv, normalize_doi
-from app.services.safe_http import safe_article_url
+from app.services.safe_http import UnsafeUrlError, assert_public_peer, safe_article_url
 
+logger = logging.getLogger(__name__)
 PDF_TITLE = "PersonaRadar 全文 PDF"
 PDF_FILENAME = "full-text.pdf"
+# Official Zotero Web storage endpoints: AWS S3 buckets, Zotero's GeoIP attachment proxy
+# (files.zotero.net, used e.g. for CN clients), and first-party zotero.org storage domains.
+_WEB_UPLOAD_EXACT_HOSTS = frozenset({"s3.amazonaws.com", "files.zotero.net", "zotero.org"})
+_WEB_UPLOAD_HOST_SUFFIXES = (".amazonaws.com", ".zotero.net", ".zotero.org")
 
 
 class ZoteroClientError(RuntimeError):
@@ -265,7 +271,7 @@ class ZoteroClient:
             raise ZoteroClientError("unauthorized", "请先授权桌面端写入")
         try:
             if self.http is None:
-                with httpx.Client(timeout=self.timeout, trust_env=False) as client:
+                with httpx.Client(timeout=self.timeout, trust_env=self.mode == "web") as client:
                     response = client.request(method, url, headers=headers, **kwargs)
             else:
                 response = self.http.request(
@@ -623,26 +629,41 @@ class ZoteroClient:
                 and not target.query
                 and target.path == f"/api/local/uploads/{upload_key}"
             )
-        host = target.hostname or ""
-        return target.scheme == "https" and port in (None, 443) and (
-            host == "s3.amazonaws.com" or host.endswith(".amazonaws.com")
+        host = (target.hostname or "").rstrip(".").casefold()
+        return (
+            target.scheme == "https"
+            and port in (None, 443)
+            and (
+                host in _WEB_UPLOAD_EXACT_HOSTS
+                or any(host.endswith(suffix) for suffix in _WEB_UPLOAD_HOST_SUFFIXES)
+            )
         )
 
     def _post_pdf_bytes(self, url: str, body: bytes, content_type: str) -> None:
         headers = {"Content-Type": content_type}
+        trust_env = self.mode == "web"
         try:
             if self.http is not None:
                 response = self.http.post(
                     url, content=body, headers=headers, timeout=60, follow_redirects=False
                 )
             else:
-                with httpx.Client(timeout=60, trust_env=False, follow_redirects=False) as client:
+                with httpx.Client(
+                    timeout=60, trust_env=trust_env, follow_redirects=False
+                ) as client:
                     response = client.post(url, content=body, headers=headers)
         except httpx.RequestError:
             raise ZoteroClientError(
                 "upstream_error", "PDF 文件上传连接中断，请重试", True
             ) from None
-        if response.status_code != 201:
+        if self.mode == "web":
+            try:
+                assert_public_peer(response, trust_env=trust_env)
+            except UnsafeUrlError:
+                raise ZoteroClientError(
+                    "upstream_error", "Zotero 未提供有效的 PDF 上传地址"
+                ) from None
+        if response.status_code not in {200, 201, 204}:
             raise _status_error(response.status_code, "upstream_error")
 
     def upload_pdf(self, *, key: str, parent_item_key: str, body: bytes, checksum: str) -> None:
@@ -674,6 +695,14 @@ class ZoteroClient:
                     or not isinstance(suffix, str)
                     or not self._valid_upload_target(url, upload_key)
                 ):
+                    parsed_host = urlsplit(url).hostname if isinstance(url, str) else None
+                    parsed_scheme = urlsplit(url).scheme if isinstance(url, str) else None
+                    logger.warning(
+                        "Rejected Zotero PDF upload target mode=%s scheme=%s host=%s",
+                        self.mode,
+                        parsed_scheme,
+                        parsed_host,
+                    )
                     raise ZoteroClientError("upstream_error", "Zotero 未提供有效的 PDF 上传地址")
                 self._post_pdf_bytes(url, prefix.encode() + body + suffix.encode(), content_type)
                 self._request("POST", path, headers=headers, data={"upload": upload_key})
