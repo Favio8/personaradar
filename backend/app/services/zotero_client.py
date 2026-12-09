@@ -277,7 +277,11 @@ class ZoteroClient:
                 response = self.http.request(
                     method, url, headers=headers, follow_redirects=False, **kwargs
                 )
-        except httpx.RequestError:
+        except httpx.RequestError as exc:
+            logger.warning(
+                "Zotero request failed mode=%s method=%s host=%s error=%s",
+                self.mode, method, httpx.URL(url).host, exc.__class__.__name__,
+            )
             code = "desktop_offline" if self.mode == "local" else "upstream_error"
             raise ZoteroClientError(code, "无法连接 Zotero", True) from None
         if not response.is_success:
@@ -642,27 +646,35 @@ class ZoteroClient:
     def _post_pdf_bytes(self, url: str, body: bytes, content_type: str) -> None:
         headers = {"Content-Type": content_type}
         trust_env = self.mode == "web"
-        try:
-            if self.http is not None:
-                response = self.http.post(
-                    url, content=body, headers=headers, timeout=60, follow_redirects=False
-                )
-            else:
-                with httpx.Client(
-                    timeout=60, trust_env=trust_env, follow_redirects=False
-                ) as client:
-                    response = client.post(url, content=body, headers=headers)
-        except httpx.RequestError:
-            raise ZoteroClientError(
-                "upstream_error", "PDF 文件上传连接中断，请重试", True
-            ) from None
-        if self.mode == "web":
+
+        def check_peer(response: httpx.Response) -> None:
+            # The peer address is only readable while the connection is open, so this
+            # must run before the client context closes the socket.
+            if self.mode != "web":
+                return
             try:
                 assert_public_peer(response, trust_env=trust_env)
             except UnsafeUrlError:
                 raise ZoteroClientError(
                     "upstream_error", "Zotero 未提供有效的 PDF 上传地址"
                 ) from None
+
+        try:
+            if self.http is not None:
+                response = self.http.post(
+                    url, content=body, headers=headers, timeout=60, follow_redirects=False
+                )
+                check_peer(response)
+            else:
+                with httpx.Client(
+                    timeout=60, trust_env=trust_env, follow_redirects=False
+                ) as client:
+                    response = client.post(url, content=body, headers=headers)
+                    check_peer(response)
+        except (httpx.RequestError, OSError):
+            raise ZoteroClientError(
+                "upstream_error", "PDF 文件上传连接中断，请重试", True
+            ) from None
         if response.status_code not in {200, 201, 204}:
             raise _status_error(response.status_code, "upstream_error")
 

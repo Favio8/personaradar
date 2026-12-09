@@ -811,3 +811,38 @@ def test_direction_rule_only_archives_the_matching_confirmed_version(paper, monk
     assert queue.call_count == 1
     assert queue.call_args.kwargs["collection_key"] == "B"
     assert queue.call_args.kwargs["recommendation"] is matching
+
+def test_pdf_upload_checks_the_peer_before_the_connection_closes(monkeypatch):
+    # Regression: reading the peer address after httpx.Client closed raised
+    # WinError 10038 and interrupted every real Web-mode PDF upload.
+    class Stream:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def get_extra_info(self, name: str):
+            if self.closed:
+                raise OSError(10038, "operation on a closed socket")
+            return ("52.217.115.50", 443) if name == "server_addr" else None
+
+    stream = Stream()
+
+    class FakeClient:
+        def __init__(self, **kwargs) -> None:
+            self.kwargs = kwargs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc) -> None:
+            stream.closed = True
+
+        def post(self, url, content, headers):
+            request = httpx.Request("POST", url)
+            return httpx.Response(201, request=request, extensions={"network_stream": stream})
+
+    monkeypatch.setattr("app.services.zotero_client.httpx.Client", FakeClient)
+    client = ZoteroClient(config("web"))
+    client._post_pdf_bytes(
+        "https://zotero-uploads.s3.amazonaws.com/upload-test", b"%PDF-1.7", "application/pdf"
+    )
+    assert stream.closed
