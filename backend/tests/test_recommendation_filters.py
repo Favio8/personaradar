@@ -173,6 +173,27 @@ def test_tier_filter_and_facets_cover_every_page(db: Session) -> None:
     assert _ids(_list(db, tier="downgraded")) == [5]
 
 
+def test_unconfirmed_direct_visual_review_is_not_counted_as_verified(db: Session) -> None:
+    rec = db.get(MemberRecommendation, 5)
+    assert rec is not None
+    rec.combined_evidence = _snapshot(
+        "daily_digest",
+        downgrade_reason="PDF 图表证据不足，降级为每日速览。",
+        visual_review=[
+            {
+                "stage": "inspect",
+                "pages": [2, 3],
+                "outcome": "insufficient",
+                "reason": "可见表格中缺少可确认的行、列或对应读数",
+            }
+        ],
+    )
+    db.commit()
+    assert 5 not in _ids(_list(db, tier="visual"))
+    assert _list(db)["facets"]["visual"] == 2
+
+
+
 def test_tier_facets_follow_the_other_filters(db: Session) -> None:
     db.add(DesktopReadingState(kind="papers", identity="21", read_at=NOW))
     db.commit()

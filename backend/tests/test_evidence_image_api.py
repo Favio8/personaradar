@@ -83,7 +83,7 @@ def env(tmp_path, monkeypatch):
         session.add_all(
             [MemberProfile(id=1, open_id="reader"), MemberProfile(id=2, open_id="other")]
         )
-        for paper_id in (1, 2):
+        for paper_id in (1, 2, 3):
             session.add(
                 Paper(
                     id=paper_id,
@@ -97,7 +97,7 @@ def env(tmp_path, monkeypatch):
         pdf_bytes = _make_table_pdf()
         storage_key = save_document(pdf_bytes, 1, settings, "pdf")
         doc = PaperDocument(
-            id=10,
+            id="0095e32e-1005-4d6c-85eb-091fd54fc902",
             paper_id=1,
             content_hash=hashlib.sha256(pdf_bytes).hexdigest(),
             source_url="https://arxiv.org/pdf/1706.03761",
@@ -119,7 +119,10 @@ def env(tmp_path, monkeypatch):
             reason="Match",
             rank=1,
             combined_evidence={
-                "decision_snapshot": {"document_id": 10, "decision": {"tier": "must_read"}}
+                "decision_snapshot": {
+                    "document_id": "0095e32e-1005-4d6c-85eb-091fd54fc902",
+                    "decision": {"tier": "must_read"},
+                }
             },
         )
         other_rec = MemberRecommendation(
@@ -132,7 +135,9 @@ def env(tmp_path, monkeypatch):
             score=92.0,
             reason="Match",
             rank=1,
-            combined_evidence={"decision_snapshot": {"document_id": 10}},
+            combined_evidence={
+                "decision_snapshot": {"document_id": "0095e32e-1005-4d6c-85eb-091fd54fc902"}
+            },
         )
         unpushed = MemberRecommendation(
             id=102,
@@ -144,9 +149,23 @@ def env(tmp_path, monkeypatch):
             score=92.0,
             reason="Match",
             rank=1,
-            combined_evidence={"decision_snapshot": {"document_id": 10}},
+            combined_evidence={
+                "decision_snapshot": {"document_id": "0095e32e-1005-4d6c-85eb-091fd54fc902"}
+            },
         )
-        session.add_all([rec, other_rec, unpushed])
+        bad_doc = MemberRecommendation(
+            id=103,
+            member_profile_id=1,
+            paper_id=3,
+            chat_id="personal:reader",
+            channel="digest",
+            status="pushed",
+            score=92.0,
+            reason="Match",
+            rank=2,
+            combined_evidence={"decision_snapshot": {"document_id": "not-a-valid-uuid"}},
+        )
+        session.add_all([rec, other_rec, unpushed, bad_doc])
         session.commit()
 
         app = FastAPI()
@@ -192,3 +211,9 @@ def test_evidence_image_enforces_bounds_and_ownership(env):
     assert env.get(f"{url}/100/evidence-image", params={"page": 9}).status_code == 404
     assert env.get(f"{url}/101/evidence-image", params={"page": 1}).status_code == 404
     assert env.get(f"{url}/102/evidence-image", params={"page": 1}).status_code == 404
+    assert env.get(f"{url}/103/evidence-image", params={"page": 1}).status_code == 404
+    # PDF asset endpoint also resolves the UUID document_id cleanly.
+    pdf_resp = env.get(f"{url}/100/pdf")
+    assert pdf_resp.status_code == 200
+    assert pdf_resp.headers["content-type"] == "application/pdf"
+    assert env.get(f"{url}/103/pdf").status_code == 404

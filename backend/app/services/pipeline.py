@@ -1556,17 +1556,26 @@ class PipelineService:
         delivery_direction_ids: set[int] | None = None,
         evidence_goal: str = "",
     ) -> list[int]:
+        from app.services.recommendation_text import (
+            compose_recommendation_reason,
+            sanitize_core_method,
+            sanitize_paper_summary,
+            truncate_at_sentence_boundary,
+        )
+
         analysis_model = (
             self._settings.minicpm_text_model if self._settings.llm_provider == "ollama"
             else self._settings.openai_model
         )
+        clean_summary_zh = sanitize_paper_summary(analysis.summary_zh) or analysis.summary_zh
+        clean_method = sanitize_core_method(analysis.method)
         summary_statement = (
             insert(PaperSummary)
             .values(
                 paper_id=paper.id,
-                summary_zh=analysis.summary_zh,
+                summary_zh=clean_summary_zh,
                 contributions=analysis.contributions,
-                method=analysis.method,
+                method=clean_method,
                 limitations=analysis.limitations,
                 keywords=analysis.keywords,
                 model=analysis_model,
@@ -1574,9 +1583,9 @@ class PipelineService:
             .on_conflict_do_update(
                 index_elements=[PaperSummary.paper_id],
                 set_={
-                    "summary_zh": analysis.summary_zh,
+                    "summary_zh": clean_summary_zh,
                     "contributions": analysis.contributions,
-                    "method": analysis.method,
+                    "method": clean_method,
                     "limitations": analysis.limitations,
                     "keywords": analysis.keywords,
                     "model": analysis_model,
@@ -1607,7 +1616,11 @@ class PipelineService:
                 continue
             assessment = assessments.get(profile_id)
             score = assessment.score if assessment else 0
-            reason = assessment.reason if assessment else "模型未判定为相关"
+            reason = (
+                truncate_at_sentence_boundary(assessment.reason, 420)
+                if assessment
+                else "模型未判定为相关"
+            )
             matched_keywords = assessment.matched_keywords if assessment else []
             match_type = MATCH_TYPE_PRECISE
             context = contexts_by_profile.get(profile_id)
@@ -1649,11 +1662,13 @@ class PipelineService:
                     best_direction, best_hit = max(kept, key=lambda pair: pair[1].score)
                     score = best_hit.score
                     matched_keywords = list(best_hit.hit_concepts)[:12]
-                    label = best_direction.name or "已确认方向"
-                    detail = (best_hit.reason or "").strip()
-                    reason = f"与你的『{label}』相关：{detail}".strip()
-                    if len(kept) > 1:
-                        reason = f"{reason[:460]}（同时命中 {len(kept)} 个方向）"
+                    reason = compose_recommendation_reason(
+                        paper_summary=clean_summary_zh,
+                        match_detail=best_hit.reason or "",
+                        direction_name=best_direction.name or "已确认方向",
+                        hit_concepts=matched_keywords,
+                        extra_direction_count=len(kept) - 1,
+                    )
                 else:
                     score = 0
                     reason = "与已确认方向的排除范围或关注范围不符"
@@ -1776,8 +1791,8 @@ class PipelineService:
                     paper=paper,
                     profile=profile,
                     raw_relevance=raw_score,
-                    summary_zh=analysis.summary_zh,
-                    core_method=analysis.method,
+                    summary_zh=clean_summary_zh,
+                    core_method=clean_method,
                     key_results=analysis.contributions,
                     reason=reason,
                     profile_version=profile_version,

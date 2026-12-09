@@ -558,3 +558,49 @@ def test_portal_returns_saved_decision_and_legacy_null(llm):
     response = run_request(session, "GET", "/api/member/recommendations")
     assert response.status_code == 200
     assert [item["decision"] for item in response.json()["items"]] == [snapshot, None]
+
+
+def test_direct_visual_inspection_records_visual_review_and_crops_detected_table(
+    llm, monkeypatch
+):
+    from app.services import paper_decision, paper_documents, pdf_table_evidence
+    from tests.test_pdf_table_evidence import _pdf
+
+    monkeypatch.setattr(
+        paper_decision, "corroborate_table_cells", pdf_table_evidence.corroborate_table_cells
+    )
+    pdf = _pdf(False)
+    crops_used: list[tuple[float, float, float, float]] = []
+    real_page_images = paper_documents.page_images
+
+    def spy_page_images(body, pages, **kwargs):
+        crops_used.append(kwargs.get("crop", (0, 0, 0, 0)))
+        return real_page_images(body, pages, **kwargs)
+
+    monkeypatch.setattr(paper_documents, "page_images", spy_page_images)
+    llm.inspect_paper_visuals.return_value = {
+        "sufficient": True,
+        "reason": "已提取待核对读数",
+        "evidence": [
+            {
+                "source_id": "document-1",
+                "page": 1,
+                "locator": "Table 2",
+                "observed": "Transformer base · BLEU / EN-DE = 27.3",
+            }
+        ],
+    }
+    snapshot = evaluate(
+        llm,
+        pdf_bytes=pdf,
+        visual_pages=[1],
+        max_pdf_pages=1,
+    )
+    assert snapshot["decision"]["tier"] == "must_read"
+    assert snapshot.get("visual_review")
+    step = snapshot["visual_review"][0]
+    assert step["pages"] == [1]
+    assert step["outcome"] == "confirmed"
+    # Even without requested_table, the detected table on page 1 must be cropped for the 1B VLM.
+    assert any(c != (0, 0, 0, 0) for c in crops_used)
+

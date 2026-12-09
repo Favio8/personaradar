@@ -39,7 +39,10 @@ class _has_visual_evidence(FunctionElement[bool]):  # noqa: N801 - SQL construct
 def _visual_pg(element: _has_visual_evidence, compiler: SQLCompiler, **kw: Any) -> str:
     column = compiler.process(next(iter(element.clauses)), **kw)
     return (
-        f"(jsonb_path_exists({column}, '$.decision_snapshot.visual_review[0]')"
+        f"(jsonb_path_exists({column},"
+        " '$.decision_snapshot.visual_review[*] ? "
+        '(@.outcome == "confirmed" || (!exists(@.outcome) '
+        '&& (!exists(@.action) || @.action != "stop")))\')'
         f" OR jsonb_path_exists({column},"
         " '$.decision_snapshot.decision.evidence[*] ? (@.page != null)'))"
     )
@@ -50,8 +53,11 @@ def _visual_generic(element: _has_visual_evidence, compiler: SQLCompiler, **kw: 
     # SQLite JSON1 fallback used by the in-memory regression suites.
     column = compiler.process(next(iter(element.clauses)), **kw)
     return (
-        f"(coalesce(json_array_length(json_extract({column},"
-        " '$.decision_snapshot.visual_review')), 0) > 0"
+        f"(EXISTS (SELECT 1 FROM json_each({column},"
+        " '$.decision_snapshot.visual_review')"
+        " WHERE json_extract(value, '$.outcome') = 'confirmed'"
+        " OR (json_extract(value, '$.outcome') IS NULL"
+        " AND coalesce(json_extract(value, '$.action'), '') != 'stop'))"
         f" OR EXISTS (SELECT 1 FROM json_each({column},"
         " '$.decision_snapshot.decision.evidence')"
         " WHERE json_type(value, '$.page') IS NOT NULL"

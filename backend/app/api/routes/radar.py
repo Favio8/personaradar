@@ -3,6 +3,7 @@ import threading
 from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Annotated, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import Response
@@ -137,6 +138,25 @@ _EVIDENCE_PNG_CACHE_LOCK = threading.Lock()
 _EVIDENCE_PNG_CACHE_MAX = 32
 
 
+def _resolve_reading_document(
+    session: Session, paper: Paper, snapshot: dict[str, object]
+) -> PaperDocument | None:
+    raw_id = snapshot.get("document_id")
+    if not isinstance(raw_id, str):
+        return None
+    cleaned = raw_id.strip()
+    if not cleaned:
+        return None
+    try:
+        normalized_id = str(UUID(cleaned))
+    except ValueError:
+        return None
+    document = session.get(PaperDocument, normalized_id)
+    if not document or document.paper_id != paper.id or document.mime != "application/pdf":
+        return None
+    return document
+
+
 @router.get("/readings/{rec_id}/evidence-image")
 def reading_evidence_image(
     rec_id: int,
@@ -147,11 +167,8 @@ def reading_evidence_image(
     view: Literal["crop", "page"] = "crop",
 ) -> Response:
     _, paper, snapshot = _reading_row(session, principal, rec_id)
-    document_id = snapshot.get("document_id")
-    if isinstance(document_id, bool) or not isinstance(document_id, int) or document_id <= 0:
-        raise HTTPException(404, "该本地阅读材料暂不可用")
-    document = session.get(PaperDocument, document_id)
-    if not document or document.paper_id != paper.id or document.mime != "application/pdf":
+    document = _resolve_reading_document(session, paper, snapshot)
+    if document is None:
         raise HTTPException(404, "该本地阅读材料暂不可用")
 
     table_match = _EVIDENCE_TABLE_RE.match(locator) if view == "crop" and locator else None
@@ -219,16 +236,16 @@ def reading_asset(
             media_type="text/html",
             headers=headers,
         )
-    if asset == "pdf" and snapshot.get("document_id"):
-        document = session.get(PaperDocument, snapshot["document_id"])
-        if document and document.paper_id == paper.id and document.mime == "application/pdf":
+    if asset == "pdf":
+        document = _resolve_reading_document(session, paper, snapshot)
+        if document is not None:
             try:
                 return Response(
                     read_document(document.storage_key, get_settings()),
                     media_type="application/pdf",
                     headers=headers,
                 )
-            except FileNotFoundError:
+            except (FileNotFoundError, ValueError, OSError):
                 pass
     raise HTTPException(404, "该本地阅读材料暂不可用")
 

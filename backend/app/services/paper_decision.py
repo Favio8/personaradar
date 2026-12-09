@@ -18,9 +18,16 @@ from app.services.pdf_table_evidence import (
     corroborate_table_cells,
     focused_table_crop,
     matches_table_target,
+    page_table_crops,
     table_crop,
 )
 from app.services.profile_learning import build_context_keywords
+from app.services.recommendation_text import (
+    sanitize_core_method,
+    sanitize_direction_focus,
+    sanitize_paper_summary,
+    truncate_at_sentence_boundary,
+)
 
 DECISION_POLICY_VERSION = "minicpm-decision-v5"
 MUST_READ_THRESHOLD = 80
@@ -78,12 +85,30 @@ def inspect_visual_evidence(
             crop, target = located
         else:
             crop = table_crop(pdf_bytes, selected[0], requested_table)
-    image_kwargs: dict[str, Any] = {}
-    if crop:
-        image_kwargs["crop"] = crop
-    if target:
-        image_kwargs["min_side"] = 96
-    images = paper_documents.page_images(pdf_bytes, selected, **image_kwargs)
+    images: list[str]
+    if crop is not None:
+        image_kwargs: dict[str, Any] = {"crop": crop}
+        if target:
+            image_kwargs["min_side"] = 96
+        images = paper_documents.page_images(pdf_bytes, selected, **image_kwargs)
+    else:
+        detected = {
+            page: page_table_crops(pdf_bytes, page) for page in selected
+        }
+        if any(detected.values()):
+            images = []
+            for page in selected:
+                crops = detected.get(page) or []
+                if crops:
+                    rendered = paper_documents.page_images(
+                        pdf_bytes, [page], max_side=1600, crop=crops[0][1], min_side=360
+                    )
+                else:
+                    rendered = paper_documents.page_images(pdf_bytes, [page])
+                if rendered:
+                    images.append(rendered[0])
+        else:
+            images = paper_documents.page_images(pdf_bytes, selected)
     visual_kwargs: dict[str, Any] = {}
     if focus:
         visual_kwargs["focus"] = focus
@@ -272,6 +297,21 @@ def evaluate_paper_decision(
     evidence_focus: str = "",
 ) -> dict[str, Any]:
     direction, keywords, negatives = build_context_keywords(profile)
+    clean_directions = [
+        {
+            "name": item.get("name", ""),
+            "keywords": list(item.get("keywords") or [])[:8],
+            "focus": sanitize_direction_focus(
+                str(item.get("matching_summary") or item.get("overview") or ""),
+                seed_titles=list(item.get("seed_titles") or []),
+            ),
+            "excluded_topics": list(item.get("excluded_topics") or [])[:8],
+        }
+        for item in (confirmed_directions or [])
+        if isinstance(item, dict)
+    ]
+    clean_summary_in = sanitize_paper_summary(summary_zh) or summary_zh
+    clean_method_in = sanitize_core_method(core_method)
     context = {
         "paper": {"title": paper.title, "abstract": paper.abstract},
         "profile": {
@@ -279,12 +319,12 @@ def evaluate_paper_decision(
             "keywords": keywords,
             "negative_keywords": negatives,
             "layers": profile.profile_data,
-            "confirmed_directions": confirmed_directions or [],
+            "confirmed_directions": clean_directions,
         },
         "analysis": {
             "raw_relevance": raw_relevance,
-            "summary_zh": summary_zh,
-            "core_method": core_method,
+            "summary_zh": clean_summary_in,
+            "core_method": clean_method_in,
             "key_results": key_results,
             "reason": reason,
         },
@@ -373,12 +413,15 @@ def evaluate_paper_decision(
         raise ValueError("Draft evidence must reference the supplied abstract")
     # A second assessment can lower the original score, never waive the original gate.
     base.raw_relevance = min(base.raw_relevance, raw_relevance)
-    if core_method:
-        base.core_method = core_method
-    if summary_zh:
-        base.summary_zh = summary_zh
+    base.core_method = sanitize_core_method(clean_method_in or base.core_method)
+    if clean_summary_in:
+        base.summary_zh = clean_summary_in
+    else:
+        base.summary_zh = sanitize_paper_summary(base.summary_zh) or base.summary_zh
     if base.must_read_reason and reason:
-        base.must_read_reason = reason
+        base.must_read_reason = truncate_at_sentence_boundary(reason, 420)
+    elif base.must_read_reason:
+        base.must_read_reason = truncate_at_sentence_boundary(base.must_read_reason, 420)
     tier: str = str(proposed or base.tier)
     abstract_evidence = list(base.evidence)
     checked_results: list[str] = []
@@ -430,6 +473,11 @@ def evaluate_paper_decision(
                 # A locked or full disk while caching the PDF downgrades instead of dropping it.
                 failure = f"PDF 暂时无法保存：{exc.__class__.__name__}"
         pages = visual_pages or []
+        inspected_pages = list(dict.fromkeys(p for p in pages if p >= 1))[:3]
+        direct_step: dict[str, Any] | None = None
+        if not followup_enabled and pdf_bytes is not None and inspected_pages:
+            direct_step = {"stage": "inspect", "pages": inspected_pages}
+            visual_review.append(direct_step)
         try:
             if followup_enabled:
                 items, note, vision_model = inspect_with_followup(
@@ -441,6 +489,14 @@ def evaluate_paper_decision(
                     llm, paper, pdf_bytes, pages,
                     requested_table=requested_table, focus=evidence_focus,
                 )
+                if direct_step is not None:
+                    direct_step.update(
+                        model=vision_model,
+                        outcome="confirmed" if items else "insufficient",
+                        reason=note,
+                    )
+                    if items:
+                        direct_step["observations"] = [item.model_dump() for item in items]
         except LlmUnavailableError:
             items, note = [], "视觉服务暂不可用，可重新扫描"
             vision_retryable = True

@@ -45,8 +45,11 @@ SYSTEM_PROMPT = (
     "specific item to pending_items. representative_papers may only cite the supplied ref_id "
     "values. If the student's description and the papers point to different topics, list the "
     "conflict in conflicts instead of silently choosing one. Keep matching_summary concise "
-    "(about 100-300 Chinese characters). Return JSON only with keys: normalized_name, "
-    "normalized_name_en, overview, core_questions (array), methods (array), tasks (array), "
+    "(about 100-220 Chinese characters) and write it strictly as reusable domain matching "
+    "criteria (research problems, methods, and scope) without mentioning '学生描述', '学生需求', "
+    "'三篇论文', '所给论文', or listing seed paper titles. Return JSON only with keys: "
+    "normalized_name, normalized_name_en, overview, core_questions (array), methods (array), "
+    "tasks (array), "
     "research_objects (array), keywords_zh (array), keywords_en (array), boundaries, "
     "representative_papers (array of {ref_id, title}), matching_summary, pending_items (array), "
     "conflicts (array), field_basis (object mapping field -> {source, ref_ids, note}). "
@@ -58,11 +61,6 @@ SYSTEM_PROMPT = (
     "fulltext_excerpt, user_edit, insufficient."
 )
 ALLOWED_FIELDS = set(STRUCTURED_FIELDS) - {"field_basis"}
-
-
-class GenerationUnavailable(DirectionError):
-    def __init__(self, message: str) -> None:
-        super().__init__("model_unavailable", message, 503)
 
 
 def _settings() -> Settings:
@@ -468,18 +466,3 @@ def task_payload(session: Session, account_id: int, task_id: str) -> dict[str, o
         "started_at": task.started_at,
         "finished_at": task.finished_at,
     }
-
-
-def prune_old_tasks(session: Session, *, days: int = 7) -> int:
-    cutoff = datetime.now(UTC) - timedelta(days=days)
-    tasks = list(
-        session.scalars(
-            select(DirectionGenerationTask).where(
-                DirectionGenerationTask.created_at < cutoff,
-                DirectionGenerationTask.status.in_((TASK_SUCCEEDED, TASK_FAILED, TASK_EXPIRED)),
-            )
-        )
-    )
-    for task in tasks:
-        session.delete(task)
-    return len(tasks)
