@@ -1667,6 +1667,11 @@ class PipelineService:
                         match_detail=best_hit.reason or "",
                         direction_name=best_direction.name or "已确认方向",
                         hit_concepts=matched_keywords,
+                        direction_terms=[
+                            *best_direction.keywords,
+                            *best_direction.methods,
+                            *best_direction.tasks,
+                        ],
                         extra_direction_count=len(kept) - 1,
                     )
                 else:

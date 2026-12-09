@@ -164,3 +164,55 @@ def test_sanitizers_clean_match_labels_prompt_echoes_and_dangling_truncation() -
     )
     assert truncated == "第一句介绍核心方法。"
     assert not truncated.endswith("-")
+
+DIRECTION = "面向大模型的知识库与记忆系统构建"
+DIRECTION_TERMS = ["轻量级记忆", "记忆增强生成", "分层记忆管理", "遗忘机制", "长上下文对话Agent", "PKB", "Memory"]
+
+
+def test_reason_drops_direction_description_and_truncated_direction_id() -> None:
+    # Real 0.2.38 scan output: the model opened with the direction ("d1方向关注…")
+    # and its last sentence was cut at the direction id ("直接对应d").
+    detail = (
+        "d1方向关注大语言模型的知识库与记忆系统构建，强调轻量级记忆、记忆增强生成和分层记忆管理等技术。"
+        "Embodied-Harness提出了一种双人框架，通过Reflector将执行证据转化为可复用的操作指导，"
+        "Hierarchical Memory Architecture维护短期执行上下文和长期经验知识。这些机制直接对应d"
+    )
+    reason = compose_recommendation_reason(
+        paper_summary="Embodied-Harness是一个双人框架，采用分层记忆架构维护短期执行上下文和长期经验知识。",
+        match_detail=detail,
+        direction_name=DIRECTION,
+        hit_concepts=["记忆增强生成", "分层记忆管理"],
+        direction_terms=DIRECTION_TERMS,
+    )
+    assert reason.startswith("Embodied-Harness")
+    assert "d1方向" not in reason and "对应d" not in reason
+    assert reason.endswith(f"与你的『{DIRECTION}』方向中的记忆增强生成、分层记忆管理直接相关。")
+
+
+def test_reason_only_names_direction_terms_as_matches() -> None:
+    # Real 0.2.38 scan output listed the paper's own components as "方向中的…".
+    reason = compose_recommendation_reason(
+        paper_summary="PLLM 提出一个四层架构框架：患者知识图谱、层次化记忆系统、低秩适配层和安全治理层。",
+        match_detail="PLLM 提出一个四层架构框架：患者知识图谱、层次化记忆系统、低秩适配层和安全治理层。",
+        direction_name=DIRECTION,
+        hit_concepts=[
+            "Patient Knowledge Graph (PKG) encoding longitudinal clinical",
+            "hierarchical memory system with episodic/semantic/procedural",
+            "PKB",
+        ],
+        direction_terms=DIRECTION_TERMS,
+    )
+    assert reason.startswith("PLLM 提出")
+    assert "Patient Knowledge Graph" not in reason and "episodic" not in reason
+    assert reason.endswith(f"与你的『{DIRECTION}』方向中的PKB直接相关。")
+
+
+def test_reason_without_matching_terms_still_names_the_direction() -> None:
+    reason = compose_recommendation_reason(
+        paper_summary="本文提出一种新的检索增强方法。",
+        match_detail="",
+        direction_name=DIRECTION,
+        hit_concepts=["completely unrelated phrase"],
+        direction_terms=DIRECTION_TERMS,
+    )
+    assert reason == f"本文提出一种新的检索增强方法。与你的『{DIRECTION}』方向直接相关。"

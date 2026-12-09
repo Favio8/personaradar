@@ -13,8 +13,11 @@ _LEAKY_PROFILE_RE = re.compile(
     re.I,
 )
 _DIRECTION_OPENING_RE = re.compile(
-    r"^(?:该方向|本方向|此方向|研究方向|你的研究方向)(?:聚焦|关注|主要|旨在|围绕|涵盖)"
+    r"^(?:d\d+\s*方向|该方向|本方向|此方向|研究方向|你的研究方向)\s*(?:聚焦|关注|强调|主要|旨在|围绕|涵盖)",
+    re.I,
 )
+# A model reply cut at a direction id leaves a CJK sentence ending in one or two Latin letters.
+_CUT_AT_ID_RE = re.compile(r"[\u4e00-\u9fff][A-Za-z]{1,2}[。.]?$")
 _LEADING_DIRECTION_PREFIX_RE = re.compile(r"^与你的[『「\"“][^』」\"”]+[』」\"”]相关[：:]\s*")
 _NON_PAPER_LEAD_RE = re.compile(
     r"^(?:与你的|与[『「\"“]|和你的|和你[『「\"“]|关键词|命中|覆盖了|高度匹配|高度相关|直接相关|该方向|本方向|此方向)"
@@ -64,7 +67,28 @@ def _split_sentences(text: str) -> list[str]:
 
 
 def _is_leaky_sentence(sentence: str) -> bool:
-    return bool(_LEAKY_PROFILE_RE.search(sentence) or _DIRECTION_OPENING_RE.search(sentence))
+    return bool(
+        _LEAKY_PROFILE_RE.search(sentence)
+        or _DIRECTION_OPENING_RE.search(sentence)
+        or _CUT_AT_ID_RE.search(sentence)
+    )
+
+
+def _direction_concepts(concepts: list[str], direction_terms: list[str] | None) -> list[str]:
+    """Keep only hits that name a term of the direction itself, never paper phrases."""
+    if direction_terms is None:
+        return concepts
+    terms = [t.strip().casefold() for t in direction_terms if t and t.strip()]
+    kept: list[str] = []
+    for concept in concepts:
+        folded = concept.casefold()
+        match = next((t for t in terms if t == folded or (len(folded) <= 24 and t in folded)), None)
+        if match is None:
+            continue
+        label = next(t.strip() for t in direction_terms if t.strip().casefold() == match)
+        if label not in kept:
+            kept.append(label)
+    return kept
 
 
 def sanitize_direction_focus(
@@ -127,12 +151,15 @@ def compose_recommendation_reason(
     match_detail: str,
     direction_name: str,
     hit_concepts: list[str] | None = None,
+    direction_terms: list[str] | None = None,
     extra_direction_count: int = 0,
     limit: int = 420,
 ) -> str:
     """Build a paper-first recommendation reason: what the paper does -> how it matches."""
     label = (direction_name or "已确认方向").strip()
-    concepts = [c.strip() for c in (hit_concepts or []) if c and c.strip()][:4]
+    concepts = _direction_concepts(
+        [c.strip() for c in (hit_concepts or []) if c and c.strip()], direction_terms
+    )[:4]
 
     cleaned_summary = sanitize_paper_summary(paper_summary, max_chars=220)
     raw_detail = _LEADING_DIRECTION_PREFIX_RE.sub("", (match_detail or "").strip())
