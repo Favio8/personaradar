@@ -141,7 +141,7 @@ test('clarity keeps the reader on a neighbour, leaves arrows to scrolling and cl
   const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('button')?.textContent, { x: box.x + box.width / 2, y: box.y + box.height / 2 })
   expect(hit).toContain('双语摘要')
 
-  await page.getByRole('button', { name: '仅未读' }).click()
+  await page.getByRole('button', { name: '未读', exact: true }).click()
   await expect(reader.getByRole('heading', { name: /LoRA/ })).toBeVisible()
   await page.getByRole('button', { name: '标为已读', exact: true }).click()
   await expect(list.getByRole('option')).toHaveCount(2)
@@ -234,7 +234,12 @@ test('clarity is the default layout and the sidebar links its tabs', async ({ pa
   await page.getByRole('link', { name: '研究资讯' }).click()
   await expect(page).toHaveURL(/tab=news/)
   await expect(page.getByRole('heading', { name: '研究资讯' })).toBeVisible()
-  await expect(page.getByRole('link', { name: '研究资讯' })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('link', { name: /研究资讯/ })).toHaveAttribute('aria-current', 'page')
+  // A narrower window folds the rail to icons; the links keep their names and the reader keeps its dock.
+  await page.setViewportSize({ width: 1100, height: 700 })
+  await page.getByRole('link', { name: /今日推送/ }).click()
+  await expect(page.getByRole('button', { name: /存入 Zotero/ })).toBeInViewport()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1)
 })
 
 test('the paper feed layout is chosen in appearance settings', async ({ page }) => {

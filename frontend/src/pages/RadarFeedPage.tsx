@@ -394,6 +394,8 @@ export default function RadarFeedPage() {
         goal: latest.goal,
       } : null,
       openScan: () => { setHistoryPage(1); setSelectedScan(latest?.id); setHistoryOpen(true) },
+      openScanHistory: () => { setHistoryPage(1); setSelectedScan(undefined); setHistoryOpen(true) },
+      inbox: managed ? <DeliveryInbox compact /> : null,
       schedule: <div className="delivery-schedule-summary">
         {managed && paperSchedule.data?.next_run_at && <span>论文 · {deliveryTime(paperSchedule.data.next_run_at, paperSchedule.data.timezone)}</span>}
         {managed && prefs.data?.news_schedule?.next_run_at && <span>资讯 · {deliveryTime(prefs.data.news_schedule.next_run_at, prefs.data.timezone)}</span>}

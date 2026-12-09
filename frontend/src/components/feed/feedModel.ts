@@ -10,6 +10,9 @@ export interface FeedChrome {
   setTab: (tab: FeedTab) => void
   /** Scan record button and the delivery inbox. */
   topActions: ReactNode
+  /** Icon-only delivery inbox for compact toolbars. */
+  inbox: ReactNode
+  openScanHistory: () => void
   /** Runtime warnings, scan errors and the first-run guide. */
   notices: ReactNode
   /** The full scan step view, present only while a scan needs attention (running, prepared, failed). */

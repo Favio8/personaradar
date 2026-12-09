@@ -286,13 +286,13 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
       <div className="fc-filters">
         {tiers.length > 0 && <div className="fc-seg" role="group" aria-label="按核验分级筛选">
           {tiers.map(option => <button key={option.value} type="button" data-tone={option.tone}
-            aria-pressed={feed.tier === option.value} onClick={() => feed.setTier(option.value)}>
-            {option.label}<small>{option.count}</small></button>)}
+            aria-pressed={feed.tier === option.value} title={` 篇`} onClick={() => feed.setTier(option.value)}>
+            {option.label}</button>)}
         </div>}
         <span className="fc-spacer" />
         {mode === 'history' && <HistoryFilters feed={feed} chrome={chrome} />}
-        <button type="button" className="fc-chip" aria-pressed={feed.readState === 'unread'} data-active={feed.readState === 'unread' || undefined}
-          onClick={() => feed.setReadState(feed.readState === 'unread' ? 'all' : 'unread')}>仅未读</button>
+        <div className="fc-seg"><button type="button" aria-pressed={feed.readState === 'unread'}
+          onClick={() => feed.setReadState(feed.readState === 'unread' ? 'all' : 'unread')}>未读</button></div>
       </div>
       {(feed.query || feed.fallback) && <div className="fc-notes">
         {feed.fallback && <span>近 {chrome.recentDays} 天没有新推荐，显示最近的推送。</span>}
@@ -327,7 +327,6 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
             {feed.hasScopedFilter ? '筛选结果标为已读' : '全部标为已读'}</Button>}
         </div>}
       </div>
-      <footer className="fc-lf">{chrome.schedule}<div className="fc-lf-actions">{chrome.topActions}</div></footer>
     </section>
     <main className="fc-reader">
       <div className="fc-rbar">
@@ -346,6 +345,7 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
           {'read_at' in selected && <button type="button" className="fc-tool" onClick={() => feed.toggleRead(selected)}>
             {selected.read_at ? '标为未读' : '标为已读'}</button>}
         </>}
+        {chrome.inbox}
       </div>
       <div className="fc-rbody" key={selected?.id ?? 'empty'}>
         <div className="fc-wrap">
@@ -379,19 +379,26 @@ function NewsRow({ item, selected, onSelect, onMove }: { item: Story; selected: 
   </RowShell>
 }
 
-function TopicMenu({ item, news, kind }: { item: Story; news: NewsFeed; kind: 'followed' | 'blocked' }) {
+/** Follow or block one of the story's topics; both live in one menu to keep the dock on a single row. */
+function TopicMenu({ item, news }: { item: Story; news: NewsFeed }) {
   if (!item.topics.length) return null
-  const verb = kind === 'followed' ? '关注' : '屏蔽'
+  const entry = (label: string, kind: 'followed' | 'blocked') => {
+    const verb = kind === 'followed' ? '关注' : '屏蔽'
+    return { key: `${kind}:${label}`, label: news.topicState(label) === kind ? `取消${verb} · ${label}` : `${verb}主题 · ${label}` }
+  }
   return <Dropdown trigger={['click']} menu={{
-    items: item.topics.map(label => ({
-      key: label, label: news.topicState(label) === kind ? `取消${verb} · ${label}` : `${verb}主题 · ${label}`,
-    })),
-    onClick: ({ key }) => news.topic.mutate(news.topicState(key) === kind
-      ? { label: key, preference: 'clear' } : { item_id: item.id, label: key, preference: kind }),
-  }}><Button>{verb}主题 <DownOutlined /></Button></Dropdown>
+    items: [
+      { type: 'group', label: '关注主题', children: item.topics.map(label => entry(label, 'followed')) },
+      { type: 'group', label: '屏蔽主题', children: item.topics.map(label => entry(label, 'blocked')) },
+    ],
+    onClick: ({ key }) => {
+      const [kind, ...rest] = key.split(':') as ['followed' | 'blocked', ...string[]]
+      const label = rest.join(':')
+      news.topic.mutate(news.topicState(label) === kind ? { label, preference: 'clear' } : { item_id: item.id, label, preference: kind })
+    },
+  }}><Button>主题 <DownOutlined /></Button></Dropdown>
 }
-
-function NewsApp({ news, chrome, paused, openPalette }: { news: NewsFeed; chrome: FeedChrome; paused: boolean; openPalette: () => void }) {
+function NewsApp({ news, chrome, paused }: { news: NewsFeed; chrome: FeedChrome; paused: boolean }) {
   const items = news.items
   // A story is marked read when the reader picks it (click, Enter, J/K), never just by being first in the list.
   const { selected: listed, index, select, move } = useSelection(items, story => { news.clearLink(); news.markRead(story) })
@@ -447,15 +454,15 @@ function NewsApp({ news, chrome, paused, openPalette }: { news: NewsFeed; chrome
             {news.query || news.view === 'interested' ? '当前结果标为已读' : '全部标为已读'}</Button>}
         </div>}
       </div>
-      <footer className="fc-lf"><div className="delivery-schedule-summary"><Link to="/settings?tab=delivery">管理订阅源与提醒</Link></div>
-        <div className="fc-lf-actions">{chrome.topActions}</div></footer>
     </section>
     <main className="fc-reader">
       <div className="fc-rbar">
         {selected && !news.linkedItem ? <><span>{index + 1} / {items.length}</span>
           <span className="fc-keys" aria-hidden="true"><kbd>J</kbd><kbd>K</kbd> 切换</span></> : <span />}
         <span className="fc-spacer" />
-        <CommandButton chrome={chrome} onOpen={openPalette} placeholder="研究目标或检索词…" />
+        {selected && <button type="button" className="fc-tool" onClick={() => news.toggleRead(selected)}>{selected.read_at ? '标为未读' : '标为已读'}</button>}
+        <Link className="fc-tool" to="/settings?tab=delivery">订阅源</Link>
+        {chrome.inbox}
       </div>
       <div className="fc-rbody" key={selected?.id ?? 'empty'}>
         <div className="fc-wrap">
@@ -478,10 +485,8 @@ function NewsApp({ news, chrome, paused, openPalette }: { news: NewsFeed; chrome
           {selected.feedback === 'interested' ? '已感兴趣' : '感兴趣'}<kbd>L</kbd></Button>
         <Button icon={<CloseOutlined />} aria-pressed={selected.feedback === 'hidden'} data-active={selected.feedback === 'hidden' || undefined}
           onClick={() => news.toggleFeedback(selected, 'hidden')}>{selected.feedback === 'hidden' ? '恢复显示' : '不感兴趣'}<kbd>X</kbd></Button>
-        <TopicMenu item={selected} news={news} kind="followed" />
-        <TopicMenu item={selected} news={news} kind="blocked" />
+        <TopicMenu item={selected} news={news} />
         <span className="fc-spacer" />
-        <Button onClick={() => news.toggleRead(selected)}>{selected.read_at ? '标为未读' : '标为已读'}</Button>
         {url && <Button type="primary" className="fc-primary" icon={<LinkOutlined />} href={url} target="_blank" rel="noopener noreferrer">
           打开原文<kbd>O</kbd></Button>}
       </div>}
@@ -526,6 +531,8 @@ function CommandPalette({ open, onClose, chrome, feed, news }: {
     <div className="fc-palette-group">跳转</div>
     {chrome.scanLine && <button type="button" className="fc-palette-option" onClick={() => { chrome.openScan(); onClose() }}>
       <span className="fc-palette-dot" /><span>查看最近一次扫描过程</span></button>}
+    <button type="button" className="fc-palette-option" onClick={() => { chrome.openScanHistory(); onClose() }}>
+      <span className="fc-palette-dot" /><span>全部扫描记录</span></button>
     {chrome.tab !== 'papers' && <button type="button" className="fc-palette-option" onClick={() => go('papers')}>
       <span className="fc-palette-dot" /><span>今日推送</span></button>}
     {chrome.managed && chrome.tab !== 'history' && <button type="button" className="fc-palette-option" onClick={() => go('history')}>
@@ -534,6 +541,7 @@ function CommandPalette({ open, onClose, chrome, feed, news }: {
       <span className="fc-palette-dot" /><span>研究资讯</span></button>}
     {chrome.managed && <Link className="fc-palette-option" to="/settings?tab=delivery" onClick={onClose}>
       <span className="fc-palette-dot" /><span>推送与资讯源设置</span></Link>}
+    {chrome.managed && <div className="fc-palette-schedule">{chrome.schedule}</div>}
   </Modal>
 }
 
@@ -564,7 +572,7 @@ export default function ClarityFeed({ chrome, feedOptions }: { chrome: FeedChrom
     {feed.overlays}
     {chrome.tab === 'news' && !chrome.managed ? <div className="fc-plain"><h2>研究资讯</h2>{chrome.newsManager}</div>
       : chrome.tab === 'news'
-      ? <NewsApp news={news} chrome={chrome} paused={paletteOpen} openPalette={openPalette} />
+      ? <NewsApp news={news} chrome={chrome} paused={paletteOpen} />
       : <PaperApp key={chrome.tab} mode={chrome.tab === 'history' ? 'history' : 'today'} feed={feed} chrome={chrome}
         paused={paletteOpen} openPalette={openPalette} />}
     <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} chrome={chrome} feed={feed} news={news} />

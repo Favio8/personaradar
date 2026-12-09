@@ -528,3 +528,50 @@ span.feed-locator { cursor: default; }
 .feed-pager button { border: 0; background: none; padding: 2px 6px; border-radius: 5px; cursor: pointer; font: inherit; color: var(--ink-text); }
 .feed-pager button:hover:not(:disabled) { background: var(--ink-warm); }
 .feed-pager button:disabled { opacity: .45; cursor: not-allowed; }
+
+/* ---------- Clarity: design tokens and density from the Clarity mockup ---------- */
+.radar-shell[data-feed-layout='clarity'][data-palette='paper'],
+html[data-radar-shell='paper']:has(.radar-shell[data-feed-layout='clarity']) {
+  --ink-paper: #F7F6F3; --ink-surface: #FFFFFF; --ink-warm: #EFECE6; --ink-line: #E8E5DE; --ink-line-soft: #F0EDE7;
+  --ink-muted: #6B665C;
+}
+.fc-app .ant-btn, .fc-palette .ant-btn { font-weight: 400; }
+.fc-dock { gap: 6px; padding: 12px 28px; }
+.fc-dock .ant-btn { height: 34px; padding: 0 12px; font-size: 13px; border-radius: 8px; box-shadow: none; }
+.fc-dock .ant-btn .anticon { font-size: 15px; }
+.fc-lh { padding: 18px 18px 10px; }
+.fc-lh-top h2 { font-size: 20px; }
+.fc-command { height: 36px; margin-top: 12px; }
+.fc-filters { padding: 8px 18px; }
+.fc-filters .fc-seg button { font-size: 13px; padding: 3px 10px; border-radius: 6px; }
+.fc-filters .fc-seg button[data-tone='warn'] { color: var(--ink-muted); }
+.fc-filters .fc-seg button[data-tone='warn'][aria-pressed='true'] { color: #8a5f1c; }
+.fc-rbar { padding: 12px 28px; min-height: 0; color: #9A948A; }
+.fc-rbar .delivery-inbox-icon { width: 30px; height: 30px; color: var(--ink-muted); }
+.fc-rbody { padding: 32px 28px 40px; }
+.fc-palette-schedule { padding: 4px 20px 14px 44px; }
+.fc-palette-schedule .delivery-schedule-summary { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0; padding: 0; border: 0; background: none; font-size: 12px; color: var(--ink-muted); }
+.fc-palette-schedule .delivery-schedule-summary a { display: none; }
+
+/* Narrower windows: the rail folds to icons and the list narrows, so the reader keeps a readable column. */
+@media (max-width: 1279px) and (min-width: 761px) {
+  .radar-shell[data-feed-layout='clarity'] { grid-template-columns: 60px minmax(0, 1fr); }
+  .radar-shell[data-feed-layout='clarity'] .radar-sidebar { padding-inline: 10px; align-items: center; }
+  .radar-shell[data-feed-layout='clarity'] .radar-brand { margin: 0 0 20px; justify-content: center; }
+  .radar-shell[data-feed-layout='clarity'] .radar-brand > span,
+  .radar-shell[data-feed-layout='clarity'] .radar-nav-text,
+  .radar-shell[data-feed-layout='clarity'] .radar-nav-label,
+  .radar-shell[data-feed-layout='clarity'] .radar-status-copy { display: none; }
+  .radar-shell[data-feed-layout='clarity'] .radar-nav-compact { width: 100%; }
+  .radar-shell[data-feed-layout='clarity'] :is(.radar-nav-compact a, .radar-settings-bottom) { position: relative; justify-content: center; padding: 9px 0; }
+  .radar-shell[data-feed-layout='clarity'] .radar-nav-compact .radar-count {
+    position: absolute; top: 2px; right: 2px; margin: 0; min-width: 16px; padding: 0 4px; border-radius: 8px;
+    background: var(--ink-vermilion); color: #fff; font-size: 10px; line-height: 16px; text-align: center;
+  }
+  .radar-shell[data-feed-layout='clarity'] .radar-nav-compact a + .radar-nav-label + a { margin-top: 14px; }
+  .radar-shell[data-feed-layout='clarity'] .radar-sidebar-status { justify-content: center; padding: 10px 0; }
+  .fc-app { grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); }
+  .fc-rbody { padding: 26px 24px 32px; }
+  .fc-title { font-size: 26px; }
+  .fc-evidence[data-has-crop] { grid-template-columns: 200px minmax(0, 1fr); }
+}@media (max-width: 1279px) { .fc-dock kbd { display: none; } .fc-dock { padding-inline: 20px; } }

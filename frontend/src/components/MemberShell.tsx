@@ -56,14 +56,14 @@ function CompactNav({ feedTab, home }: { feedTab: string | null; home: boolean }
   const newsCount = news.data?.items.length ?? 0
   const current = (tab: string | null) => home && feedTab === tab ? 'page' as const : undefined
   return <nav aria-label="个人科研工作台" className="radar-nav-compact">
-    <Link to="/" aria-current={current(null)}><UnorderedListOutlined />今日推送
+    <Link to="/" aria-current={current(null)} title="今日推送" aria-label="今日推送"><UnorderedListOutlined /><span className="radar-nav-text">今日推送</span>
       {paperCount > 0 && <span className="radar-count" aria-label={`${paperCount} 篇未读`}>{paperCount}</span>}</Link>
-    {managed && <Link to="/?tab=history" aria-current={current('history')}><ClockCircleOutlined />推送历史</Link>}
-    <Link to="/?tab=news" aria-current={current('news')}><ProfileOutlined />研究资讯
+    {managed && <Link to="/?tab=history" aria-current={current('history')} title="推送历史" aria-label="推送历史"><ClockCircleOutlined /><span className="radar-nav-text">推送历史</span></Link>}
+    <Link to="/?tab=news" aria-current={current('news')} title="研究资讯" aria-label="研究资讯"><ProfileOutlined /><span className="radar-nav-text">研究资讯</span>
       {newsCount > 0 && <span className="radar-count" aria-label={`${newsCount} 条未读`}>{newsCount}{news.data?.has_more ? '+' : ''}</span>}</Link>
     <div className="radar-nav-label">我的研究</div>
-    <NavLink to="/profile"><UserOutlined />科研画像</NavLink>
-    <NavLink to="/search"><SearchOutlined />检索与探索</NavLink>
+    <NavLink to="/profile" title="科研画像" aria-label="科研画像"><UserOutlined /><span className="radar-nav-text">科研画像</span></NavLink>
+    <NavLink to="/search" title="检索与探索" aria-label="检索与探索"><SearchOutlined /><span className="radar-nav-text">检索与探索</span></NavLink>
   </nav>
 }
 
@@ -131,7 +131,7 @@ export function SingleUserShell({ embeddingAvailable, children }: { embeddingAva
             </div>
           </Link>
         )}
-        {compact && <NavLink to="/settings" className="radar-settings-bottom"><SettingOutlined />设置</NavLink>}
+        {compact && <NavLink to="/settings" className="radar-settings-bottom" title="设置" aria-label="设置"><SettingOutlined /><span className="radar-nav-text">设置</span></NavLink>}
       </aside>
       <div className="radar-body" onScroll={event => showScrolling(event.currentTarget)}>
         <div className="radar-top-fade" aria-hidden="true" />

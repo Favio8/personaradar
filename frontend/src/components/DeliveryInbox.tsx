@@ -6,7 +6,8 @@ import { api } from '../api'
 import { headlineItem, type NoticeItem as Item } from './deliveryNotices'
 import { markNewsRead, noticeEndpoint, noticeKey, type DeliveryInboxState } from './deliveryHelpers'
 
-export default function DeliveryInbox() {
+/** Message history; `compact` renders a bell icon for toolbars that have no room for a labelled button. */
+export default function DeliveryInbox({ compact = false }: { compact?: boolean } = {}) {
   const client = useQueryClient()
   const [params, setParams] = useSearchParams()
   const selected = params.get('notice')
@@ -29,12 +30,13 @@ export default function DeliveryInbox() {
     return next
   }, { replace: true })
   return <>
-    <Badge count={query.data?.unread ?? 0} size="small">
-      <Button icon={<BellOutlined />} onClick={() => setParams(previous => {
+    <Badge count={query.data?.unread ?? 0} size="small" offset={compact ? [-4, 4] : undefined}>
+      <Button icon={<BellOutlined />} type={compact ? 'text' : 'default'} aria-label={compact ? '消息记录' : undefined}
+        title={compact ? '消息记录' : undefined} className={compact ? 'delivery-inbox-icon' : undefined} onClick={() => setParams(previous => {
         const next = new URLSearchParams(previous)
         next.set('inbox', '1')
         return next
-      })}>消息记录</Button>
+      })}>{compact ? null : '消息记录'}</Button>
     </Badge>
     <Drawer title="消息记录" open={open} onClose={close} size="min(640px, 100vw)"
       extra={<Space>
