@@ -2,6 +2,12 @@
 
 All notable changes to **PersonaRadar** are documented in this file.
 
+## [0.2.39] - 2026-12-10
+
+### 修复
+- Zotero Web 模式上传 PDF 附件时，在连接关闭前完成对端地址校验；此前关闭后再读取套接字会抛出 WinError 10038，导致每次真实上传都被中断。
+- Zotero 请求连接失败时记录异常类型和主机（不含密钥），便于排查。
+
 ## [0.2.38] - 2026-12-10
 
 ### 修复
