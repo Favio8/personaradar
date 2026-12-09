@@ -2,6 +2,16 @@
 
 All notable changes to **PersonaRadar** are documented in this file.
 
+## [0.2.38] - 2026-12-10
+
+### 修复
+- 开启系统代理时，只能经代理访问的出版社 PDF 不再因本机 DNS 解析失败被拒；字面内网地址、localhost、单标签主机仍在每一跳重定向时拦截，Clash fake-ip 网段（198.18.0.0/15）仅在走代理时放行。
+- Crossref 论文补全开放全文查找：读取 Crossref link、落地页 `citation_pdf_url`，并以 OpenAlex / Unpaywall 兜底。
+- Zotero Web 模式上传 PDF 附件时接受官方附件代理域（files.zotero.net），并走系统代理。
+- 多模态取证原图恢复显示：证据图接口不再把 UUID 文档 ID 当作整数校验而一律 404。
+- 推荐理由改为“论文做了什么 → 和你的方向哪里匹配”，隔离画像示例文字串入单篇论文，并在句子边界截断。
+- 取证面板按真实状态区分“未下载 PDF / 视觉服务不可用 / 已核查但未读出可核对读数”，普通扫描也记录视觉核查过程。
+
 ## [0.2.37] - 2026-12-09
 
 ### 修复
