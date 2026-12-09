@@ -240,6 +240,21 @@ test('clarity is the default layout and the sidebar links its tabs', async ({ pa
   await page.getByRole('link', { name: /今日推送/ }).click()
   await expect(page.getByRole('button', { name: /存入 Zotero/ })).toBeInViewport()
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1)
+  // A 1000px desktop window leaves a ~987px viewport; down to the 760px phone shell the three panes stay side by side and fit.
+  for (const [width, height] of [[987, 643], [800, 600]]) {
+    await page.setViewportSize({ width, height })
+    await expect(page.getByRole('button', { name: /存入 Zotero/ })).toBeInViewport()
+    const fit = await page.evaluate(() => {
+      const list = document.querySelector('.fc-list')!.getBoundingClientRect()
+      const reader = document.querySelector('.fc-reader')!.getBoundingClientRect()
+      return { overflowX: document.documentElement.scrollWidth - innerWidth, overflowY: document.documentElement.scrollHeight - innerHeight,
+        sideBySide: reader.left >= list.right - 1, readerRight: reader.right - innerWidth }
+    })
+    expect(fit.sideBySide, `${width}px list and reader side by side`).toBe(true)
+    expect(fit.overflowX, `${width}px horizontal overflow`).toBeLessThanOrEqual(1)
+    expect(fit.overflowY, `${width}px vertical overflow`).toBeLessThanOrEqual(1)
+    expect(fit.readerRight, `${width}px reader edge`).toBeLessThanOrEqual(1)
+  }
 })
 
 test('the paper feed layout is chosen in appearance settings', async ({ page }) => {
