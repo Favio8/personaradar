@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PortalRecommendation, ZoteroExportReceipt } from '../../types'
-import { tierOptions } from './feedModel'
+import { dayLabel, mastheadDate, tierOptions } from './feedModel'
 import { evidenceOf, receiptView, tierLabel, type RecommendationFeed } from './useRecommendationFeed'
 
 const receipt = (patch: Partial<ZoteroExportReceipt>): ZoteroExportReceipt => ({
@@ -64,11 +64,24 @@ describe('evidenceOf', () => {
 describe('tierOptions', () => {
   const feed = (tier: RecommendationFeed['tier'], facets: RecommendationFeed['facets']) =>
     ({ tier, facets, focused: false }) as RecommendationFeed
-  it('hides the tier filter when nothing can be filtered', () => {
-    expect(tierOptions(feed('all', { all: 3, must_read: 0, visual: 0, downgraded: 0 }))).toEqual([])
+  it('always offers all and must-read, and hides empty verification tiers', () => {
+    expect(tierOptions(feed('all', { all: 3, must_read: 0, visual: 0, downgraded: 0 })).map(option => [option.label, option.count]))
+      .toEqual([['全部', 3], ['精读', 0]])
   })
   it('keeps an active empty filter visible so it can be cleared', () => {
     expect(tierOptions(feed('downgraded', { all: 3, must_read: 1, visual: 0, downgraded: 0 })).map(option => option.value))
       .toEqual(['all', 'must_read', 'downgraded'])
+  })
+})
+
+describe('dates', () => {
+  it('labels delivery days relative to today', () => {
+    expect(dayLabel(new Date().toISOString())).toBe('今天')
+    expect(dayLabel(new Date(Date.now() - 86_400_000).toISOString())).toBe('昨天')
+    expect(dayLabel(null)).toBe('')
+  })
+  it('writes the masthead date in Chinese numerals', () => {
+    expect(mastheadDate(new Date(2026, 11, 9))).toBe('二〇二六年十二月九日 · 星期三')
+    expect(mastheadDate(new Date(2026, 0, 23))).toBe('二〇二六年一月二十三日 · 星期五')
   })
 })

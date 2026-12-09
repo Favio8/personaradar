@@ -85,3 +85,13 @@ export function PaperDetails({ item, feed, className }: { item: PortalRecommenda
     </details>}
   </div>
 }
+
+/** Previous / next page once a list has grown past the 100-row request cap. */
+export function Pager({ feed }: { feed: RecommendationFeed }) {
+  if (!feed.paged) return null
+  return <span className="feed-pager">
+    <button type="button" disabled={feed.page <= 1} onClick={() => feed.goToPage(feed.page - 1)}>上一页</button>
+    <span>第 {feed.page} / {feed.pageCount} 页</span>
+    <button type="button" disabled={feed.page >= feed.pageCount} onClick={() => feed.goToPage(feed.page + 1)}>下一页</button>
+  </span>
+}

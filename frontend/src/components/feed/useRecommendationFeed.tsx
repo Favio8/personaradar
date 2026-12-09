@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
+import dayjs from 'dayjs'
 import { App, Drawer } from 'antd'
 import { api } from '../../api'
 import { resolveApiUrl } from '../../desktopBridge'
@@ -32,6 +33,8 @@ export const FEEDBACK_LABELS: Record<FeedbackAction, string> = { interested: '�
 
 export interface FeedOptions {
   recentDays?: number
+  /** Delivery history: hide the papers the home feed already shows for this many days. */
+  historyAfterDays?: number
   initialFeed?: boolean
   defaultReadState?: ReadState
   /** Off while another tab is shown, so the list and receipt polling do not run unseen. */
@@ -121,7 +124,7 @@ export function authorsOf(paper: PortalRecommendation['paper'], limit = 6): stri
  * Data and actions for the paper recommendation tab, shared by the compact layouts.
  * Query keys and endpoints match the classic cards so caches and invalidations stay in sync.
  */
-export function useRecommendationFeed({ recentDays, initialFeed, defaultReadState = 'unread', enabled = true }: FeedOptions) {
+export function useRecommendationFeed({ recentDays, historyAfterDays, initialFeed, defaultReadState = 'all', enabled = true }: FeedOptions) {
   const { message } = App.useApp()
   const client = useQueryClient()
   const [searchParams] = useSearchParams()
@@ -130,15 +133,36 @@ export function useRecommendationFeed({ recentDays, initialFeed, defaultReadStat
   const [readState, setReadStateValue] = useState<ReadState>(defaultReadState)
   const [tier, setTierValue] = useState<TierFilter>('all')
   const [query, setQueryValue] = useState('')
+  const [direction, setDirectionValue] = useState<number>()
+  const [includeRecent, setIncludeRecentValue] = useState(false)
+  const [range, setRangeValue] = useState<[string, string] | null>(null)
   const [pageSize, setPageSize] = useState(PAGE_STEP)
   const [reading, setReading] = useState<{ title: string; url: string } | null>(null)
   const [abstractItem, setAbstractItem] = useState<PortalRecommendation | null>(null)
   const [auditItem, setAuditItem] = useState<PortalRecommendation | null>(null)
   const [zoteroTarget, setZoteroTarget] = useState<ZoteroTarget | null>(null)
 
+  const [page, setPage] = useState(1)
+  // The home feed covers the recent window; when that window holds no pushes at all, it shows the latest
+  // pushes instead, so the page never opens blank. Every filter and bulk action then applies to that list.
+  const probeKey = recentDays ? new URLSearchParams({ status: 'pushed', recent_days: String(recentDays), page: '1', page_size: '1' }).toString() : ''
+  const probe = useQuery({
+    queryKey: ['portal-recommendations', 'probe', probeKey],
+    queryFn: () => api<FeedPage>(`/api/member/recommendations?${probeKey}`),
+    enabled: enabled && Boolean(recentDays) && !focused,
+  })
+  const fallback = Boolean(recentDays && probe.data && probe.data.total === 0)
+  const windowDays = fallback ? undefined : recentDays
+
   // Filters that also scope "mark all as read", so the bulk action matches what is listed.
   const scope = new URLSearchParams()
-  if (!focused && recentDays) scope.set('recent_days', String(recentDays))
+  if (!focused && windowDays) scope.set('recent_days', String(windowDays))
+  if (!focused && historyAfterDays && !includeRecent) scope.set('exclude_recent_days', String(historyAfterDays))
+  if (!focused && direction) scope.set('direction_id', String(direction))
+  if (!focused && range) {
+    scope.set('date_from', dayjs(range[0]).startOf('day').toISOString())
+    scope.set('date_to', dayjs(range[1]).endOf('day').toISOString())
+  }
   if (!focused && query) scope.set('q', query)
   if (!focused && tier !== 'all') scope.set('tier', tier)
   const scopeQuery = scope.toString()
@@ -147,16 +171,19 @@ export function useRecommendationFeed({ recentDays, initialFeed, defaultReadStat
   scope.forEach((value, key) => params.set(key, value))
   if (!focused && readState !== 'all') params.set('read_state', readState)
   params.set('status', 'pushed')
-  params.set('page', '1')
+  params.set('page', String(focused ? 1 : page))
   params.set('page_size', String(pageSize))
   const listKey = params.toString()
+  const activeKey = listKey
 
   const list = useQuery({
     queryKey: ['portal-recommendations', listKey],
     queryFn: () => api<FeedPage>(`/api/member/recommendations?${listKey}`),
     placeholderData: keepPreviousData,
-    enabled,
+    // Wait for the window probe so the first request already uses the right scope.
+    enabled: enabled && (!recentDays || focused || probe.isFetched),
   })
+  const hasScopedFilter = Boolean(query || tier !== 'all' || direction || range)
   useEffect(() => {
     if (initialFeed && !list.isPending) finishStartupPreview()
   }, [initialFeed, list.isPending])
@@ -167,11 +194,12 @@ export function useRecommendationFeed({ recentDays, initialFeed, defaultReadStat
     onSuccess: (_, variables) => {
       if (variables.deferRefresh) {
         const stamp = variables.read ? new Date().toISOString() : null
-        client.setQueryData<FeedPage>(['portal-recommendations', listKey], old => old ? {
+        client.setQueryData<FeedPage>(['portal-recommendations', activeKey], old => old ? {
           ...old, items: old.items.map(it => it.id === variables.id ? { ...it, read_at: stamp } : it),
         } : old)
         // Keep this list stable while other cached views (read tab, facets, history) refetch later.
         void client.invalidateQueries({ queryKey: ['portal-recommendations'], refetchType: 'none' })
+        void client.invalidateQueries({ queryKey: ['portal-recommendations', 'badge'] })
       } else {
         void client.invalidateQueries({ queryKey: ['portal-recommendations'] })
       }
@@ -183,6 +211,7 @@ export function useRecommendationFeed({ recentDays, initialFeed, defaultReadStat
       `/api/member/radar/delivery/papers/read-all${scopeQuery ? `?${scopeQuery}` : ''}`, { method: 'POST' }),
     onSuccess: res => {
       setPageSize(PAGE_STEP)
+      setPage(1)
       void client.invalidateQueries({ queryKey: ['portal-recommendations'] })
       void message.success(res.marked > 0 ? `已将 ${res.marked} 篇论文标为已读` : '当前没有未读论文')
     },
@@ -231,8 +260,8 @@ export function useRecommendationFeed({ recentDays, initialFeed, defaultReadStat
   const markRead = (item: PortalRecommendation) => {
     if (!item.read_at && 'read_at' in item) readingState.mutate({ id: item.id, read: true, deferRefresh: true })
   }
-  const resetPage = () => setPageSize(PAGE_STEP)
-  const items = list.data?.items ?? []
+  const resetPage = () => { setPageSize(PAGE_STEP); setPage(1) }
+  const items = enabled ? list.data?.items ?? [] : []
   const total = list.data?.total ?? 0
 
   const overlays = <>
@@ -254,13 +283,20 @@ export function useRecommendationFeed({ recentDays, initialFeed, defaultReadStat
 
   return {
     list, items, total, focused, facets: list.data?.facets,
-    hasMore: !focused && items.length < total && pageSize < PAGE_LIMIT,
+    hasMore: !focused && page === 1 && items.length < total && pageSize < PAGE_LIMIT,
+    // Past 100 rows the list pages instead of growing; the endpoint caps page_size at 100.
+    paged: !focused && pageSize >= PAGE_LIMIT && total > PAGE_LIMIT,
+    page, pageCount: Math.max(1, Math.ceil(total / pageSize)),
+    goToPage: (value: number) => setPage(value),
     reachedLimit: !focused && items.length < total && pageSize >= PAGE_LIMIT,
     loadMore: () => setPageSize(size => Math.min(PAGE_LIMIT, size + PAGE_STEP)),
     readState, setReadState: (value: ReadState) => { setReadStateValue(value); resetPage() },
     tier, setTier: (value: TierFilter) => { setTierValue(value); resetPage() },
     query, setQuery: (value: string) => { setQueryValue(value.trim()); resetPage() },
-    hasScopedFilter: Boolean(query || tier !== 'all'),
+    hasScopedFilter, fallback,
+    direction, setDirection: (value?: number) => { setDirectionValue(value); resetPage() },
+    includeRecent, setIncludeRecent: (value: boolean) => { setIncludeRecentValue(value); resetPage() },
+    range, setRange: (value: [string, string] | null) => { setRangeValue(value); resetPage() },
     markAllRead, readingState, feedback,
     receiptFor: (item: PortalRecommendation) => receiptView(byPaper[item.paper.id]),
     overlayOpen: Boolean(reading || abstractItem || auditItem || zoteroTarget),

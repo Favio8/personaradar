@@ -30,6 +30,13 @@ const items = [
   paper(3, 'Event-based Vision: A Survey', '系统梳理事件相机的成像原理、算法与应用。', 76, null),
 ]
 
+const newsItems = [
+        { id: 1, title: '开源社区发布新一批端侧多模态评测集', source: 'AIHOT', url: 'https://example.org/1', published_at: '2026-12-07T02:00:00Z',
+          summary: '', ai_summary: null, can_summarize: false, read_at: null, feedback: null, topics: [] },
+  { id: 2, title: '事件相机数据集新增夜间驾驶子集', source: 'AI 日报', url: 'https://example.org/2', published_at: '2026-12-06T08:00:00Z',
+    summary: '', ai_summary: null, can_summarize: false, read_at: null, feedback: null, topics: [] },
+]
+
 const tableSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="420" height="150" font-family="Georgia" font-size="13">
 <rect width="420" height="150" fill="#fff"/><line x1="10" y1="22" x2="410" y2="22" stroke="#222"/><line x1="10" y1="40" x2="410" y2="40" stroke="#222"/>
 <text x="14" y="36" font-weight="bold">Model</text><text x="300" y="36" font-weight="bold">EN-DE</text>
@@ -53,6 +60,10 @@ async function setup(page: Page, layout: string, readIds = new Set<number>()) {
       readIds.add(Number(url.pathname.split('/').at(-2)))
       return route.fulfill({ json: { ok: true } })
     }
+    if (url.pathname === '/api/member/radar/delivery/news' && url.searchParams.get('item_id')) {
+      const id = Number(url.searchParams.get('item_id'))
+      return route.fulfill({ json: { has_more: false, topics: [], items: newsItems.filter(item => item.id === id) } })
+    }
     const unread = url.searchParams.get('read_state') === 'unread'
     const listed = items.filter(item => !unread || !readIds.has(item.id))
     const data: Record<string, unknown> = {
@@ -73,11 +84,7 @@ async function setup(page: Page, layout: string, readIds = new Set<number>()) {
       '/api/member/radar/profile-events': { events: [], layers: { explicit: { directions: [{ name: '序列建模', weight: 0.88 },
         { name: '事件视觉', weight: 0.72 }, { name: '端侧多模态', weight: 0.6 }] }, inferred: { directions: [{ name: '高效微调', weight: 0.46 }] },
         temporary: { directions: [{ name: '医学影像', weight: 0.22 }] } } },
-      '/api/member/radar/delivery/news': { has_more: false, topics: [], items: [
-        { id: 1, title: '开源社区发布新一批端侧多模态评测集', source: 'AIHOT', url: 'https://example.org/1', published_at: '2026-12-07T02:00:00Z',
-          summary: '', ai_summary: null, can_summarize: false, read_at: null, feedback: null, topics: [] },
-        { id: 2, title: '事件相机数据集新增夜间驾驶子集', source: 'AI 日报', url: 'https://example.org/2', published_at: '2026-12-06T08:00:00Z',
-          summary: '', ai_summary: null, can_summarize: false, read_at: null, feedback: null, topics: [] }] },
+      '/api/member/radar/delivery/news': { has_more: false, topics: [], items: newsItems },
       '/api/member/radar/run-now': { id: 'scan-2', status: 'queued', phases: { papers: { status: 'queued' }, news: { status: 'skipped' } } },
     }
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify(url.pathname in data ? data[url.pathname] : {}) })
@@ -134,9 +141,68 @@ test('clarity keeps the reader on a neighbour, leaves arrows to scrolling and cl
   const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('button')?.textContent, { x: box.x + box.width / 2, y: box.y + box.height / 2 })
   expect(hit).toContain('双语摘要')
 
+  await page.getByRole('button', { name: '仅未读' }).click()
+  await expect(reader.getByRole('heading', { name: /LoRA/ })).toBeVisible()
   await page.getByRole('button', { name: '标为已读', exact: true }).click()
   await expect(list.getByRole('option')).toHaveCount(2)
   await expect(reader.getByRole('heading', { name: 'Event-based Vision: A Survey' })).toBeVisible()
+})
+
+test('clarity reads news in the same panes and scopes the history list', async ({ page }) => {
+  await setup(page, 'clarity')
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const history = page.waitForRequest(request => request.url().includes('/api/member/recommendations?') && request.url().includes('exclude_recent_days=7'))
+  await page.goto('/?tab=history')
+  await history
+  await expect(page.getByRole('heading', { name: '推送历史' })).toBeVisible()
+
+  await page.getByRole('link', { name: /研究资讯/ }).click()
+  await expect(page.getByRole('listbox', { name: '资讯' }).getByRole('option')).toHaveCount(2)
+  const reader = page.getByRole('article', { name: '资讯详情' })
+  await expect(reader.getByRole('heading', { name: '开源社区发布新一批端侧多模态评测集' })).toBeVisible()
+  const feedback = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/news/1/reading')
+    && request.postData()?.includes('interested') === true)
+  await page.keyboard.press('l')
+  await feedback
+  await page.keyboard.press('j')
+  await expect(reader.getByRole('heading', { name: '事件相机数据集新增夜间驾驶子集' })).toBeVisible()
+})
+
+test('compact feeds survive real-world edge cases: empty window, date filters, inbox links', async ({ page }) => {
+  await setup(page, 'clarity')
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.route('**/api/member/recommendations?*', route => {
+    const url = new URL(route.request().url())
+    const empty = url.searchParams.has('recent_days')
+    return route.fulfill({ json: { total: empty ? 0 : items.length, page: 1, page_size: 20, items: empty ? [] : items,
+      facets: { all: empty ? 0 : 3, must_read: 0, visual: 0, downgraded: 0 } } })
+  })
+  const reads: string[] = []
+  page.on('request', request => { if (request.method() === 'PUT' && request.url().includes('/news/')) reads.push(request.url()) })
+  await page.goto('/')
+  await expect(page.getByText('近 7 天没有新推荐，显示最近的推送。')).toBeVisible()
+  await expect(page.getByRole('listbox', { name: '推荐论文' }).getByRole('option')).toHaveCount(3)
+
+  await page.goto('/?tab=history')
+  await page.getByRole('button', { name: /筛选/ }).click()
+  const dated = page.waitForRequest(request => request.url().includes('date_from=') && request.url().includes('date_to='))
+  const range = page.locator('.fc-more-filters .ant-picker')
+  await range.locator('input').first().fill('2026-12-01')
+  await range.locator('input').first().press('Enter')
+  await range.locator('input').last().fill('2026-12-09')
+  await range.locator('input').last().press('Enter')
+  await dated
+  await expect(page.getByRole('heading', { name: '推送历史' })).toBeVisible()
+
+  await page.goto('/?tab=news&news=2')
+  const reader = page.getByRole('article', { name: '资讯详情' })
+  await expect(reader.getByRole('heading', { name: '事件相机数据集新增夜间驾驶子集' })).toBeVisible()
+  await page.waitForTimeout(800)
+  expect(reads).toEqual([])
+  await page.getByRole('listbox', { name: '资讯' }).getByRole('option').first().click()
+  await expect(reader.getByRole('heading', { name: '开源社区发布新一批端侧多模态评测集' })).toBeVisible()
+  await expect(page).not.toHaveURL(/news=2/)
+  await expect.poll(() => reads.length).toBe(1)
 })
 
 test('edition layout promotes a paper to the front page and sets the next goal', async ({ page, isMobile }) => {
@@ -145,7 +211,7 @@ test('edition layout promotes a paper to the front page and sets the next goal',
   await page.goto('/')
   await expect(page.getByRole('heading', { name: '研究晨报' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Attention Is All You Need' })).toBeVisible()
-  await expect(page.getByText('与原文一致')).toBeVisible()
+  await expect(page.getByText('与摘要一致')).toBeVisible()
   await shot(page, isMobile ? 'edition-mobile' : 'edition')
 
   await page.getByRole('region', { name: '本期其余' }).getByRole('button', { name: /LoRA/ }).click()
@@ -179,6 +245,6 @@ test('the paper feed layout is chosen in appearance settings', async ({ page }) 
   await options.getByRole('button', { name: /研究晨报/ }).click()
   await expect(options.getByRole('button', { name: /研究晨报/ })).toHaveAttribute('aria-pressed', 'true')
   expect(await page.evaluate(() => localStorage.getItem('radar.feedLayout'))).toBe('edition')
-  await page.getByRole('link', { name: '论文推送' }).click()
+  await page.getByRole('link', { name: '今日推送' }).click()
   await expect(page.getByRole('heading', { name: '研究晨报' })).toBeVisible()
 })

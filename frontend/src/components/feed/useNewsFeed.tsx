@@ -1,0 +1,122 @@
+import { useState } from 'react'
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
+import { App } from 'antd'
+import { api } from '../../api'
+import { serviceWaitText } from '../../desktopBridge'
+import { topicRuleFor, type TopicRule } from '../newsArchiveHelpers'
+import type { Story } from '../SubscriptionNews'
+import { useWorkspaceRuntime } from '../workspaceRuntime'
+
+export type NewsView = 'unread' | 'latest' | 'interested'
+type NewsPage = { items: Story[]; has_more: boolean; timezone?: string; topics: TopicRule[] }
+
+const root = '/api/member/radar/delivery'
+// Every key starts with 'subscription-news', so the classic news view and these lists invalidate each other.
+const newsKey = ['subscription-news'] as const
+
+export const NEWS_VIEWS: { value: NewsView; label: string }[] = [
+  { value: 'latest', label: '最新' }, { value: 'unread', label: '未读' }, { value: 'interested', label: '感兴趣' },
+]
+
+/** Data and actions for the compact news layouts; endpoints and messages match SubscriptionNews. */
+export function useNewsFeed({ enabled = true }: { enabled?: boolean } = {}) {
+  const { message } = App.useApp()
+  const client = useQueryClient()
+  const [params, setParams] = useSearchParams()
+  const linked = Number(params.get('news'))
+  const [view, setViewValue] = useState<NewsView>('latest')
+  const [query, setQueryValue] = useState('')
+  const refreshWait = serviceWaitText(useWorkspaceRuntime(), 'news')
+
+  const listKey = [...newsKey, 'compact', view, query] as const
+  const list = useInfiniteQuery({
+    queryKey: listKey,
+    enabled,
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) => {
+      const search = new URLSearchParams({ view, page: String(pageParam) })
+      if (query) search.set('q', query)
+      return api<NewsPage>(`${root}/news?${search.toString()}`)
+    },
+    getNextPageParam: (last, pages) => last.has_more ? pages.length + 1 : undefined,
+    placeholderData: keepPreviousData,
+    refetchInterval: 20_000,
+  })
+  const linkedStory = useQuery({
+    queryKey: [...newsKey, linked],
+    enabled: enabled && linked > 0,
+    queryFn: () => api<NewsPage>(`${root}/news?item_id=${linked}`),
+    retry: false,
+  })
+
+  const patch = (id: number, change: Partial<Story>) => client.setQueryData<InfiniteData<NewsPage>>(listKey, old => old && {
+    ...old, pages: old.pages.map(page => ({ ...page, items: page.items.map(item => item.id === id ? { ...item, ...change } : item) })),
+  })
+  const reading = useMutation({
+    mutationFn: ({ id, read, feedback }: { id: number; read?: boolean; feedback?: 'interested' | 'hidden' | 'clear'; quiet?: boolean }) =>
+      api(`${root}/news/${id}/reading`, { method: 'PUT', body: JSON.stringify({ read, feedback }) }),
+    onSuccess: (_, variables) => {
+      if (variables.read !== undefined) patch(variables.id, { read_at: variables.read ? new Date().toISOString() : null })
+      if (variables.feedback !== undefined) {
+        patch(variables.id, { feedback: variables.feedback === 'clear' ? null : variables.feedback })
+        if (variables.feedback === 'interested') void message.success('已标记为感兴趣，可在「感兴趣」查看')
+        else if (variables.feedback === 'hidden') void message.success('已隐藏这条资讯，可在「主题与日期归档」的历史中恢复')
+        else void message.success('已更新标记')
+      }
+      // Keep the visible list stable; other news views refetch when shown.
+      void client.invalidateQueries({ queryKey: newsKey, refetchType: variables.quiet ? 'none' : 'active' })
+      void client.invalidateQueries({ queryKey: [...newsKey, 'badge'] })
+    },
+    onError: error => void message.error(error.message),
+  })
+  const markAllRead = useMutation({
+    mutationFn: () => {
+      const search = new URLSearchParams({ view })
+      if (query) search.set('q', query)
+      return api<{ marked: number }>(`${root}/news/read-all?${search.toString()}`, { method: 'POST' })
+    },
+    onSuccess: res => {
+      void client.invalidateQueries({ queryKey: newsKey })
+      void message.success(res.marked > 0 ? `已将 ${res.marked} 条资讯标为已读` : '当前没有未读资讯')
+    },
+    onError: error => void message.error(error.message),
+  })
+  const topic = useMutation({
+    mutationFn: ({ item_id, label, preference }: { item_id?: number; label: string; preference: 'followed' | 'blocked' | 'clear' }) =>
+      api(`${root}/news-topics`, { method: 'PUT', body: JSON.stringify({ item_id, label, preference }) }),
+    onSuccess: (_, change) => {
+      void client.invalidateQueries({ queryKey: newsKey })
+      if (change.preference === 'followed') void message.success(`已关注主题「${change.label}」，匹配资讯将显示在「感兴趣」`)
+      else if (change.preference === 'blocked') void message.success(`已屏蔽主题「${change.label}」`)
+      else void message.success(`已取消主题规则「${change.label}」`)
+    },
+    onError: error => void message.error(error.message),
+  })
+  const refresh = useMutation({
+    mutationFn: () => api(`${root}/refresh`, { method: 'POST' }),
+    onSuccess: () => void message.success('正在检查订阅源，有更新时列表会自动刷新'),
+    onError: error => void message.error(error.message),
+  })
+
+  const pages = list.data?.pages ?? []
+  const items = pages.flatMap(page => page.items)
+  const rules = pages[0]?.topics ?? []
+  const linkedItem = linked > 0 ? linkedStory.data?.items[0] : undefined
+  return {
+    list, items, rules, view, query, refreshWait, linkedItem,
+    linkedFailed: linked > 0 && linkedStory.isError,
+    clearLink: () => { if (linked > 0) setParams({ tab: 'news' }, { replace: true }) },
+    setView: (value: NewsView) => setViewValue(value),
+    setQuery: (value: string) => setQueryValue(value.trim()),
+    hasUnread: items.some(item => !item.read_at),
+    markAllRead, refresh, topic, reading,
+    markRead: (item: Story) => { if (!item.read_at) reading.mutate({ id: item.id, read: true, quiet: true }) },
+    toggleRead: (item: Story) => reading.mutate({ id: item.id, read: !item.read_at }),
+    toggleFeedback: (item: Story, feedback: 'interested' | 'hidden') =>
+      reading.mutate({ id: item.id, feedback: item.feedback === feedback ? 'clear' : feedback }),
+    topicState: (label: string) => topicRuleFor(label, rules),
+  }
+}
+
+export type NewsFeed = ReturnType<typeof useNewsFeed>

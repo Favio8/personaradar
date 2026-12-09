@@ -401,9 +401,9 @@ export default function RadarFeedPage() {
         {managed && <Link to="/settings?tab=delivery">推送与资讯源设置</Link>}
         {params.has('recommendation') && <Button type="link" onClick={() => setParams({})}>查看全部推荐</Button>}
       </div>,
-      historyTab: managed ? <PortalPapersPage embedded defaultReadState="all" directions={prefs.data?.directions ?? []}
-        historyAfterDays={prefs.data?.preferences?.paper_history_days ?? 7} /> : null,
-      newsTab: managed ? <SubscriptionNews /> : <PortalNewsPage embedded />,
+      directions: prefs.data?.directions ?? [],
+      recentDays,
+      newsManager: managed ? <SubscriptionNews /> : <PortalNewsPage embedded />,
       goal, setGoal, presets: GOAL_PRESETS,
       runScan: () => { if (!blockedReason && !start.isPending) start.mutate() },
       scanning: start.isPending,
@@ -418,7 +418,7 @@ export default function RadarFeedPage() {
     const feedOptions = {
       recentDays,
       initialFeed: managed && tab === 'papers' && !prefs.isPending,
-      defaultReadState: managed ? 'unread' as const : 'all' as const,
+      defaultReadState: 'all' as const,
     }
     // Wait for delivery preferences so the first list request already uses the reader's history window.
     const ready = !managed || !prefs.isPending

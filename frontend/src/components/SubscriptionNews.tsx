@@ -15,7 +15,7 @@ const queryKey = ['subscription-news']
 type View = 'unread' | 'latest' | 'interested' | 'history'
 type InterestScope = 'all' | 'starred' | 'topics'
 type SummaryScope = 'full_article' | 'rss_excerpt' | null
-type Story = {
+export type Story = {
   id: number; title: string; source: string; url: string | null; published_at: string; summary: string
   ai_summary: string | null; ai_summary_scope?: SummaryScope; ai_summary_stale?: boolean
   can_summarize: boolean; read_at: string | null
@@ -53,7 +53,8 @@ type Summary = {
   stale?: boolean
 }
 
-function StoryDetail({ item, close }: { item: Story; close: () => void }) {
+/** Summary, AI digest and source excerpt of one story; shared by the drawer and the compact news reader. */
+export function StoryBody({ item, showMeta = true }: { item: Story; showMeta?: boolean }) {
   const client = useQueryClient()
   const summaryWait = serviceWaitText(useWorkspaceRuntime(), 'interactive')
   const route = `${root}/news/${item.id}/summary`
@@ -91,13 +92,12 @@ function StoryDetail({ item, close }: { item: Story; close: () => void }) {
     }
   }, [summary.data?.status, summary.data?.summary, client])
 
-  return <Drawer title={item.title} open onClose={close} size="min(720px, 100vw)">
-    <Space orientation="vertical" size="middle" style={{ display: 'flex' }}>
-      <Space wrap>
+  return <Space orientation="vertical" size="middle" style={{ display: 'flex' }}>
+      {showMeta && <Space wrap>
         <Tag>{item.source}</Tag>
         <Typography.Text type="secondary">{new Date(item.published_at).toLocaleString('zh-CN')}</Typography.Text>
         {safeUrl && <Button size="small" href={safeUrl} target="_blank" rel="noopener noreferrer">打开原文</Button>}
-      </Space>
+      </Space>}
 
       {value ? (
         <Card
@@ -159,7 +159,10 @@ function StoryDetail({ item, close }: { item: Story; close: () => void }) {
         {introduction.error && <Alert type="warning" title={introduction.error.message} />}
       </Space>}
     </Space>
-  </Drawer>
+}
+
+function StoryDetail({ item, close }: { item: Story; close: () => void }) {
+  return <Drawer title={item.title} open onClose={close} size="min(720px, 100vw)"><StoryBody item={item} /></Drawer>
 }
 
 export default function SubscriptionNews() {

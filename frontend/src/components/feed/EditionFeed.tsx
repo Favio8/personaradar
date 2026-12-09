@@ -1,14 +1,17 @@
-import { useRef, useState, type CSSProperties } from 'react'
+import { useState, type CSSProperties, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
-import { Alert, Button, Empty, Input, Spin } from 'antd'
+import { Link, useNavigate } from 'react-router-dom'
+import { Alert, Button, Drawer, Empty, Input, Select, Spin } from 'antd'
 import { CheckCircleOutlined, CloseOutlined, WarningOutlined } from '@ant-design/icons'
 import { api } from '../../api'
 import InkSealMark from '../BrandMark'
+import { useModelReadiness } from '../modelReadiness'
 import { safeHttpUrl } from '../safeUrl'
+import { StoryBody, type Story } from '../SubscriptionNews'
 import type { PortalRecommendation } from '../../types'
-import { EvidenceCrop, PaperDetails, ReceiptNote } from './feedParts'
-import { formatShortTime, READ_STATES, tierOptions, type FeedChrome, type FeedTab } from './feedModel'
+import { EvidenceCrop, Pager, PaperDetails, ReceiptNote } from './feedParts'
+import { dayLabel, formatShortTime, mastheadDate, tierOptions, type FeedChrome, type FeedTab } from './feedModel'
+import { NEWS_VIEWS, useNewsFeed, type NewsFeed } from './useNewsFeed'
 import {
   authorsOf,
   evidenceOf,
@@ -20,17 +23,6 @@ import {
   type RecommendationFeed,
 } from './useRecommendationFeed'
 import './feedLayouts.css'
-
-const DIGITS = '〇一二三四五六七八九'
-const chineseNumber = (value: number) => value <= 10 ? (value === 10 ? '十' : DIGITS[value])
-  : value < 20 ? `十${DIGITS[value % 10]}` : `${DIGITS[Math.floor(value / 10)]}十${value % 10 ? DIGITS[value % 10] : ''}`
-
-/** 二〇二六年十二月九日 · 星期三, in the voice of a printed masthead. */
-function mastheadDate(date: Date): string {
-  const year = [...String(date.getFullYear())].map(digit => DIGITS[Number(digit)]).join('')
-  const weekday = date.toLocaleDateString('zh-CN', { weekday: 'long' })
-  return `${year}年${chineseNumber(date.getMonth() + 1)}月${chineseNumber(date.getDate())}日 · ${weekday}`
-}
 
 interface Interest { name: string; weight: number }
 interface ProfileEvents { layers?: Record<string, { directions?: Interest[] } | undefined> }
@@ -49,9 +41,9 @@ function ProfileWeights() {
   const rows = [...merged.entries()].sort((a, b) => b[1].weight - a[1].weight).slice(0, 5)
   if (!rows.length) return null
   return <section>
-    <h4>你的画像<Link to="/profile">由反馈更新</Link></h4>
+    <h4>你的画像 · 本周<Link to="/profile">由反馈更新</Link></h4>
     <ul className="fe-weights">{rows.map(([name, row], index) => <li key={name} data-hot={index < 2 || undefined}>
-      <span>{name}{row.temporary && <small> 临时</small>}</span>
+      <span>{name}{index < 2 && ' ↑'}{row.temporary && <small> 临时</small>}</span>
       <i style={{ '--w': `${Math.min(100, row.weight * 100)}%` } as CSSProperties} />
     </li>)}</ul>
   </section>
@@ -68,7 +60,7 @@ function NewsBrief({ onOpen }: { onOpen: () => void }) {
   const items = news.data?.items?.slice(0, 4) ?? []
   if (!items.length) return null
   return <section>
-    <h4>简讯<button type="button" onClick={onOpen}>全部资讯</button></h4>
+    <h4>简讯<button type="button" onClick={onOpen}>{[...new Set(items.map(item => item.source))].slice(0, 2).join(' · ')}</button></h4>
     <ul className="fe-brief">{items.map(story => {
       const url = safeHttpUrl(story.url)
       return <li key={story.id}>
@@ -79,7 +71,27 @@ function NewsBrief({ onOpen }: { onOpen: () => void }) {
   </section>
 }
 
-function Lede({ item, feed }: { item: PortalRecommendation; feed: RecommendationFeed }) {
+/** First sentence becomes the standfirst; the rest opens the article body. */
+function splitSummary(text: string): [string, string] {
+  const clean = text.trim()
+  const match = /^(.{12,}?[。！？!?])(?=\S)/.exec(clean)
+  return match ? [match[1], clean.slice(match[1].length).trim()] : [clean, '']
+}
+
+function flashNote(index: number) {
+  const note = document.getElementById(`fe-note-${index}`)
+  if (!note) return
+  note.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  note.dataset.flash = 'true'
+  window.setTimeout(() => { delete note.dataset.flash }, 900)
+}
+
+function Mark({ n, total }: { n: number; total: number }) {
+  if (n > total) return null
+  return <sup><button type="button" className="fe-sup" onClick={() => flashNote(n)} aria-label={`页边注 ${n}`}>{n}</button></sup>
+}
+
+function Lede({ item, feed, kicker }: { item: PortalRecommendation; feed: RecommendationFeed; kicker: string }) {
   const evidence = evidenceOf(item)
   const { decision, snapshot, visual, reading } = evidence
   const links = feed.links(item)
@@ -88,7 +100,10 @@ function Lede({ item, feed }: { item: PortalRecommendation; feed: Recommendation
   const distinctReadReason = readReason && readReason !== item.reason?.trim() ? readReason : ''
   const liked = item.feedback_actions.includes('interested')
   const dismissed = item.feedback_actions.includes('not_relevant')
+  const [stand, opening] = splitSummary(summaryOf(item))
+  const notes = evidence.trail.length
   const paragraphs = [
+    opening && { key: 'opening', label: '', text: opening },
     item.reason && { key: 'reason', label: '为什么是你', text: item.reason },
     distinctReadReason && { key: 'read', label: '为什么精读', text: distinctReadReason },
     decision?.core_method && { key: 'method', label: '方法', text: decision.core_method },
@@ -98,20 +113,21 @@ function Lede({ item, feed }: { item: PortalRecommendation; feed: Recommendation
     <EvidenceCrop className="fe-figure-crop" url={evidence.cropUrl} onClick={() => feed.openAudit(item)}
       alt={`${visual.locator} 第 ${visual.page} 页裁剪图`} />
     <figcaption>
-      <b>图 1</b>{'\u3000'}{visual.locator}，第 {visual.page} 页。
-      {reading ? <>本机视觉模型读取「{reading.row} · {reading.metric}」为 <strong>{reading.value}</strong>。</> : visual.observed}
+      <b>图 1</b>{'\u3000'}原文 {visual.locator}，第 {visual.page} 页。
+      {reading ? <>红框为本机视觉模型读数 <strong>{reading.value}</strong>（{reading.row} · {reading.metric}）。</> : visual.observed}
       {evidence.corroborated
-        ? <span className="feed-ok"> <CheckCircleOutlined aria-hidden /> 与原文一致</span>
+        ? <span className="feed-ok"> <CheckCircleOutlined aria-hidden /> 与摘要一致</span>
         : <span className="feed-warn"> <WarningOutlined aria-hidden /> 待复核</span>}
     </figcaption>
   </figure>
+  // Margin note markers follow the reading order: judgement, page choice, verification.
   return <article className="fe-lede" key={item.id}>
-    <div className="fe-kicker"><span>头版 · {tierLabel(item)}</span><span>{venueOf(item.paper)}</span>
+    <div className="fe-kicker"><span>{kicker} · {tierLabel(item)}</span><span>{venueOf(item.paper)}</span>
       <span>推荐于 {formatShortTime(item.recommended_at)}</span></div>
-    <h3 className="fe-headline">{links.paper
+    <h3 className="fe-headline" data-length={item.paper.title.length > 90 ? 'long' : item.paper.title.length > 55 ? 'medium' : undefined}>{links.paper
       ? <a href={links.paper} target="_blank" rel="noopener noreferrer" onClick={() => feed.markRead(item)}>{item.paper.title}</a>
       : item.paper.title}</h3>
-    <p className="fe-stand">{summaryOf(item)}</p>
+    <p className="fe-stand">{stand}<Mark n={1} total={notes} /></p>
     <div className="fe-byline">
       <span>{authorsOf(item.paper, 8)}</span>
       <span className="fe-byline-links">
@@ -121,22 +137,23 @@ function Lede({ item, feed }: { item: PortalRecommendation; feed: Recommendation
         <button type="button" onClick={() => feed.openAbstract(item)}>中英摘要</button>
       </span>
     </div>
-    {(paragraphs.length > 0 || figure) && <div className="fe-body" data-columns={paragraphs.length + (figure ? 2 : 0) > 2 || undefined}>
-      {paragraphs.slice(0, 1).map(part => <p key={part.key}>{part.text}</p>)}
+    {(paragraphs.length > 0 || figure || evidence.downgraded) && <div className="fe-body" data-columns={paragraphs.length + (figure ? 2 : 0) > 2 || undefined}>
+      {paragraphs.slice(0, 1).map(part => <p key={part.key} className="fe-drop">{part.text}<Mark n={2} total={notes} /></p>)}
       {figure}
-      {paragraphs.slice(1).map(part => <p key={part.key}>{part.label && <b>{part.label}{'\u3000'}</b>}{part.text}</p>)}
-      {evidence.downgraded && <p className="feed-warn">防幻觉降级：{snapshot?.downgrade_reason}</p>}
+      {paragraphs.slice(1).map((part, index) => <p key={part.key}>{part.label && <b>{part.label}{'\u3000'}</b>}{part.text}
+        {index === paragraphs.length - 2 && <Mark n={3} total={notes} />}</p>)}
+      {evidence.downgraded && <aside className="fe-editor-note"><b>编者按</b>本条触发防幻觉降级，只作速览：{snapshot?.downgrade_reason}</aside>}
     </div>}
     <div className="fe-actions">
       <button type="button" aria-pressed={liked} data-active={liked || undefined} onClick={() => feed.sendFeedback(item, 'interested')}>
-        {liked ? '♥ 已喜欢' : '♡ 喜欢'}</button>
+        {liked ? '♥ 已收藏' : '♡ 收藏'}</button>
       <button type="button" aria-pressed={dismissed} data-active={dismissed || undefined} onClick={() => feed.sendFeedback(item, 'not_relevant')}>
-        {dismissed ? '已标记不感兴趣' : '不感兴趣'}</button>
+        {dismissed ? '已记下：不必再荐' : '不必再荐'}</button>
       {evidence.mustRead && <button type="button" onClick={() => feed.openReading(item, 'note')}>阅读笔记</button>}
       {'read_at' in item && <button type="button" onClick={() => feed.toggleRead(item)}>{item.read_at ? '标为未读' : '标为已读'}</button>}
       <button type="button" className="fe-zotero" data-done={receipt?.tone === 'ok' || undefined} disabled={receipt?.busy}
         onClick={() => feed.openZotero(item)}>
-        {receipt?.tone === 'ok' ? '已归入 Zotero · 再存一份' : `${receipt?.actionLabel ?? '归入 Zotero'} →`}</button>
+        {receipt?.tone === 'ok' ? '已归入 Zotero · 再存一份' : `${receipt?.actionLabel === '存入 Zotero' || !receipt ? '归入 Zotero' : receipt.actionLabel} →`}</button>
     </div>
     {receipt && <ReceiptNote view={receipt} />}
     <PaperDetails item={item} feed={feed} className="fe-more" />
@@ -150,7 +167,7 @@ function Margin({ item, feed, chrome }: { item: PortalRecommendation; feed: Reco
     <div className="fe-score"><b>{Math.round(item.score)}</b><span>匹配分<br />按你确认的画像</span></div>
     {evidence.trail.length > 0 && <section>
       <h4>页边 · 取证记录{item.decision && <button type="button" onClick={() => feed.openAudit(item)}>完整核验</button>}</h4>
-      <ol className="fe-notes">{evidence.trail.map(step => <li key={step.key} data-tone={step.tone}>
+      <ol className="fe-notes">{evidence.trail.map((step, index) => <li key={step.key} id={`fe-note-${index + 1}`} data-tone={step.tone}>
         <span><b>{step.label}</b> {step.detail}</span>
       </li>)}</ol>
     </section>}
@@ -160,15 +177,11 @@ function Margin({ item, feed, chrome }: { item: PortalRecommendation; feed: Reco
     </section>}
     {chrome.managed && <ProfileWeights />}
     {chrome.managed && <NewsBrief onOpen={() => chrome.setTab('news')} />}
-    {evidence.models.length > 0 && <section>
-      <h4>本条编辑</h4>
-      <div className="feed-models">{evidence.models.map(model => <code key={model}>{model}</code>)}</div>
-    </section>}
   </aside>
 }
 
-function Front({ feed, chrome, onPromote, leadId }: {
-  feed: RecommendationFeed; chrome: FeedChrome; onPromote: (id: number) => void; leadId: number | null
+function Front({ mode, feed, chrome, onPromote, leadId }: {
+  mode: 'today' | 'history'; feed: RecommendationFeed; chrome: FeedChrome; onPromote: (id: number) => void; leadId: number | null
 }) {
   const [search, setSearch] = useState(feed.query)
   const items = feed.items
@@ -177,16 +190,23 @@ function Front({ feed, chrome, onPromote, leadId }: {
   const tiers = tierOptions(feed)
   const unreadEmpty = feed.readState === 'unread' && !feed.hasScopedFilter
   const showMarkAll = !feed.focused && items.some(item => !item.read_at && 'read_at' in item)
+  const clear = () => { feed.setTier('all'); feed.setQuery(''); setSearch(''); feed.setDirection(); feed.setRange(null) }
   const filters = <div className="fe-filters">
-    <div className="fe-seg" role="group" aria-label="阅读状态筛选">
-      {READ_STATES.map(option => <button key={option.value} type="button" aria-pressed={feed.readState === option.value}
-        onClick={() => feed.setReadState(option.value)}>{option.label}</button>)}
-    </div>
     {tiers.length > 0 && <div className="fe-seg" role="group" aria-label="按核验分级筛选">
       {tiers.map(option => <button key={option.value} type="button" data-tone={option.tone}
-        aria-pressed={feed.tier === option.value} onClick={() => feed.setTier(option.value)}>{option.label}</button>)}
+        aria-pressed={feed.tier === option.value} onClick={() => feed.setTier(option.value)}>{option.label} {option.count}</button>)}
     </div>}
-    <Input variant="underlined" allowClear aria-label="在本期中搜索" placeholder="在推荐中搜索…" value={search} className="fe-search"
+    <div className="fe-seg" role="group" aria-label="阅读状态筛选">
+      <button type="button" aria-pressed={feed.readState === 'unread'}
+        onClick={() => feed.setReadState(feed.readState === 'unread' ? 'all' : 'unread')}>仅未读</button>
+      {mode === 'history' && chrome.recentDays ? <button type="button" aria-pressed={feed.includeRecent}
+        onClick={() => feed.setIncludeRecent(!feed.includeRecent)}>含最近 {chrome.recentDays} 天</button> : null}
+    </div>
+    {mode === 'history' && chrome.directions.length > 0 && <Select allowClear size="small" variant="borderless" placeholder="全部研究方向"
+      className="fe-direction" value={feed.direction} options={chrome.directions.map(item => ({ label: item.name, value: item.direction_id }))}
+      onChange={value => feed.setDirection(value)} aria-label="按研究方向筛选" />}
+    <Input variant="underlined" allowClear aria-label={mode === 'today' ? '在本期中搜索' : '在往期中搜索'}
+      placeholder={mode === 'today' ? '在本期中搜索…' : '在往期中搜索…'} value={search} className="fe-search"
       onChange={event => { setSearch(event.target.value); if (!event.target.value) feed.setQuery('') }}
       onPressEnter={() => feed.setQuery(search)} />
   </div>
@@ -196,28 +216,30 @@ function Front({ feed, chrome, onPromote, leadId }: {
   if (!lead) return <div className="fe-state">
     {filters}
     <Empty description={unreadEmpty
-      ? '本期推荐已全部读完。可切换到「已读」回看，更早的在「往期」。'
+      ? '没有未读论文了。关闭「仅未读」可回看本期全部推荐。'
       : feed.hasScopedFilter ? '当前筛选条件下没有推荐记录'
+      : mode === 'history' ? `最近 ${chrome.recentDays ?? 7} 天的推送在「今日」版面，往期暂时没有更早的记录。`
       : chrome.emptyHint ?? '本期还没有论文。在版末写下研究目标即可开始扫描。'}>
-      {unreadEmpty && <Button size="small" onClick={() => feed.setReadState('read')}>查看已读</Button>}
-      {unreadEmpty && chrome.onOpenHistory && <Button size="small" type="primary" onClick={chrome.onOpenHistory}>查看往期</Button>}
-      {feed.hasScopedFilter && <Button size="small" onClick={() => { feed.setTier('all'); feed.setQuery(''); setSearch('') }}>清除筛选</Button>}
-      {!unreadEmpty && !feed.hasScopedFilter && chrome.emptyHint && <Link to="/search">前往主题检索</Link>}
+      {unreadEmpty && <Button size="small" onClick={() => feed.setReadState('all')}>查看全部</Button>}
+      {feed.hasScopedFilter && <Button size="small" onClick={clear}>清除筛选</Button>}
+      {mode === 'history' && !feed.includeRecent && <Button size="small" onClick={() => feed.setIncludeRecent(true)}>包含最近 {chrome.recentDays} 天</Button>}
     </Empty>
   </div>
   return <>
+    {feed.fallback && <p className="fe-dateline">近 {chrome.recentDays} 天没有新推荐，本期重印最近的推送。</p>}
     <section className="fe-front">
-      <Lede item={lead} feed={feed} />
+      <Lede item={lead} feed={feed} kicker={mode === 'today' ? '头版' : `往期 · ${dayLabel(lead.recommended_at)}`} />
       <Margin item={lead} feed={feed} chrome={chrome} />
     </section>
-    <section className="fe-rest" aria-label="本期其余">
-      <header><h4>本期其余 <span className="feed-muted">{rest.length ? '点击任一篇换到头版' : '本期只有这一篇'}</span></h4>{filters}</header>
+    <section className="fe-rest" aria-label={mode === 'today' ? '本期其余' : '往期目录'}>
+      <header><h4>{mode === 'today' ? '本期其余' : '往期目录'} <span className="feed-muted">{rest.length ? '点击任一篇，替换为头版' : '只有这一篇'}</span></h4>{filters}</header>
       {rest.length > 0 && <div className="fe-cards">{rest.map((item, index) => {
         const evidence = evidenceOf(item)
         return <button key={item.id} type="button" className="fe-card" data-read={Boolean(item.read_at) || undefined}
           data-dismissed={item.feedback_actions.includes('not_relevant') || undefined} onClick={() => onPromote(item.id)}>
-          <span className="fe-card-no">{String(index + 2).padStart(2, '0')}</span>
+          <span className="fe-card-no">{index + 2 < 10 ? '〇一二三四五六七八九'[index + 2] : index + 2}</span>
           <span className="fe-card-kicker">{tierLabel(item)} · <b>{Math.round(item.score)}</b>
+            {mode === 'history' && <> · {dayLabel(item.recommended_at)}</>}
             {evidence.visual && evidence.corroborated && <span className="feed-ok"> · 已核验</span>}
             {!item.read_at && 'read_at' in item && <span> · 未读</span>}</span>
           <span className="fe-card-title">{item.paper.title}</span>
@@ -229,7 +251,8 @@ function Front({ feed, chrome, onPromote, leadId }: {
         {feed.query && <button type="button" className="fc-chip" onClick={() => { feed.setQuery(''); setSearch('') }}>
           搜索：{feed.query} <CloseOutlined /></button>}
         {feed.hasMore && <Button size="small" type="text" loading={feed.list.isFetching} onClick={feed.loadMore}>加载更多</Button>}
-        {feed.reachedLimit && chrome.onOpenHistory && <Button size="small" type="link" onClick={chrome.onOpenHistory}>更早的在往期</Button>}
+        <Pager feed={feed} />
+        {mode === 'today' && feed.reachedLimit && !feed.paged && chrome.onOpenHistory && <Button size="small" type="link" onClick={chrome.onOpenHistory}>更早的在往期</Button>}
         {showMarkAll && <Button size="small" type="text" loading={feed.markAllRead.isPending} onClick={() => feed.markAllRead.mutate()}>
           {feed.hasScopedFilter ? '筛选结果标为已读' : '全部标为已读'}</Button>}
       </footer>
@@ -237,70 +260,162 @@ function Front({ feed, chrome, onPromote, leadId }: {
   </>
 }
 
+function NewsDesk({ news, chrome }: { news: NewsFeed; chrome: FeedChrome }) {
+  const [reading, setReading] = useState<Story | null>(null)
+  const [manager, setManager] = useState(false)
+  const [search, setSearch] = useState(news.query)
+  const items = news.items
+  const active = reading ?? news.linkedItem ?? null
+  const open = (story: Story) => { setReading(story); news.markRead(story) }
+  const [lead, ...rest] = items
+  const story = (item: Story, size: 'lead' | 'col') => {
+    const url = safeHttpUrl(item.url)
+    return <article key={item.id} className="fe-story" data-size={size} data-read={Boolean(item.read_at) || undefined}
+      data-hidden={item.feedback === 'hidden' || undefined}>
+      <div className="fe-card-kicker">{item.source} · {formatShortTime(item.published_at)}
+        {!item.read_at && <span> · 未读</span>}{item.feedback === 'interested' && <b> · ★</b>}</div>
+      <h3><button type="button" onClick={() => open(item)}>{item.title}</button></h3>
+      {item.summary && <p>{item.summary}</p>}
+      <div className="fe-story-actions">
+        <button type="button" aria-pressed={item.feedback === 'interested'} onClick={() => news.toggleFeedback(item, 'interested')}>
+          {item.feedback === 'interested' ? '★ 已感兴趣' : '☆ 感兴趣'}</button>
+        <button type="button" aria-pressed={item.feedback === 'hidden'} onClick={() => news.toggleFeedback(item, 'hidden')}>
+          {item.feedback === 'hidden' ? '恢复显示' : '不感兴趣'}</button>
+        <button type="button" onClick={() => open(item)}>{item.ai_summary ? 'AI 速览' : '阅读'}</button>
+        <button type="button" onClick={() => news.toggleRead(item)}>{item.read_at ? '标为未读' : '标为已读'}</button>
+        {url && <a href={url} target="_blank" rel="noopener noreferrer" onClick={() => news.markRead(item)}>原文 →</a>}
+      </div>
+    </article>
+  }
+  return <section className="fe-news" aria-label="资讯版">
+    <header className="fe-news-head">
+      <h4>资讯版 <span className="feed-muted">AIHOT · AI 日报 · 自定义 RSS</span></h4>
+      <div className="fe-filters">
+        <div className="fe-seg" role="group" aria-label="资讯视图">
+          {NEWS_VIEWS.map(option => <button key={option.value} type="button" aria-pressed={news.view === option.value}
+            onClick={() => news.setView(option.value)}>{option.label}</button>)}
+        </div>
+        <Input variant="underlined" allowClear aria-label="搜索资讯" placeholder="搜索资讯…" value={search} className="fe-search"
+          onChange={event => { setSearch(event.target.value); if (!event.target.value) news.setQuery('') }}
+          onPressEnter={() => news.setQuery(search)} />
+        <div className="fe-seg">
+          <button type="button" onClick={() => news.refresh.mutate()} disabled={Boolean(news.refreshWait) || news.refresh.isPending}>立即检查</button>
+          {news.hasUnread && <button type="button" onClick={() => news.markAllRead.mutate()}>{news.query || news.view === 'interested' ? '当前结果标为已读' : '全部标为已读'}</button>}
+          <button type="button" onClick={() => { news.clearLink(); setManager(true) }}>主题与日期归档</button>
+        </div>
+      </div>
+    </header>
+    {news.linkedFailed && <Alert type="warning" title="无法打开这条资讯" closable onClose={news.clearLink} />}
+    {news.list.isPending ? <div className="fe-state"><Spin /></div>
+      : news.list.isError ? <Alert type="error" showIcon title="无法读取订阅资讯" action={<Button onClick={() => void news.list.refetch()}>重试</Button>} />
+      : !lead ? <div className="fe-state"><Empty description={news.view === 'unread' ? '当前未读资讯已全部看完'
+        : news.view === 'interested' ? '暂无感兴趣的内容' : '近 30 天暂无资讯'}>
+        {news.view !== 'latest' && <Button size="small" onClick={() => news.setView('latest')}>查看全部最新</Button>}
+        <Button size="small" onClick={() => setManager(true)}>按日期查看历史</Button></Empty></div>
+      : <div className="fe-news-grid">{story(lead, 'lead')}<div className="fe-news-cols">{rest.map(item => story(item, 'col'))}</div></div>}
+    {news.list.hasNextPage && <footer className="fe-rest-foot"><Button size="small" type="text" loading={news.list.isFetchingNextPage}
+      onClick={() => void news.list.fetchNextPage()}>加载更多</Button></footer>}
+    <Drawer title={active?.title} open={Boolean(active)} size="min(720px, 100vw)" destroyOnHidden
+      onClose={() => { setReading(null); news.clearLink() }}>
+      {active && <StoryBody key={active.id} item={active} />}
+    </Drawer>
+    <Drawer title="研究资讯 · 主题与日期归档" open={manager} onClose={() => setManager(false)} size="min(980px, 100vw)" destroyOnHidden>
+      {chrome.newsManager}
+    </Drawer>
+  </section>
+}
+
+function Colophon({ chrome }: { chrome: FeedChrome }) {
+  const { readiness, settings } = useModelReadiness()
+  const text = settings.data?.minicpm_text_model
+  const vision = settings.data?.minicpm_vision_model
+  return <section className="fe-colophon" aria-label="设定下期目标">
+    <div className="fe-next">
+      <label htmlFor="fe-goal">下一期，请替我留意</label>
+      <input id="fe-goal" value={chrome.goal} maxLength={500} placeholder="例如：事件相机光流"
+        onChange={event => chrome.setGoal(event.target.value)}
+        onKeyDown={event => {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing && !chrome.blockedReason && !chrome.scanning) chrome.runScan()
+        }} />
+      <span>。</span>
+      <Button loading={chrome.scanning} disabled={Boolean(chrome.blockedReason)} title={chrome.blockedReason || undefined}
+        onClick={chrome.runScan}>立即扫描</Button>
+      <div className="fe-next-hint">
+        {chrome.blockedReason ? <span className="feed-warn">{chrome.blockedReason}</span> : <span>留空则沿用当前画像 · 试试</span>}
+        {!chrome.goal.trim() && chrome.presets.map(preset => <button key={preset.label} type="button"
+          onClick={() => chrome.setGoal(preset.goal)}>{preset.label}</button>)}
+      </div>
+    </div>
+    <div className="fe-imprint">
+      {readiness.state !== 'not_managed' && <p><span className="feed-dot" data-tone={readiness.canRunModel ? 'ok' : 'warn'} />
+        <b>{readiness.canRunModel ? (readiness.usesCustomService ? '由你配置的模型服务编辑。' : '本机编辑，未上传任何文献或画像。') : readiness.title}</b></p>}
+      {(text || vision) && <p>{text && <>文本 {text}</>}{text && vision && ' · '}{vision && <>视觉 {vision}</>}</p>}
+      {chrome.schedule}
+    </div>
+  </section>
+}
+
 /** Layout B: a front page edited for one reader, with margin notes for the evidence trail. */
 export default function EditionFeed({ chrome, feedOptions }: { chrome: FeedChrome; feedOptions: FeedOptions }) {
-  const feed = useRecommendationFeed({ ...feedOptions, enabled: chrome.tab === 'papers' })
-  const [leadId, setLeadId] = useState<number | null>(null)
-  const top = useRef<HTMLDivElement>(null)
+  const navigate = useNavigate()
+  const today = useRecommendationFeed({ ...feedOptions, enabled: chrome.tab === 'papers' })
+  const history = useRecommendationFeed({
+    defaultReadState: 'all', historyAfterDays: chrome.recentDays ?? 7, enabled: chrome.managed && chrome.tab === 'history',
+  })
+  const news = useNewsFeed({ enabled: chrome.managed && chrome.tab === 'news' })
+  const feed = chrome.tab === 'history' ? history : today
+  const [leadIds, setLeadIds] = useState<Record<string, number | null>>({})
   const items = feed.items
   const verified = items.filter(item => { const evidence = evidenceOf(item); return evidence.visual && evidence.corroborated }).length
   const editor = items.find(item => item.decision)?.decision?.text_model
-  const dateLine = mastheadDate(new Date())
   const line = chrome.scanLine
   const tabs: { key: FeedTab; label: string }[] = [
     { key: 'papers', label: '今日' },
     ...(chrome.managed ? [{ key: 'history' as const, label: '往期' }] : []),
     { key: 'news', label: '资讯' },
   ]
-  return <div className="feed-edition" ref={top}>
+  const promote = (id: number) => {
+    setLeadIds(previous => ({ ...previous, [chrome.tab]: id }))
+    document.querySelector('.feed-edition')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+  let body: ReactNode
+  if (chrome.tab === 'news') body = chrome.managed ? <NewsDesk news={news} chrome={chrome} /> : <div className="fe-tab-body">{chrome.newsManager}</div>
+  else body = <Front key={chrome.tab} mode={chrome.tab === 'history' ? 'history' : 'today'} feed={feed} chrome={chrome}
+    leadId={leadIds[chrome.tab] ?? null} onPromote={promote} />
+  return <div className="feed-edition">
     {feed.overlays}
     <div className="fe-top">
-      <span>{dateLine}</span>
-      <nav aria-label="推送内容">{tabs.map(tab => <button key={tab.key} type="button"
-        aria-pressed={chrome.tab === tab.key} onClick={() => chrome.setTab(tab.key)}>{tab.label}</button>)}</nav>
-      <div className="fe-top-actions">{chrome.topActions}</div>
+      <span>{mastheadDate(new Date())}</span>
+      <nav aria-label="版面">
+        {tabs.map(tab => <button key={tab.key} type="button" aria-pressed={chrome.tab === tab.key} onClick={() => chrome.setTab(tab.key)}>{tab.label}</button>)}
+        <button type="button" onClick={() => navigate('/profile')}>画像</button>
+        <button type="button" onClick={() => navigate('/search')}>检索</button>
+        <button type="button" onClick={() => navigate('/settings')}>设置</button>
+      </nav>
     </div>
     <header className="fe-mast">
-      <button type="button" className="fe-mast-side" onClick={chrome.openScan} disabled={!line} aria-label="查看最近一次扫描过程">
-        {line ? <>
-          <span><span className="feed-dot" data-tone={line.tone} />{line.at ? `${line.at} ` : ''}<b>{line.label}</b></span>
-          {line.summary && <span>{line.summary}</span>}
-        </> : <span>尚未扫描</span>}
-      </button>
+      <div className="fe-mast-side">
+        <button type="button" className="fe-mast-scan" onClick={chrome.openScan} disabled={!line} aria-label="查看最近一次扫描过程">
+          {line ? <>
+            <span><span className="feed-dot" data-tone={line.tone} />{line.at ? `${line.at} ` : ''}<b>{line.label}</b></span>
+            {line.summary && <span>{line.summary}</span>}
+          </> : <span>尚未扫描</span>}
+        </button>
+      </div>
       <div className="fe-nameplate">
         <div><InkSealMark className="fe-seal" /><h2>研究晨报</h2></div>
-        <p>PersonaRadar · 按你的科研画像编辑</p>
+        <p>PersonaRadar — edited overnight, on this machine, for one reader.</p>
       </div>
       <div className="fe-mast-side fe-mast-right">
-        {editor && <span>本期主编 <b>{editor}</b></span>}
-        <span>核验 <b>{verified}</b> 处原文图表</span>
+        {editor && <span>本期主编 <b>{editor.split('/').pop()}</b></span>}
+        {chrome.tab !== 'news' && <span>核验 <b>{verified}</b> 处原文图表</span>}
+        <div className="fe-top-actions">{chrome.topActions}</div>
       </div>
     </header>
     <div className="fe-rule" aria-hidden="true" />
     {chrome.notices}
     {chrome.scanBar}
-    {chrome.tab === 'papers'
-      ? <Front feed={feed} chrome={chrome} leadId={leadId}
-        onPromote={id => { setLeadId(id); top.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }} />
-      : <div className="fe-tab-body">{chrome.tab === 'history' ? chrome.historyTab : chrome.newsTab}</div>}
-    {chrome.tab === 'papers' && <section className="fe-colophon" aria-label="设定下期目标">
-      <div className="fe-next">
-        <label htmlFor="fe-goal">下一期，请替我留意</label>
-        <input id="fe-goal" value={chrome.goal} maxLength={500} placeholder="例如：事件相机光流"
-          onChange={event => chrome.setGoal(event.target.value)}
-          onKeyDown={event => {
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing && !chrome.blockedReason && !chrome.scanning) chrome.runScan()
-          }} />
-        <span>。</span>
-        <Button loading={chrome.scanning} disabled={Boolean(chrome.blockedReason)} title={chrome.blockedReason || undefined}
-          onClick={chrome.runScan}>立即扫描</Button>
-        <div className="fe-next-hint">
-          {chrome.blockedReason ? <span className="feed-warn">{chrome.blockedReason}</span> : <span>留空则沿用当前画像</span>}
-          {!chrome.goal.trim() && chrome.presets.map(preset => <button key={preset.label} type="button"
-            onClick={() => chrome.setGoal(preset.goal)}>{preset.label}</button>)}
-        </div>
-      </div>
-      <div className="fe-imprint">{chrome.schedule}</div>
-    </section>}
+    {body}
+    {chrome.tab !== 'news' && <Colophon chrome={chrome} />}
   </div>
 }

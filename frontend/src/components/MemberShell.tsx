@@ -3,6 +3,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Avatar, Button, ConfigProvider, Drawer, Dropdown, Form, Grid, Input, Layout, Menu, Modal, Space, Typography, App } from 'antd'
 import {
   ApartmentOutlined,
+  ClockCircleOutlined,
+  ProfileOutlined,
+  UnorderedListOutlined,
   BookOutlined,
   CommentOutlined,
   CustomerServiceOutlined,
@@ -23,6 +26,7 @@ import {
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { isManagedWorkspace } from '../desktopBridge'
+import { deliveryKey, type DeliveryStatus } from './deliveryHelpers'
 import { useAppearance } from './appearance'
 import InkSealMark from './BrandMark'
 import { useModelReadiness } from './modelReadiness'
@@ -32,10 +36,42 @@ import type { SupportMeta } from '../supportTypes'
 import { supportCreateLink } from '../supportTypes'
 import './SingleUserShell.css'
 
+/** Sidebar for the compact feed layouts: today, history and news, then the research tools. */
+function CompactNav({ feedTab, home }: { feedTab: string | null; home: boolean }) {
+  const managed = isManagedWorkspace()
+  const prefs = useQuery({ queryKey: deliveryKey, enabled: managed,
+    queryFn: () => api<DeliveryStatus>('/api/member/radar/delivery'), retry: false, refetchInterval: 30_000 })
+  const days = prefs.data?.preferences?.paper_history_days ?? 7
+  const papers = useQuery({
+    queryKey: ['portal-recommendations', 'badge', days], enabled: managed && !prefs.isPending,
+    queryFn: () => api<{ total: number }>(`/api/member/recommendations?status=pushed&read_state=unread${days ? `&recent_days=${days}` : ''}&page=1&page_size=1`),
+    refetchInterval: 60_000,
+  })
+  const news = useQuery({
+    queryKey: ['subscription-news', 'badge'], enabled: managed,
+    queryFn: () => api<{ items: unknown[]; has_more: boolean }>('/api/member/radar/delivery/news?view=unread&page=1'),
+    refetchInterval: 60_000,
+  })
+  const paperCount = papers.data?.total ?? 0
+  const newsCount = news.data?.items.length ?? 0
+  const current = (tab: string | null) => home && feedTab === tab ? 'page' as const : undefined
+  return <nav aria-label="个人科研工作台" className="radar-nav-compact">
+    <Link to="/" aria-current={current(null)}><UnorderedListOutlined />今日推送
+      {paperCount > 0 && <span className="radar-count" aria-label={`${paperCount} 篇未读`}>{paperCount}</span>}</Link>
+    {managed && <Link to="/?tab=history" aria-current={current('history')}><ClockCircleOutlined />推送历史</Link>}
+    <Link to="/?tab=news" aria-current={current('news')}><ProfileOutlined />研究资讯
+      {newsCount > 0 && <span className="radar-count" aria-label={`${newsCount} 条未读`}>{newsCount}{news.data?.has_more ? '+' : ''}</span>}</Link>
+    <div className="radar-nav-label">我的研究</div>
+    <NavLink to="/profile"><UserOutlined />科研画像</NavLink>
+    <NavLink to="/search"><SearchOutlined />检索与探索</NavLink>
+  </nav>
+}
+
 export function SingleUserShell({ embeddingAvailable, children }: { embeddingAvailable: boolean; children?: ReactNode }) {
   const { palette, motion, reducedMotion, feedLayout } = useAppearance()
   const location = useLocation()
   const feedTab = new URLSearchParams(location.search).get('tab')
+  const compact = feedLayout !== 'classic'
   const { readiness, settings, status } = useModelReadiness()
   const engineTone = readiness.canRunModel ? 'ready' : readiness.state === 'downloading' || readiness.state === 'checking' ? 'busy' : 'warn'
   const isOllama = settings.data?.llm_provider === 'ollama'
@@ -73,24 +109,19 @@ export function SingleUserShell({ embeddingAvailable, children }: { embeddingAva
   }
   return (
     <ConfigProvider theme={{ token: { motion: !reducedMotion } }}>
-    <div className="radar-shell" data-palette={palette} data-motion={motion} data-feed-layout={feedLayout}>
+    <div className="radar-shell" data-palette={palette} data-motion={motion} data-feed-layout={feedLayout}
+      data-chromeless={(feedLayout === 'edition' && location.pathname === '/') || undefined}>
       <aside className="radar-sidebar">
         <Link to="/" className="radar-brand">
           <InkSealMark />
           <span>PersonaRadar</span>
         </Link>
-        <nav aria-label="个人科研工作台">
-          {feedLayout === 'classic' ? <NavLink to="/" end><BookOutlined />论文推送</NavLink> : <>
-            <Link to="/" aria-current={location.pathname === '/' && !feedTab ? 'page' : undefined}><BookOutlined />论文推送</Link>
-            <div className="radar-subnav" role="group" aria-label="论文推送内容">
-              {isManagedWorkspace() && <Link to="/?tab=history" aria-current={location.pathname === '/' && feedTab === 'history' ? 'page' : undefined}>推送历史</Link>}
-              <Link to="/?tab=news" aria-current={location.pathname === '/' && feedTab === 'news' ? 'page' : undefined}>研究资讯</Link>
-            </div>
-          </>}
+        {compact ? <CompactNav feedTab={feedTab} home={location.pathname === '/'} /> : <nav aria-label="个人科研工作台">
+          <NavLink to="/" end><BookOutlined />论文推送</NavLink>
           <NavLink to="/profile"><ExperimentOutlined />动态科研画像</NavLink>
           <NavLink to="/search"><SearchOutlined />主题检索与探索</NavLink>
           <NavLink to="/settings" className="radar-settings-link"><SettingOutlined />设置</NavLink>
-        </nav>
+        </nav>}
         {readiness.state !== 'not_managed' && (
           <Link to="/settings?tab=connections" className="radar-sidebar-status" aria-label={`模型状态：${engineLabel}`}>
             <span className="radar-status-dot" data-tone={engineTone} aria-hidden="true" />
@@ -100,6 +131,7 @@ export function SingleUserShell({ embeddingAvailable, children }: { embeddingAva
             </div>
           </Link>
         )}
+        {compact && <NavLink to="/settings" className="radar-settings-bottom"><SettingOutlined />设置</NavLink>}
       </aside>
       <div className="radar-body" onScroll={event => showScrolling(event.currentTarget)}>
         <div className="radar-top-fade" aria-hidden="true" />
