@@ -18,6 +18,7 @@ import {
   formatDecisionModels,
   parseEvidenceReading,
   primaryVisualEvidence,
+  visualAuditEmptyReason,
 } from './paperDecisionDisplay'
 
 interface EvidenceStripProps {
@@ -362,15 +363,16 @@ export function EvidenceAuditDrawer({
                 <div className="ink-audit-canvas-empty">
                   <FilePdfOutlined style={{ fontSize: 28, color: 'var(--ink-muted)' }} />
                   <Typography.Text type="secondary">
-                    {activeEvidence
-                      ? embedded && snapshot.document_id
-                        ? '当前预览暂不可用，可重试加载或点击右上角打开本地 PDF 核对对应页码。'
-                        : '本次推荐未归档本地 PDF 原图，仅保留结构化文本证据。'
-                      : '本次推荐仅使用摘要级证据，未触发 PDF 页面视觉核查。'}
+                    {visualAuditEmptyReason(snapshot, Boolean(embedded), Boolean(activeEvidence))}
                   </Typography.Text>
                   {embedded && snapshot.document_id && activeEvidence && (
                     <Button size="small" icon={<ReloadOutlined />} onClick={() => setRetryCount(c => c + 1)}>
                       重新加载证据图
+                    </Button>
+                  )}
+                  {embedded && snapshot.document_id && !activeEvidence && onOpenPdf && (
+                    <Button size="small" icon={<FilePdfOutlined />} onClick={() => onOpenPdf(null)}>
+                      打开本地 PDF 核对
                     </Button>
                   )}
                 </div>

@@ -15,10 +15,89 @@ export function buildRunScanInit(goal: string, includeNews?: boolean): RequestIn
   return trimmed ? { method: 'POST', body: JSON.stringify({ goal: trimmed }) } : { method: 'POST' }
 }
 
-/** Small local models sometimes return a match label such as `direct` or `semantic_match` instead of a method description. */
+/** Small local models sometimes return a match label (`direct`, `semantic_match`) or prompt echo instead of a method description. */
 export function readableMethod(text: string | null | undefined): string {
   const clean = text?.trim() ?? ''
-  return /^[a-z]+(?:[_-][a-z]+)*$/.test(clean) ? '' : clean
+  if (!clean || /^[a-z]+(?:[_-][a-z]+)*$/.test(clean)) return ''
+  if (/^(?:理解该方向需要用到|该方向聚焦|该方向关注)/.test(clean)) return ''
+  return clean
+}
+
+export interface ParsedRecommendationReason {
+  /** What the paper itself did (method / finding). */
+  paperPart: string
+  /** How it connects to the user's confirmed direction or profile. */
+  matchPart: string
+  /** Matched direction label, if named in the reason. */
+  direction: string
+}
+
+/**
+ * Parse a recommendation reason into paper takeaway + profile match,
+ * supporting both the paper-first format ("<paper>。与你的『方向』...")
+ * and legacy direction-first strings ("与你的『方向』相关：<detail>").
+ */
+export function parseRecommendationReason(reason: string | null | undefined): ParsedRecommendationReason {
+  const clean = reason?.trim() ?? ''
+  if (!clean) return { paperPart: '', matchPart: '', direction: '' }
+
+  const legacy = /^与你的[『「]([^』」]+)[』」]相关[：:]\s*(.+)$/.exec(clean)
+  if (legacy) {
+    return { paperPart: '', matchPart: legacy[2].trim(), direction: legacy[1].trim() }
+  }
+
+  const split = /^(.+?[。！？!?.])\s*([与和]你的[『「]([^』」]+)[』」].+)$/.exec(clean)
+  if (split) {
+    return { paperPart: split[1].trim(), matchPart: split[2].trim(), direction: split[3].trim() }
+  }
+
+  return { paperPart: '', matchPart: clean, direction: '' }
+}
+
+/** True when two prose snippets convey the exact same text modulo whitespace/punctuation. */
+export function isSameProse(a: string | null | undefined, b: string | null | undefined): boolean {
+  const norm = (value: string | null | undefined) => (value ?? '').replace(/[\s。！？!?.,，；;：:]/g, '').toLowerCase()
+  const left = norm(a)
+  const right = norm(b)
+  return Boolean(left && right && left === right)
+}
+
+/**
+ * Honest explanation when the visual audit canvas has no rendered page crop to display.
+ * Distinguishes: failed image load, missing local PDF, vision service unavailable,
+ * PDF checked without corroborated readings, PDF download unavailable, and abstract-only triage.
+ */
+export function visualAuditEmptyReason(
+  snapshot: PaperDecisionSnapshot,
+  embedded: boolean,
+  hasActiveEvidence: boolean,
+): string {
+  if (hasActiveEvidence) {
+    return embedded && snapshot.document_id
+      ? '当前预览暂不可用，可重试加载或点击右上角打开本地 PDF 核对对应页码。'
+      : '本次推荐未归档本地 PDF 原图，仅保留结构化文本证据。'
+  }
+  const steps = snapshot.visual_review ?? []
+  const unavailable = Boolean(snapshot.vision_retryable)
+    || steps.some(step => step.outcome === 'unavailable' || step.outcome === 'failed')
+  if (unavailable) {
+    return '已尝试 PDF 页面视觉核查，但本地视觉模型当时暂不可用，可重新扫描核查。'
+  }
+  const ranVisual = Boolean(snapshot.vision_model || steps.length > 0 || snapshot.document_id)
+  if (ranVisual) {
+    return '已下载本地 PDF 并执行视觉核查，但视觉模型未能从候选页中确认可与文字层交叉核对的图表读数。'
+  }
+  const downgrade = snapshot.downgrade_reason ?? ''
+  if (/公开全文|全文获取失败|PDF 暂时无法保存/.test(downgrade)) {
+    return '未能获取该论文的公开 PDF 全文，本次推荐仅基于摘要证据。'
+  }
+  return '本次推荐仅使用摘要级证据，未触发 PDF 页面视觉核查。'
+}
+
+export function visualReviewStageLabel(stage: 'overview' | 'followup' | 'inspect'): string {
+  if (stage === 'overview') return '检查页面概览'
+  if (stage === 'followup') return '补查图表'
+  return '图表视觉核查'
 }
 export function decisionTierMeta(tier: PaperDecisionBody['tier']) {
   switch (tier) {
@@ -130,19 +209,22 @@ export function buildDecisionTrail(snapshot: PaperDecisionSnapshot): DecisionTra
       } else {
         const ok = step.outcome === 'confirmed'
         const failed = step.outcome === 'failed' || step.outcome === 'unavailable'
+        const direct = step.stage === 'inspect'
         steps.push({
-          key: `visual-followup-${step.pages.join('-')}`,
-          label: '图表特写核查',
+          key: `visual-${step.stage}-${step.pages.join('-')}`,
+          label: direct ? '图表视觉核查' : '图表特写核查',
           shortLabel: ok
             ? `核验 P.${step.pages[0] ?? ''}`
             : failed
               ? '视觉暂不可用'
-              : '证据不足',
+              : direct
+                ? '图表未确认'
+                : '证据不足',
           tone: ok ? 'ok' : failed ? 'error' : 'warn',
           model: step.model ?? snapshot.vision_model,
           detail: [
             `第 ${step.pages.join('、')} 页`,
-            ok ? '读数与 PDF 文字层交叉核验通过' : step.outcome === 'insufficient' ? '未确认目标读数' : '',
+            ok ? '读数与 PDF 文字层交叉核验通过' : step.outcome === 'insufficient' ? '未确认可核对读数' : '',
             step.reason ?? '',
           ].filter(Boolean).join(' · '),
         })

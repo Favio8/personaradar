@@ -7,9 +7,12 @@ import {
   evidenceImageUrl,
   formatDecisionModels,
   formatEvidenceLocator,
+  isSameProse,
   parseEvidenceReading,
+  parseRecommendationReason,
   primaryVisualEvidence,
   readableMethod,
+  visualAuditEmptyReason,
 } from './paperDecisionDisplay'
 
 describe('buildRunScanInit', () => {
@@ -96,11 +99,93 @@ it('builds an auditable decision trail and selects primary table evidence', () =
 })
 
 describe('readableMethod', () => {
-  it.each(['direct', 'semantic_match', 'direct_match', ' direct ', '', null, undefined])('hides match labels and empty values (%j)', value => {
+  it.each([
+    'direct', 'semantic_match', 'direct_match', ' direct ', '', null, undefined,
+    '理解该方向需要用到哪些方法/工具/技术。',
+  ])('hides match labels, prompt echoes and empty values (%j)', value => {
     expect(readableMethod(value)).toBe('')
   })
 
   it.each(['LoRA', 'BERT', 'RAG 检索增强', 'Hierarchical memory with decay'])('keeps method descriptions (%j)', value => {
     expect(readableMethod(value)).toBe(value)
+  })
+})
+
+describe('parseRecommendationReason & visualAuditEmptyReason', () => {
+  it('splits paper-first reasons and legacy direction-first reasons', () => {
+    expect(parseRecommendationReason(
+      '这篇论文提出 Context Bookmarking 实现可恢复压缩。与你的『大模型记忆系统』方向中的遗忘机制直接相关。',
+    )).toEqual({
+      paperPart: '这篇论文提出 Context Bookmarking 实现可恢复压缩。',
+      matchPart: '与你的『大模型记忆系统』方向中的遗忘机制直接相关。',
+      direction: '大模型记忆系统',
+    })
+    expect(parseRecommendationReason('与你的『大模型记忆系统』相关：匹配 RAG。')).toEqual({
+      paperPart: '',
+      matchPart: '匹配 RAG。',
+      direction: '大模型记忆系统',
+    })
+    expect(isSameProse('提出方法 A。', '提出方法 A')).toBe(true)
+  })
+
+  it('distinguishes real visual audit states instead of claiming abstract-only', () => {
+    const base: PaperDecisionSnapshot = {
+      schema_version: 1, policy_version: 'minicpm-decision-v5', input_version: 'v1',
+      text_model: 'openbmb/minicpm5-2b:2b', vision_model: null, critic_model: null,
+      proposed_tier: 'must_read', downgrade_reason: null, deliverable: true, gate_reasons: [],
+      decision: {
+        schema_version: 1, tier: 'daily_digest', raw_relevance: 80, summary_zh: '摘要',
+        core_method: '', key_results: [], must_read_reason: '', topic_fit: [], evidence: [],
+        critic_passed: true, critic_reason: '',
+      },
+    }
+    // Downloaded PDF + vision ran, but no corroborated table cell found (like rec 7).
+    expect(visualAuditEmptyReason({
+      ...base,
+      document_id: '96e02901-9a8a-4d46-a73a-2c1a88a3d444',
+      vision_model: 'openbmb/minicpm-v4.7:1b',
+      downgrade_reason: 'PDF 图表证据不足，降级为每日速览。可见表格中缺少可确认的行、列或对应读数',
+    }, true, false)).toContain('已下载本地 PDF 并执行视觉核查')
+
+    // Vision service unavailable.
+    expect(visualAuditEmptyReason({
+      ...base,
+      document_id: '96e02901-9a8a-4d46-a73a-2c1a88a3d444',
+      vision_retryable: true,
+    }, true, false)).toContain('暂不可用')
+
+    // Public PDF could not be fetched.
+    expect(visualAuditEmptyReason({
+      ...base,
+      downgrade_reason: 'PDF 图表证据不足，降级为每日速览。尚未找到可读取的公开全文',
+    }, true, false)).toContain('未能获取该论文的公开 PDF')
+
+    // Truly abstract-only triage.
+    expect(visualAuditEmptyReason({
+      ...base,
+      downgrade_reason: '本轮优先核查更相关的论文，当前仅使用摘要证据',
+    }, true, false)).toContain('未触发 PDF 页面视觉核查')
+  })
+
+  it('renders direct inspect visual_review step in decision trail', () => {
+    const snapshot: PaperDecisionSnapshot = {
+      document_id: '96e02901-9a8a-4d46-a73a-2c1a88a3d444',
+      schema_version: 1, policy_version: 'minicpm-decision-v5', input_version: 'v1',
+      text_model: 'openbmb/minicpm5-2b:2b', vision_model: 'openbmb/minicpm-v4.7:1b',
+      critic_model: 'openbmb/minicpm5-2b:2b', proposed_tier: 'must_read',
+      downgrade_reason: 'PDF 图表证据不足，降级为每日速览。', deliverable: true, gate_reasons: [],
+      visual_review: [
+        { stage: 'inspect', pages: [4, 6], outcome: 'insufficient', reason: '可见表格中缺少可确认的行、列或对应读数' },
+      ],
+      decision: {
+        schema_version: 1, tier: 'daily_digest', raw_relevance: 80, summary_zh: '摘要',
+        core_method: '', key_results: [], must_read_reason: '', topic_fit: [], evidence: [],
+        critic_passed: true, critic_reason: '已核对摘要',
+      },
+    }
+    const trail = buildDecisionTrail(snapshot)
+    expect(trail[1].label).toBe('图表视觉核查')
+    expect(trail[1].shortLabel).toBe('图表未确认')
+    expect(trail[1].detail).toContain('第 4、6 页')
   })
 })

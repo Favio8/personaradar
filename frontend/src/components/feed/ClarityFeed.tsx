@@ -22,6 +22,7 @@ import {
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import type { PortalRecommendation } from '../../types'
+import { isSameProse, parseRecommendationReason, visualAuditEmptyReason } from '../paperDecisionDisplay'
 import { safeHttpUrl } from '../safeUrl'
 import { StoryBody, type Story } from '../SubscriptionNews'
 import { EvidenceCrop, Pager, PaperDetails, ReceiptNote } from './feedParts'
@@ -146,7 +147,11 @@ function Article({ item, feed }: { item: PortalRecommendation; feed: Recommendat
   const links = feed.links(item)
   const receipt = feed.receiptFor(item)
   const readReason = decision?.must_read_reason?.trim()
-  const distinctReadReason = readReason && readReason !== item.reason?.trim() ? readReason : ''
+  const distinctReadReason = readReason && !isSameProse(readReason, item.reason) ? readReason : ''
+  const lede = summaryOf(item)
+  const parsedReason = parseRecommendationReason(item.reason)
+  const showPaperReason = Boolean(parsedReason.paperPart && !isSameProse(parsedReason.paperPart, lede))
+  const showMatchReason = Boolean(parsedReason.matchPart && !isSameProse(parsedReason.matchPart, lede))
   const tags = [...new Set([...(item.paper.keywords ?? []), ...item.paper.categories])].slice(0, 6)
   return <article className="fc-article" aria-label="论文详情" key={item.id}>
     <div className="fc-kicker">
@@ -159,11 +164,15 @@ function Article({ item, feed }: { item: PortalRecommendation; feed: Recommendat
     </div>
     <h3 className="fc-title">{item.paper.title}</h3>
     <div className="fc-authors">{authorsOf(item.paper)}</div>
-    <p className="fc-lede">{summaryOf(item)}</p>
-    {(item.reason || distinctReadReason || decision?.topic_fit.length) && <div className="fc-why">
+    <p className="fc-lede">{lede}</p>
+    {(showPaperReason || showMatchReason || distinctReadReason || decision?.topic_fit.length) && <div className="fc-why">
       <strong>为什么推荐</strong>
       <div>
-        {item.reason && <p>{item.reason}</p>}
+        {showPaperReason && <p>{parsedReason.paperPart}</p>}
+        {showMatchReason && <p>
+          {parsedReason.direction && !parsedReason.matchPart.includes(parsedReason.direction) && <span>方向「{parsedReason.direction}」：</span>}
+          {parsedReason.matchPart}
+        </p>}
         {distinctReadReason && <p>{distinctReadReason}</p>}
         {!!decision?.topic_fit.length && <div className="feed-tags">{decision.topic_fit.map((topic, index) => <span key={index}>{topic}</span>)}</div>}
       </div>
@@ -183,7 +192,7 @@ function Article({ item, feed }: { item: PortalRecommendation; feed: Recommendat
         {reading ? <div className="fc-reading-value"><strong>{reading.value}</strong>
             <small>{evidence.corroborated ? '摘要声称值与原表一致' : '读数待复核'}</small></div>
           : visual ? <p className="fc-reading-text">{visual.observed}</p>
-          : !evidence.downgraded && <p className="fc-reading-text">{decision?.evidence[0]?.observed ?? '本条只有摘要级证据，未触发 PDF 图表核查。'}</p>}
+          : !evidence.downgraded && <p className="fc-reading-text">{decision?.evidence[0]?.observed ?? visualAuditEmptyReason(snapshot, Boolean(links.localPdf), false)}</p>}
         <div className="fc-verdict-row">
           {visual && (evidence.corroborated
             ? <span className="feed-verdict"><CheckCircleOutlined aria-hidden /> 原文核验通过</span>

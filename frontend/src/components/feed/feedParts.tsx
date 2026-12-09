@@ -3,7 +3,7 @@ import { CheckOutlined } from '@ant-design/icons'
 import { resolveApiUrl } from '../../desktopBridge'
 import type { PortalRecommendation } from '../../types'
 import { DisclosureChevron } from '../DisclosureChevron'
-import { formatEvidenceLocator } from '../paperDecisionDisplay'
+import { formatEvidenceLocator, readableMethod, visualReviewStageLabel } from '../paperDecisionDisplay'
 import type { RecommendationFeed, ReceiptView } from './useRecommendationFeed'
 
 /** PDF crop of the inspected table. Hidden when the image cannot be rendered. */
@@ -43,14 +43,15 @@ export function PaperDetails({ item, feed, className, showTopicFit }: { item: Po
   const snapshot = item.decision
   const decision = snapshot?.decision
   const contributions = item.paper.contributions ?? []
-  const hasMethod = Boolean(decision && (decision.core_method || decision.key_results.length || decision.evidence.length || (showTopicFit && decision.topic_fit.length)))
+  const methodText = readableMethod(decision?.core_method)
+  const hasMethod = Boolean(decision && (methodText || decision.key_results.length || decision.evidence.length || (showTopicFit && decision.topic_fit.length)))
   return <div className={className}>
     {hasMethod && decision && snapshot && <details className="feed-details">
       <summary><DisclosureChevron /><span>方法、结果与原文定位</span>
         {decision.evidence.length > 0 && <span className="feed-muted">{decision.evidence.length} 处定位</span>}</summary>
       {showTopicFit && decision.topic_fit.length > 0 && <><h4>课题结合点</h4>
         <div className="feed-tags">{decision.topic_fit.map((topic, index) => <span key={index}>{topic}</span>)}</div></>}
-      {decision.core_method && <><h4>关键方法</h4><p>{decision.core_method}</p></>}
+      {methodText && <><h4>关键方法</h4><p>{methodText}</p></>}
       {decision.key_results.length > 0 && <><h4>关键实验结果</h4>
         <ul>{decision.key_results.map((result, index) => <li key={index}>{result}</li>)}</ul></>}
       {decision.evidence.length > 0 && <><h4>原文定位证据</h4>
@@ -78,7 +79,7 @@ export function PaperDetails({ item, feed, className, showTopicFit }: { item: Po
         <span className="feed-muted">{snapshot.decision.critic_passed ? '质检通过' : '质检未通过'}</span></summary>
       {snapshot.decision.critic_reason && <p>{snapshot.decision.critic_reason}</p>}
       {!!snapshot.visual_review?.length && <ol>{snapshot.visual_review.map((step, index) => <li key={`${step.stage}-${index}`}>
-        {step.stage === 'overview' ? '检查页面概览' : '补查图表'} · 第 {step.pages.join('、')} 页
+        {visualReviewStageLabel(step.stage)} · 第 {step.pages.join('、')} 页
         {step.outcome === 'confirmed' ? ' · 已核对读数' : ''}{step.reason ? `：${step.reason}` : ''}
       </li>)}</ol>}
       <div className="feed-models">{[snapshot.text_model, snapshot.vision_model, snapshot.critic_model]

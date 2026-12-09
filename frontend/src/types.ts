@@ -606,12 +606,13 @@ export interface PaperDecisionSnapshot {
   critic_model: string | null
   proposed_tier: string | null
   downgrade_reason: string | null
+  vision_retryable?: boolean
   deliverable: boolean
   gate_reasons: string[]
   visual_review?: {
-    stage: 'overview' | 'followup'
+    stage: 'overview' | 'followup' | 'inspect'
     pages: number[]
-    model?: string
+    model?: string | null
     action?: 'inspect_page' | 'stop'
     target_page?: number
     outcome?: 'confirmed' | 'insufficient' | 'invalid_page' | 'unavailable' | 'failed'

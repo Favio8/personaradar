@@ -47,7 +47,16 @@ import { sentimentTags } from '../components/sentimentTags'
 import PaperAbstractDrawer from '../components/PaperAbstractDrawer'
 import { AddPaperToDirectionModal, PaperReviewDrawer } from '../components/PaperInsight'
 import { EvidenceAuditDrawer, EvidenceStrip } from '../components/EvidenceShowcase'
-import { decisionTierMeta, formatDecisionModels, formatEvidenceLocator, readableMethod, SOURCE_DISPLAY_NAMES } from '../components/paperDecisionDisplay'
+import {
+  decisionTierMeta,
+  formatDecisionModels,
+  formatEvidenceLocator,
+  isSameProse,
+  parseRecommendationReason,
+  readableMethod,
+  SOURCE_DISPLAY_NAMES,
+  visualReviewStageLabel,
+} from '../components/paperDecisionDisplay'
 import { buildZoteroExportInit, latestExportByPaper, loadZoteroCollections, zoteroCollectionTree, zoteroExportStatusMeta, zoteroReasonText } from '../components/zoteroDisplay'
 import { newRequestKey } from '../requestKey'
 import type { PageResult, PaperComment, PortalMe, PortalRecommendation, ZoteroExportReceipt } from '../types'
@@ -640,7 +649,17 @@ export default function PortalPapersPage({
               const reason = incomplete ? zoteroReasonText('readback_mismatch') : zoteroReasonText(receipt?.error_code, receipt?.error_message)
               const mustRead = decision?.tier === 'must_read'
               const readReason = decision?.must_read_reason?.trim()
-              const distinctReadReason = readReason === item.reason?.trim() ? '' : readReason
+              const distinctReadReason = isSameProse(readReason, item.reason) ? '' : readReason
+              const summaryText = decision?.summary_zh || item.paper.summary_zh || item.paper.abstract
+              const parsedReason = parseRecommendationReason(item.reason)
+              const formattedReason = [
+                parsedReason.paperPart && !isSameProse(parsedReason.paperPart, summaryText) ? parsedReason.paperPart : '',
+                parsedReason.matchPart && !isSameProse(parsedReason.matchPart, summaryText)
+                  ? (parsedReason.direction && !parsedReason.matchPart.includes(parsedReason.direction)
+                    ? `与你的『${parsedReason.direction}』相关：${parsedReason.matchPart}`
+                    : parsedReason.matchPart)
+                  : '',
+              ].filter(Boolean).join(' ') || item.reason
               const directionEvidence = Boolean(item.direction_evidence?.length) && <Collapse size="small" ghost items={[{
                 key: 'directions', label: '查看方向与版本依据', children: item.direction_evidence?.map(hit => <div key={hit.direction_id}>
                   <Space wrap><Typography.Text strong>{hit.direction_name}</Typography.Text>
@@ -695,8 +714,8 @@ export default function PortalPapersPage({
                     {' · '}推荐于 {new Date(item.recommended_at).toLocaleString('zh-CN')}
                     {!embedded && item.pushed_at && <> · 推送于 {new Date(item.pushed_at).toLocaleString('zh-CN')}</>}
                   </Typography.Text>
-                  {!embedded && item.reason && (
-                    <p className="ink-paper-reason"><span className="ink-label">推荐理由</span>{item.reason}</p>
+                  {!embedded && formattedReason && (
+                    <p className="ink-paper-reason"><span className="ink-label">推荐理由</span>{formattedReason}</p>
                   )}
                   {!embedded && directionEvidence}
                   <Typography.Paragraph className="ink-paper-summary" ellipsis={embedded
@@ -727,10 +746,10 @@ export default function PortalPapersPage({
                   </span>,
                   children: <>
                   {embedded && <>
-                    {item.reason && <p className="ink-paper-reason"><span className="ink-label">推荐理由</span>{item.reason}</p>}
-                    {(decision?.summary_zh || item.paper.summary_zh || item.paper.abstract) && (
+                    {formattedReason && <p className="ink-paper-reason"><span className="ink-label">推荐理由</span>{formattedReason}</p>}
+                    {summaryText && !isSameProse(summaryText, formattedReason) && (
                       <Typography.Paragraph className="ink-paper-summary">
-                        {decision?.summary_zh || item.paper.summary_zh || item.paper.abstract}
+                        {summaryText}
                       </Typography.Paragraph>
                     )}
                     {readingReasons}
@@ -759,7 +778,7 @@ export default function PortalPapersPage({
                   {!!snapshot.visual_review?.length && <details>
                     <summary className="ink-label"><DisclosureChevron /><span>图表核查过程</span></summary>
                     <ol className="radar-detail-list">{snapshot.visual_review.map((step, stepIndex) => <li key={`${step.stage}-${stepIndex}`}>
-                      <strong>{step.stage === 'overview' ? '检查页面概览' : '补查图表'} · 第 {step.pages.join('、')} 页</strong>
+                      <strong>{visualReviewStageLabel(step.stage)} · 第 {step.pages.join('、')} 页</strong>
                       {step.target_page && <span> · 选中第 {step.target_page} 页补查</span>}
                       {step.action === 'stop' && <span> · 停止补查</span>}
                       {step.outcome === 'confirmed' && <span> · 已核对读数</span>}

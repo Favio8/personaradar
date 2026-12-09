@@ -7,7 +7,7 @@ import dayjs from 'dayjs'
 import { api } from '../../api'
 import InkSealMark from '../BrandMark'
 import { useModelReadiness } from '../modelReadiness'
-import { readableMethod } from '../paperDecisionDisplay'
+import { isSameProse, parseRecommendationReason, readableMethod } from '../paperDecisionDisplay'
 import { safeHttpUrl } from '../safeUrl'
 import { StoryBody, type Story } from '../SubscriptionNews'
 import type { PortalRecommendation } from '../../types'
@@ -104,17 +104,23 @@ function Lede({ item, feed, chrome, kicker, onDismiss }: {
   const links = feed.links(item)
   const receipt = feed.receiptFor(item)
   const readReason = decision?.must_read_reason?.trim()
-  const distinctReadReason = readReason && readReason !== item.reason?.trim() ? readReason : ''
+  const distinctReadReason = readReason && !isSameProse(readReason, item.reason) ? readReason : ''
   const liked = item.feedback_actions.includes('interested')
   const dismissed = item.feedback_actions.includes('not_relevant')
-  const [stand, opening] = splitSummary(summaryOf(item))
+  const fullSummary = summaryOf(item)
+  const [stand, opening] = splitSummary(fullSummary)
+  const parsedReason = parseRecommendationReason(item.reason)
+  const reasonText = [
+    parsedReason.paperPart && !isSameProse(parsedReason.paperPart, fullSummary) ? parsedReason.paperPart : '',
+    parsedReason.matchPart && !isSameProse(parsedReason.matchPart, fullSummary) ? parsedReason.matchPart : '',
+  ].filter(Boolean).join(' ')
   const notes = evidence.trail.length
   // Narrative order matches the newspaper mockup: core paper prose first (with drop cap), then key results and why it fits.
   const paragraphs = [
     opening && { key: 'opening', label: '', text: opening },
     readableMethod(decision?.core_method) && { key: 'method', label: '', text: readableMethod(decision?.core_method) },
     ...(decision?.key_results.slice(0, 2).map((text, index) => ({ key: `result-${index}`, label: '', text })) ?? []),
-    item.reason && { key: 'reason', label: '', text: item.reason },
+    reasonText && { key: 'reason', label: '推荐理由', text: reasonText },
     distinctReadReason && { key: 'read', label: '', text: distinctReadReason },
   ].filter((part): part is { key: string; label: string; text: string } => Boolean(part))
   const figure = visual && <figure className="fe-figure">
