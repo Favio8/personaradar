@@ -253,3 +253,107 @@ test('the paper feed layout is chosen in appearance settings', async ({ page }) 
   await page.getByRole('link', { name: '今日推送' }).click()
   await expect(page.getByRole('heading', { name: '研究晨报' })).toBeVisible()
 })
+
+test('edition hides the sidebar across all home tabs, filters history by date, and advances on dismiss', async ({ page }) => {
+  await setup(page, 'edition')
+  await page.setViewportSize({ width: 1333, height: 860 })
+  for (const url of ['/', '/?tab=history', '/?tab=news']) {
+    await page.goto(url)
+    await expect(page.getByRole('heading', { name: '研究晨报' })).toBeVisible()
+    expect(await page.evaluate(() => getComputedStyle(document.querySelector('.radar-sidebar')!).display)).toBe('none')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1)
+  }
+
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Attention Is All You Need' })).toBeVisible()
+  const dismissed = page.waitForRequest(req => req.url().endsWith('/api/member/feedback') && req.postData()?.includes('not_relevant') === true)
+  await page.getByRole('button', { name: '不必再荐' }).click()
+  await dismissed
+  await expect(page.getByRole('heading', { name: /LoRA/ })).toBeVisible()
+
+  await page.goto('/?tab=history')
+  await page.getByRole('button', { name: '日期', exact: true }).click()
+  const dated = page.waitForRequest(req => req.url().includes('date_from=') && req.url().includes('date_to='))
+  const range = page.locator('.ant-popover .ant-picker')
+  await range.locator('input').first().fill('2026-12-01')
+  await range.locator('input').first().press('Enter')
+  await range.locator('input').last().fill('2026-12-09')
+  await range.locator('input').last().press('Enter')
+  await dated
+})
+
+test('clarity progress bar, tooltips, active scan bar, Zotero PDF upload, deep links, and shortcut guards work', async ({ page }) => {
+  await setup(page, 'clarity')
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.route('**/api/member/radar/scans/latest', route => route.fulfill({
+    json: {
+      id: 'scan-run', status: 'running', created_at: '2026-12-07T01:00:00Z', cancellable: true,
+      phases: { papers: { status: 'running', progress: 45, stage: 'reviewing', reviewed: 2, eligible: 1 }, news: { status: 'skipped' } },
+    },
+  }))
+  await page.route('**/api/member/zotero/exports', route => route.fulfill({
+    json: {
+      items: [{
+        export_id: 'e1', paper_id: 1, status: 'succeeded', mode: 'local', library_id: 'lib', collection_key: 'C1',
+        collection_path: '论文 / 序列建模', trigger: 'manual', item_key: 'I1', note_key: 'N1',
+        pdf_status: 'unavailable', retryable: false, error_code: null, error_message: null,
+        created_at: '2026-12-07T00:00:00Z', finished_at: null,
+      }],
+    },
+  }))
+  const feedbacks: string[] = []
+  page.on('request', req => { if (req.url().endsWith('/api/member/feedback')) feedbacks.push(req.postData() ?? '') })
+
+  await page.goto('/')
+  const bar = page.getByRole('progressbar', { name: '扫描进度' })
+  await expect(bar).toBeVisible()
+  expect(await bar.evaluate(el => el.style.getPropertyValue('--p'))).toBe('45%')
+  await expect(page.getByRole('button', { name: '全部', exact: true })).toHaveAttribute('title', '3 篇')
+  await expect(page.getByRole('button', { name: '停止扫描' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /补传 PDF/ })).toBeVisible()
+
+  // Shortcuts must not fire when a drawer (e.g. 扫描记录) is open even if focus is on document.body.
+  await page.getByRole('button', { name: '查看最近一次扫描过程' }).click()
+  await expect(page.getByRole('dialog', { name: '扫描记录' })).toBeVisible()
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur?.())
+  await page.keyboard.press('l')
+  await page.keyboard.press('x')
+  await page.keyboard.press('Control+k')
+  await page.waitForTimeout(200)
+  expect(feedbacks).toEqual([])
+  await expect(page.getByRole('textbox', { name: '本次研究目标或检索词' })).toHaveCount(0)
+
+  // ?recommendation= deep link shows a visible exit back to all recommendations.
+  await page.goto('/?recommendation=1')
+  const exit = page.getByRole('button', { name: /查看全部推荐/ })
+  await expect(exit).toBeVisible()
+  await exit.click()
+  await expect(page).not.toHaveURL(/recommendation=/)
+})
+
+test('non-managed browser mode never calls desktop delivery endpoints in either compact layout', async ({ page }) => {
+  const deliveryHits: string[] = []
+  await page.route('**/api/**', async route => {
+    const url = new URL(route.request().url())
+    if (url.pathname.startsWith('/api/member/radar/delivery')) deliveryHits.push(url.pathname)
+    const data: Record<string, unknown> = {
+      '/api/workspace': { single_user_mode: true },
+      '/api/member/profile': { profile: { member_profile_id: 1, display_name: '测试学者', research_direction: 'Sequence modeling',
+        keywords: ['transformer'], negative_keywords: [], has_confirmed_directions: true } },
+      '/api/member/workspace-settings': { llm_provider: 'ollama', ollama_base_url: 'http://127.0.0.1:11434', zotero_mode: 'disabled' },
+      '/api/member/radar/scans/latest': null,
+      '/api/member/recommendations': { total: items.length, page: 1, page_size: 20, items, facets: { all: 3, must_read: 2, visual: 2, downgraded: 0 } },
+      '/api/member/zotero/exports': { items: [] },
+    }
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify(url.pathname in data ? data[url.pathname] : {}) })
+  })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  for (const layout of ['clarity', 'edition']) {
+    await page.addInitScript(l => { localStorage.setItem('radar.feedLayout', l) }, layout)
+    await page.goto('/')
+    await expect(page.getByRole('heading', { name: 'Attention Is All You Need' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '全部标为已读' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '标为已读' })).toHaveCount(0)
+  }
+  expect(deliveryHits).toEqual([])
+})

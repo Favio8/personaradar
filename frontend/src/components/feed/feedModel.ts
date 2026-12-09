@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { ReadState, RecommendationFeed, TierFilter } from './useRecommendationFeed'
+import type { ReadState, ReceiptView, RecommendationFeed, TierFilter } from './useRecommendationFeed'
 
 export type FeedTab = 'papers' | 'history' | 'news'
 
@@ -34,6 +34,7 @@ export interface FeedChrome {
   blockedReason: string
   emptyHint?: string
   onOpenHistory?: () => void
+  clearRecommendation?: () => void
 }
 
 export interface ScanLine {
@@ -64,10 +65,28 @@ export function tierOptions(feed: RecommendationFeed): { value: TierFilter; labe
   ]
 }
 
+/** Button label for the Zotero action; resumable retries and missing PDFs take precedence over saved status. */
+export function zoteroActionText(receipt: ReceiptView | null, variant: 'clarity' | 'edition'): string {
+  if (!receipt) return variant === 'edition' ? '归入 Zotero →' : '存入 Zotero'
+  if (receipt.actionLabel !== '存入 Zotero') return variant === 'edition' ? `${receipt.actionLabel} →` : receipt.actionLabel
+  if (receipt.tone === 'ok') return variant === 'edition' ? '已归入 Zotero · 再存一份' : '已存入 · 再存一份'
+  return variant === 'edition' ? '归入 Zotero →' : '存入 Zotero'
+}
+
 export function isTypingTarget(target: EventTarget | null): boolean {
   const element = target as HTMLElement | null
   return Boolean(element && (element.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName)
     || element.closest('[role="dialog"], .ant-select-dropdown, .ant-picker-dropdown')))
+}
+
+/** True when any Ant Design drawer or modal is currently visible on screen, regardless of focus target. */
+export function hasOpenOverlay(): boolean {
+  if (typeof document === 'undefined') return false
+  if (document.querySelector('.ant-drawer-open')) return true
+  for (const wrap of document.querySelectorAll<HTMLElement>('.ant-modal-wrap')) {
+    if (getComputedStyle(wrap).display !== 'none') return true
+  }
+  return false
 }
 
 export function formatShortTime(value?: string | null): string {

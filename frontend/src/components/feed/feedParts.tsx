@@ -39,15 +39,17 @@ export function ReceiptNote({ view }: { view: ReceiptView }) {
 }
 
 /** Method, results, located evidence and model notes, folded by default. */
-export function PaperDetails({ item, feed, className }: { item: PortalRecommendation; feed: RecommendationFeed; className?: string }) {
+export function PaperDetails({ item, feed, className, showTopicFit }: { item: PortalRecommendation; feed: RecommendationFeed; className?: string; showTopicFit?: boolean }) {
   const snapshot = item.decision
   const decision = snapshot?.decision
   const contributions = item.paper.contributions ?? []
-  const hasMethod = Boolean(decision && (decision.core_method || decision.key_results.length || decision.evidence.length))
+  const hasMethod = Boolean(decision && (decision.core_method || decision.key_results.length || decision.evidence.length || (showTopicFit && decision.topic_fit.length)))
   return <div className={className}>
     {hasMethod && decision && snapshot && <details className="feed-details">
       <summary><DisclosureChevron /><span>方法、结果与原文定位</span>
         {decision.evidence.length > 0 && <span className="feed-muted">{decision.evidence.length} 处定位</span>}</summary>
+      {showTopicFit && decision.topic_fit.length > 0 && <><h4>课题结合点</h4>
+        <div className="feed-tags">{decision.topic_fit.map((topic, index) => <span key={index}>{topic}</span>)}</div></>}
       {decision.core_method && <><h4>关键方法</h4><p>{decision.core_method}</p></>}
       {decision.key_results.length > 0 && <><h4>关键实验结果</h4>
         <ul>{decision.key_results.map((result, index) => <li key={index}>{result}</li>)}</ul></>}

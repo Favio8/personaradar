@@ -15,7 +15,7 @@
   --ink-jade: #3F7D5A;
   --ink-gamboge: #B7832F;
   --ink-gamboge-soft: #F6E7C8;
-  --ink-serif: 'Source Serif 4', 'Noto Serif SC', 'Songti SC', 'SimSun', Georgia, serif;
+  --ink-serif: 'Source Serif 4', 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', 'SimSun', Georgia, serif;
   --ink-mono: 'JetBrains Mono', 'Cascadia Mono', 'Consolas', monospace;
 }
 
@@ -1265,20 +1265,19 @@ html[data-radar-motion='reduced'] .ink-scan-sweep { width: 100%; opacity: .6; tr
 
 /* ---------- Compact feed layouts: light rail, as in the Clarity design ---------- */
 .radar-shell[data-feed-layout='clarity'], .radar-shell[data-feed-layout='edition'] { grid-template-columns: 216px minmax(0, 1fr); }
-.radar-shell[data-chromeless] { grid-template-columns: minmax(0, 1fr); }
-.radar-shell[data-chromeless] > .radar-sidebar { display: none; }
 .radar-shell:is([data-feed-layout='clarity'], [data-feed-layout='edition']) .radar-sidebar {
-  display: flex; flex-direction: column; gap: 2px; padding: 18px 12px 14px;
+  display: flex; flex-direction: column; gap: 2px; padding: 18px 12px;
   background: var(--ink-paper); color: var(--ink-text); border-right: 1px solid var(--ink-line);
+  scrollbar-gutter: auto;
 }
 .radar-shell:is([data-feed-layout='clarity'], [data-feed-layout='edition']) .radar-brand {
-  gap: 10px; margin: 0 8px 20px; font-size: 15px; font-weight: 600; color: var(--ink-text);
+  gap: 10px; margin: 0 8px 20px; font-size: 15px; font-weight: 600; color: var(--ink-text); letter-spacing: .01em;
 }
 .radar-shell:is([data-feed-layout='clarity'], [data-feed-layout='edition']) .radar-brand .radar-mark { width: 24px; height: 24px; }
-.radar-shell:is([data-feed-layout='clarity'], [data-feed-layout='edition']) .radar-sidebar { scrollbar-gutter: auto; }
 /* The brand sits under the window drag strip, as in the mockup; keep it clickable above the strip. */
 body:has(.desktop-controls) .radar-shell:is([data-feed-layout='clarity'], [data-feed-layout='edition']) .radar-brand { position: relative; z-index: 101; }
 .radar-nav-compact { display: grid; gap: 2px; align-content: start; flex: 1; }
+.radar-sidebar .radar-nav-compact { gap: 2px; }
 .radar-sidebar .radar-nav-compact a, .radar-sidebar .radar-settings-bottom {
   display: flex; align-items: center; gap: 10px; min-height: 0; padding: 7px 10px; border-radius: 7px;
   color: var(--ink-muted); font-size: 14px; font-weight: 400; background: none; box-shadow: none;
@@ -1295,6 +1294,7 @@ body:has(.desktop-controls) .radar-shell:is([data-feed-layout='clarity'], [data-
   background: none; box-shadow: none; font-size: 12px; color: var(--ink-muted);
 }
 .radar-shell:is([data-feed-layout='clarity'], [data-feed-layout='edition']) .radar-sidebar-status:hover { background: color-mix(in srgb, var(--ink-warm) 70%, transparent); }
+.radar-shell:is([data-feed-layout='clarity'], [data-feed-layout='edition']) .radar-status-dot { width: 7px; height: 7px; }
 .radar-shell:is([data-feed-layout='clarity'], [data-feed-layout='edition']) .radar-status-copy strong { font-size: 12px; font-weight: 400; color: var(--ink-muted); }
 .radar-shell:is([data-feed-layout='clarity'], [data-feed-layout='edition']) .radar-status-copy span { display: none; }
 @media (max-width: 760px) {
@@ -1302,4 +1302,7 @@ body:has(.desktop-controls) .radar-shell:is([data-feed-layout='clarity'], [data-
   .radar-shell:is([data-feed-layout='clarity'], [data-feed-layout='edition']) .radar-sidebar { flex-direction: row; flex-wrap: wrap; align-items: center; padding: 10px 12px; border-right: 0; border-bottom: 1px solid var(--ink-line); }
   .radar-nav-compact { display: flex; flex-wrap: wrap; flex: 1 1 100%; }
   .radar-nav-label { display: none; }
-}.radar-sidebar .radar-nav-compact { gap: 2px; }
+}
+/* Chromeless (Edition home page) hides the sidebar at every viewport width. */
+.radar-shell[data-chromeless].radar-shell { grid-template-columns: minmax(0, 1fr); }
+.radar-shell[data-chromeless].radar-shell > .radar-sidebar { display: none; }

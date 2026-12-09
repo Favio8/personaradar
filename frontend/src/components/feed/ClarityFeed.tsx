@@ -25,7 +25,7 @@ import type { PortalRecommendation } from '../../types'
 import { safeHttpUrl } from '../safeUrl'
 import { StoryBody, type Story } from '../SubscriptionNews'
 import { EvidenceCrop, Pager, PaperDetails, ReceiptNote } from './feedParts'
-import { dayLabel, formatShortTime, isTypingTarget, tierOptions, type FeedChrome, type FeedTab } from './feedModel'
+import { dayLabel, formatShortTime, hasOpenOverlay, isTypingTarget, tierOptions, zoteroActionText, type FeedChrome, type FeedTab } from './feedModel'
 import { NEWS_VIEWS, useNewsFeed, type NewsFeed } from './useNewsFeed'
 import {
   authorsOf,
@@ -46,7 +46,7 @@ const today = () => new Date().toLocaleDateString('zh-CN', { month: 'long', day:
 function scoreTone(item: PortalRecommendation): string {
   if (item.decision?.downgrade_reason) return 'warn'
   if (item.decision?.decision.tier === 'must_read') return 'seal'
-  return item.score >= 80 ? 'seal' : item.score >= 65 ? 'gold' : 'muted'
+  return item.score >= 85 ? 'seal' : item.score >= 78 ? 'gold' : 'muted'
 }
 
 /** Keeps the highlighted row when the list changes; a row that leaves hands over to its neighbour. */
@@ -81,7 +81,7 @@ function useShortcuts(active: boolean, handlers: Record<string, (() => void) | u
   useEffect(() => {
     if (!active) return
     const listener = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || isTypingTarget(event.target)) return
+      if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing || isTypingTarget(event.target) || hasOpenOverlay()) return
       const handler = latest.current[event.key.toLowerCase()]
       if (!handler) return
       event.preventDefault()
@@ -92,11 +92,11 @@ function useShortcuts(active: boolean, handlers: Record<string, (() => void) | u
   }, [active])
 }
 
-function RowShell({ id, selected, read, onSelect, onMove, children }: {
-  id: number; selected: boolean; read: boolean; onSelect: () => void; onMove: (step: number) => void; children: ReactNode
+function RowShell({ id, selected, read, dismissed, onSelect, onMove, children }: {
+  id: number; selected: boolean; read: boolean; dismissed?: boolean; onSelect: () => void; onMove: (step: number) => void; children: ReactNode
 }) {
   return <li role="option" aria-selected={selected} tabIndex={selected ? 0 : -1} data-row={id}
-    className="fc-row" data-read={read || undefined}
+    className="fc-row" data-read={read || undefined} data-dismissed={dismissed || undefined}
     onClick={onSelect} onKeyDown={event => {
       if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect() }
       else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); onMove(event.key === 'ArrowDown' ? 1 : -1) }
@@ -116,13 +116,14 @@ function DayGroups<T extends { id: number }>({ items, dateOf, render }: { items:
   })}</>
 }
 
-function PaperRow({ item, selected, feed, onSelect, onMove }: {
-  item: PortalRecommendation; selected: boolean; feed: RecommendationFeed; onSelect: () => void; onMove: (step: number) => void
+function PaperRow({ item, selected, managed, feed, onSelect, onMove }: {
+  item: PortalRecommendation; selected: boolean; managed: boolean; feed: RecommendationFeed; onSelect: () => void; onMove: (step: number) => void
 }) {
   const evidence = evidenceOf(item)
   const receipt = feed.receiptFor(item)
   const score = Math.round(item.score)
-  return <RowShell id={item.id} selected={selected} read={Boolean(item.read_at)} onSelect={onSelect} onMove={onMove}>
+  return <RowShell id={item.id} selected={selected} read={managed && Boolean(item.read_at)}
+    dismissed={item.feedback_actions.includes('not_relevant')} onSelect={onSelect} onMove={onMove}>
     <span className="fc-ring" data-tone={scoreTone(item)} style={{ '--v': score } as CSSProperties}
       aria-label={`匹配分 ${score}`}><i>{score}</i></span>
     <div className="fc-row-main">
@@ -133,7 +134,7 @@ function PaperRow({ item, selected, feed, onSelect, onMove }: {
         {evidence.visual && evidence.corroborated && <span className="feed-ok">✓ 原文已核验</span>}
         <span className="fc-row-venue">{venueOf(item.paper)}</span>
         {receipt?.tone === 'ok' && <span className="feed-ok">已归档</span>}
-        {!item.read_at && 'read_at' in item && <span className="fc-unread" aria-label="未读" />}
+        {managed && !item.read_at && 'read_at' in item && <span className="fc-unread" aria-label="未读" />}
       </div>
     </div>
   </RowShell>
@@ -173,24 +174,27 @@ function Article({ item, feed }: { item: PortalRecommendation; feed: Recommendat
         alt={`${visual?.locator ?? '图表'} 第 ${visual?.page ?? ''} 页裁剪图`}
         caption={visual && `${visual.locator} · 第 ${visual.page} 页 · PDF 裁剪`} />
       <div className="fc-reading">
-        {visual && <button type="button" className="feed-locator"
-          onClick={() => links.localPdf ? feed.openReading(item, 'pdf', visual.page) : feed.openAudit(item)}>
-          {visual.locator} · 第 {visual.page} 页</button>}
-        {reading ? <>
-          <span className="fc-reading-key">{reading.row} · {reading.metric}</span>
-          <div className="fc-reading-value"><strong>{reading.value}</strong>
+        {(reading || visual) && <div className="fc-reading-head">
+          {reading && <span className="fc-reading-key">{reading.row} · {reading.metric}</span>}
+          {visual && <button type="button" className="feed-locator"
+            onClick={() => links.localPdf ? feed.openReading(item, 'pdf', visual.page) : feed.openAudit(item)}>
+            {visual.locator} · 第 {visual.page} 页</button>}
+        </div>}
+        {reading ? <div className="fc-reading-value"><strong>{reading.value}</strong>
             <small>{evidence.corroborated ? '摘要声称值与原表一致' : '读数待复核'}</small></div>
-        </> : visual ? <p className="fc-reading-text">{visual.observed}</p>
+          : visual ? <p className="fc-reading-text">{visual.observed}</p>
           : !evidence.downgraded && <p className="fc-reading-text">{decision?.evidence[0]?.observed ?? '本条只有摘要级证据，未触发 PDF 图表核查。'}</p>}
-        {visual && (evidence.corroborated
-          ? <span className="feed-verdict"><CheckCircleOutlined aria-hidden /> 原文核验通过</span>
-          : <span className="feed-verdict" data-tone="warn"><WarningOutlined aria-hidden /> 待复核</span>)}
+        <div className="fc-verdict-row">
+          {visual && (evidence.corroborated
+            ? <span className="feed-verdict"><CheckCircleOutlined aria-hidden /> 原文核验通过</span>
+            : <span className="feed-verdict" data-tone="warn"><WarningOutlined aria-hidden /> 待复核</span>)}
+          <button type="button" className="fc-link" onClick={() => feed.openAudit(item)}><EyeOutlined /> 多模态取证核验</button>
+        </div>
         {evidence.downgraded && <div className="fc-downgrade"><WarningOutlined aria-hidden />
           <div><strong>防幻觉降级</strong><p>{snapshot.downgrade_reason}</p></div></div>}
         <ol className="fc-trail" aria-label="模型决策链路">
           {evidence.trail.map(step => <li key={step.key} data-tone={step.tone} title={step.detail}>{step.shortLabel}</li>)}
         </ol>
-        <button type="button" className="fc-link" onClick={() => feed.openAudit(item)}><EyeOutlined /> 多模态取证核验</button>
       </div>
     </div> : <div className="fc-noev">这条推荐没有模型取证记录，可打开原文或中英摘要查看。</div>}
     {tags.length > 0 && <><h4 className="fc-section">主题</h4>
@@ -215,9 +219,10 @@ function PaperDock({ item, feed }: { item: PortalRecommendation; feed: Recommend
       不感兴趣<kbd>X</kbd></Button>
     <span className="fc-spacer" />
     {evidenceOf(item).mustRead && <Button icon={<ReadOutlined />} onClick={() => feed.openReading(item, 'note')}>阅读笔记<kbd>N</kbd></Button>}
-    <Button type="primary" className="fc-primary" data-done={receipt?.tone === 'ok' || undefined} icon={<FolderAddOutlined />}
+    <Button type="primary" className="fc-primary"
+      data-done={(receipt?.tone === 'ok' && receipt.actionLabel === '存入 Zotero') || undefined} icon={<FolderAddOutlined />}
       disabled={receipt?.busy} onClick={() => feed.openZotero(item)}>
-      {receipt?.tone === 'ok' ? '已存入 · 再存一份' : receipt?.actionLabel ?? '存入 Zotero'}<kbd>Z</kbd></Button>
+      {zoteroActionText(receipt, 'clarity')}<kbd>Z</kbd></Button>
   </div>
 }
 
@@ -272,32 +277,37 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
     n: selected && evidenceOf(selected).mustRead ? () => feed.openReading(selected, 'note') : undefined,
   })
   const tiers = tierOptions(feed)
-  const unreadEmpty = feed.readState === 'unread' && !feed.hasScopedFilter
-  const showMarkAll = !feed.focused && items.some(item => !item.read_at && 'read_at' in item)
+  const unreadEmpty = chrome.managed && feed.readState === 'unread' && !feed.hasScopedFilter
+  const showMarkAll = chrome.managed && !feed.focused && items.some(item => !item.read_at && 'read_at' in item)
   const links = selected ? feed.links(selected) : null
+  const historySubtitle = chrome.recentDays
+    ? (feed.includeRecent ? `含最近 ${chrome.recentDays} 天` : `早于 ${chrome.recentDays} 天`)
+    : '全部推送'
   return <div className="fc-app">
     <section className="fc-list" aria-label="推荐列表">
       <header className="fc-lh">
         <div className="fc-lh-top"><h2>{mode === 'today' ? '今日推送' : '推送历史'}</h2>
-          <span>{mode === 'today' ? today() : chrome.recentDays ? `早于 ${chrome.recentDays} 天` : '全部推送'}</span></div>
+          <span>{mode === 'today' ? today() : historySubtitle}</span></div>
         {mode === 'today' && <ScanLineRow chrome={chrome} />}
         {mode === 'today' && chrome.scanLine?.running && <div className="fc-progress" role="progressbar" aria-label="扫描进度"
           aria-valuenow={chrome.scanLine.progress} data-indeterminate={chrome.scanLine.progress === undefined || undefined}
-          style={{ '--p': `%` } as CSSProperties}><i /></div>}
+          style={{ '--p': `${chrome.scanLine.progress ?? 0}%` } as CSSProperties}><i /></div>}
         <CommandButton chrome={chrome} onOpen={openPalette} placeholder="检索论文，或告诉雷达本次研究目标…" />
       </header>
       <div className="fc-filters">
         {tiers.length > 0 && <div className="fc-seg" role="group" aria-label="按核验分级筛选">
           {tiers.map(option => <button key={option.value} type="button" data-tone={option.tone}
-            aria-pressed={feed.tier === option.value} title={` 篇`} onClick={() => feed.setTier(option.value)}>
+            aria-pressed={feed.tier === option.value} title={`${option.count} 篇`} onClick={() => feed.setTier(option.value)}>
             {option.label}</button>)}
         </div>}
         <span className="fc-spacer" />
         {mode === 'history' && <HistoryFilters feed={feed} chrome={chrome} />}
-        <div className="fc-seg"><button type="button" aria-pressed={feed.readState === 'unread'}
-          onClick={() => feed.setReadState(feed.readState === 'unread' ? 'all' : 'unread')}>未读</button></div>
+        {chrome.managed && <div className="fc-seg"><button type="button" aria-pressed={feed.readState === 'unread'}
+          onClick={() => feed.setReadState(feed.readState === 'unread' ? 'all' : 'unread')}>未读</button></div>}
       </div>
-      {(feed.query || feed.fallback) && <div className="fc-notes">
+      {(feed.focused || feed.query || feed.fallback) && <div className="fc-notes">
+        {feed.focused && chrome.clearRecommendation && <button type="button" className="fc-chip" data-active
+          onClick={chrome.clearRecommendation}>正在查看指定推荐 · 查看全部推荐</button>}
         {feed.fallback && <span>近 {chrome.recentDays} 天没有新推荐，显示最近的推送。</span>}
         {feed.query && <button type="button" className="fc-chip" onClick={() => feed.setQuery('')}
           aria-label={`清除搜索 ${feed.query}`}>搜索：{feed.query} <CloseOutlined /></button>}
@@ -305,25 +315,32 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
       <div className="fc-items">
         {feed.list.isPending ? <div className="fc-state"><Spin /></div>
           : feed.list.isError ? <Alert type="error" showIcon title="加载论文列表失败" description={feed.list.error.message} />
-          : items.length === 0 ? <div className="fc-state"><Empty description={unreadEmpty
+          : items.length === 0 ? <div className="fc-state"><Empty description={feed.focused
+            ? '没有找到这条推荐记录。'
+            : feed.page > 1 && feed.total > 0 ? '当前页没有更多论文了。'
+            : unreadEmpty
             ? '没有未读论文了。关闭「仅未读」可回看全部推送。'
             : feed.hasScopedFilter ? '当前筛选条件下没有推荐记录'
-            : mode === 'history' ? `最近 ${chrome.recentDays ?? 7} 天的推送在「今日推送」中，这里暂时没有更早的记录。`
+            : mode === 'history' ? (chrome.recentDays
+              ? `最近 ${chrome.recentDays} 天的推送在「今日推送」中，这里暂时没有更早的记录。`
+              : '暂时没有推送历史记录。')
             : chrome.emptyHint ?? '还没有论文推荐。填写研究目标即可开始扫描。'}>
+            {feed.focused && chrome.clearRecommendation && <Button size="small" onClick={chrome.clearRecommendation}>查看全部推荐</Button>}
+            {feed.page > 1 && feed.total > 0 && <Button size="small" onClick={() => feed.goToPage(1)}>回到第一页</Button>}
             {unreadEmpty && <Button size="small" onClick={() => feed.setReadState('all')}>查看全部</Button>}
             {feed.hasScopedFilter && <Button size="small" onClick={() => { feed.setTier('all'); feed.setQuery(''); feed.setDirection(); feed.setRange(null) }}>清除筛选</Button>}
-            {mode === 'history' && !feed.includeRecent && <Button size="small" onClick={() => feed.setIncludeRecent(true)}>包含最近 {chrome.recentDays} 天</Button>}
-            {mode === 'today' && !unreadEmpty && !feed.hasScopedFilter && <Link to="/search">前往主题检索</Link>}
+            {mode === 'history' && Boolean(chrome.recentDays) && !feed.includeRecent && <Button size="small" onClick={() => feed.setIncludeRecent(true)}>包含最近 {chrome.recentDays} 天</Button>}
+            {mode === 'today' && !feed.focused && !unreadEmpty && !feed.hasScopedFilter && <Link to="/search">前往主题检索</Link>}
           </Empty></div>
           : <ul className="fc-rows" role="listbox" aria-label="推荐论文">
             {/* Today's list is one run, as in the design; history groups by delivery day. */}
-            {mode === 'today' ? items.map(item => <PaperRow key={item.id} item={item} selected={item.id === selected?.id} feed={feed}
+            {mode === 'today' ? items.map(item => <PaperRow key={item.id} item={item} selected={item.id === selected?.id} managed={chrome.managed} feed={feed}
               onSelect={() => select(item, true)} onMove={move} />)
             : <DayGroups items={items} dateOf={item => item.recommended_at} render={item =>
-              <PaperRow item={item} selected={item.id === selected?.id} feed={feed}
+              <PaperRow item={item} selected={item.id === selected?.id} managed={chrome.managed} feed={feed}
                 onSelect={() => select(item, true)} onMove={move} />} />}
           </ul>}
-        {items.length > 0 && <div className="fc-list-foot">
+        {(items.length > 0 || feed.paged) && <div className="fc-list-foot">
           <span className="feed-muted">共 {feed.total} 篇</span>
           {feed.hasMore && <Button size="small" type="text" loading={feed.list.isFetching} onClick={feed.loadMore}>加载更多</Button>}
           <Pager feed={feed} />
@@ -348,7 +365,7 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
           {links.pdf && <a className="fc-tool" href={links.pdf} target="_blank" rel="noopener noreferrer"
             onClick={() => feed.markRead(selected)}><LinkOutlined /> PDF</a>}
           <button type="button" className="fc-tool" onClick={() => feed.openAbstract(selected)}><TranslationOutlined /> 双语摘要</button>
-          {'read_at' in selected && <button type="button" className="fc-tool" onClick={() => feed.toggleRead(selected)}>
+          {chrome.managed && 'read_at' in selected && <button type="button" className="fc-tool" onClick={() => feed.toggleRead(selected)}>
             {selected.read_at ? '标为未读' : '标为已读'}</button>}
         </>}
         {chrome.inbox}
@@ -356,6 +373,7 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
       <div className="fc-rbody" key={selected?.id ?? 'empty'}>
         <div className="fc-wrap">
           {chrome.notices}
+          {mode === 'today' && chrome.scanBar}
           {selected ? <Article item={selected} feed={feed} />
             : !feed.list.isPending && <div className="fc-reader-empty" aria-hidden="true"><RadarChartOutlined /></div>}
         </div>
@@ -366,7 +384,7 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
 }
 
 function NewsRow({ item, selected, onSelect, onMove }: { item: Story; selected: boolean; onSelect: () => void; onMove: (step: number) => void }) {
-  return <RowShell id={item.id} selected={selected} read={Boolean(item.read_at)} onSelect={onSelect} onMove={onMove}>
+  return <RowShell id={item.id} selected={selected} read={Boolean(item.read_at)} dismissed={item.feedback === 'hidden'} onSelect={onSelect} onMove={onMove}>
     <span className="fc-news-mark" data-feedback={item.feedback ?? undefined} aria-hidden="true">
       {item.feedback === 'interested' ? <StarFilled /> : new Date(item.published_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
     </span>
@@ -409,14 +427,16 @@ function NewsApp({ news, chrome, paused }: { news: NewsFeed; chrome: FeedChrome;
   const { selected: listed, index, select, move } = useSelection(items, story => { news.clearLink(); news.markRead(story) })
   // An inbox link (?news=) shows its story until the reader picks another one.
   const selected = news.linkedItem ?? listed
-  const [search, setSearch] = useState(news.query)
+  const [searchDraft, setSearchDraft] = useState<{ base: string; value: string }>(() => ({ base: news.query, value: news.query }))
+  const search = searchDraft.base === news.query ? searchDraft.value : news.query
+  const setSearch = (value: string) => setSearchDraft({ base: news.query, value })
   const [manager, setManager] = useState(false)
   const url = selected ? safeHttpUrl(selected.url) : undefined
   useShortcuts(!paused && !manager && Boolean(selected), {
     j: () => move(1), k: () => move(-1),
     l: () => selected && news.toggleFeedback(selected, 'interested'),
     x: () => { if (selected) { news.toggleFeedback(selected, 'hidden'); move(1) } },
-    o: url ? () => window.open(url, '_blank', 'noopener') : undefined,
+    o: selected && url ? () => { news.markRead(selected); window.open(url, '_blank', 'noopener') } : undefined,
   })
   return <div className="fc-app">
     <section className="fc-list" aria-label="资讯列表">
@@ -453,6 +473,7 @@ function NewsApp({ news, chrome, paused }: { news: NewsFeed; chrome: FeedChrome;
               <NewsRow item={item} selected={item.id === selected?.id} onSelect={() => select(item, true)} onMove={move} />} />
           </ul>}
         {items.length > 0 && <div className="fc-list-foot">
+          <span className="feed-muted">共 {items.length}{news.list.hasNextPage ? '+' : ''} 条</span>
           {news.list.hasNextPage && <Button size="small" type="text" loading={news.list.isFetchingNextPage}
             onClick={() => void news.list.fetchNextPage()}>加载更多</Button>}
           {news.hasUnread && <Button size="small" type="text" loading={news.markAllRead.isPending} onClick={() => news.markAllRead.mutate()}>
@@ -477,7 +498,7 @@ function NewsApp({ news, chrome, paused }: { news: NewsFeed; chrome: FeedChrome;
             <div className="fc-kicker"><span className="feed-pill">{selected.source}</span>
               <span>{new Date(selected.published_at).toLocaleString('zh-CN')}</span>
               {selected.feedback === 'interested' && <span className="fc-kicker-score">已感兴趣</span>}</div>
-            <h3 className="fc-title">{url ? <a href={url} target="_blank" rel="noopener noreferrer">{selected.title}</a> : selected.title}</h3>
+            <h3 className="fc-title">{url ? <a href={url} target="_blank" rel="noopener noreferrer" onClick={() => news.markRead(selected)}>{selected.title}</a> : selected.title}</h3>
             {selected.topics.length > 0 && <div className="feed-tags fc-topics">{selected.topics.map(label => <span key={label}
               data-rule={news.topicState(label) ?? undefined}>{label}</span>)}</div>}
             <div className="fc-story"><StoryBody key={selected.id} item={selected} showMeta={false} /></div>
@@ -492,7 +513,8 @@ function NewsApp({ news, chrome, paused }: { news: NewsFeed; chrome: FeedChrome;
           onClick={() => news.toggleFeedback(selected, 'hidden')}>{selected.feedback === 'hidden' ? '恢复显示' : '不感兴趣'}<kbd>X</kbd></Button>
         <TopicMenu item={selected} news={news} />
         <span className="fc-spacer" />
-        {url && <Button type="primary" className="fc-primary" icon={<LinkOutlined />} href={url} target="_blank" rel="noopener noreferrer">
+        {url && <Button type="primary" className="fc-primary" icon={<LinkOutlined />} href={url} target="_blank" rel="noopener noreferrer"
+          onClick={() => news.markRead(selected)}>
           打开原文<kbd>O</kbd></Button>}
       </div>}
     </main>
@@ -564,7 +586,8 @@ export default function ClarityFeed({ chrome, feedOptions }: { chrome: FeedChrom
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !overlayOpen.current && !target?.closest?.('[role="dialog"]')) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k'
+        && !event.isComposing && !overlayOpen.current && !target?.closest?.('[role="dialog"]') && !hasOpenOverlay()) {
         event.preventDefault()
         setPaletteOpen(true)
       }

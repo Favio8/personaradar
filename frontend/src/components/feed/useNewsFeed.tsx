@@ -50,9 +50,16 @@ export function useNewsFeed({ enabled = true }: { enabled?: boolean } = {}) {
     retry: false,
   })
 
-  const patch = (id: number, change: Partial<Story>) => client.setQueryData<InfiniteData<NewsPage>>(listKey, old => old && {
-    ...old, pages: old.pages.map(page => ({ ...page, items: page.items.map(item => item.id === id ? { ...item, ...change } : item) })),
-  })
+  const patch = (id: number, change: Partial<Story>) => {
+    client.setQueryData<InfiniteData<NewsPage>>(listKey, old => old && {
+      ...old, pages: old.pages.map(page => ({ ...page, items: page.items.map(item => item.id === id ? { ...item, ...change } : item) })),
+    })
+    if (linked > 0) {
+      client.setQueryData<NewsPage>([...newsKey, linked], old => old && {
+        ...old, items: old.items.map(item => item.id === id ? { ...item, ...change } : item),
+      })
+    }
+  }
   const reading = useMutation({
     mutationFn: ({ id, read, feedback }: { id: number; read?: boolean; feedback?: 'interested' | 'hidden' | 'clear'; quiet?: boolean }) =>
       api(`${root}/news/${id}/reading`, { method: 'PUT', body: JSON.stringify({ read, feedback }) }),

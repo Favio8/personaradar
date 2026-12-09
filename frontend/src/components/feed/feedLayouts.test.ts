@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PortalRecommendation, ZoteroExportReceipt } from '../../types'
-import { dayLabel, mastheadDate, tierOptions } from './feedModel'
+import { dayLabel, mastheadDate, tierOptions, zoteroActionText } from './feedModel'
 import { evidenceOf, receiptView, tierLabel, type RecommendationFeed } from './useRecommendationFeed'
 
 const receipt = (patch: Partial<ZoteroExportReceipt>): ZoteroExportReceipt => ({
@@ -38,6 +38,16 @@ describe('receiptView', () => {
   })
   it('flags a succeeded export without its note as incomplete', () => {
     expect(receiptView(receipt({ note_key: null }))).toMatchObject({ label: '回执不完整', tone: 'partial' })
+  })
+  it('surfaces retry and missing-PDF labels ahead of saved status in both layouts', () => {
+    expect(zoteroActionText(null, 'clarity')).toBe('存入 Zotero')
+    expect(zoteroActionText(null, 'edition')).toBe('归入 Zotero →')
+    expect(zoteroActionText(receiptView(receipt({})), 'clarity')).toBe('已存入 · 再存一份')
+    expect(zoteroActionText(receiptView(receipt({})), 'edition')).toBe('已归入 Zotero · 再存一份')
+    expect(zoteroActionText(receiptView(receipt({ pdf_status: 'unavailable' })), 'clarity')).toBe('补传 PDF')
+    expect(zoteroActionText(receiptView(receipt({ pdf_status: 'unavailable' })), 'edition')).toBe('补传 PDF →')
+    expect(zoteroActionText(receiptView(receipt({ status: 'partial', retryable: true })), 'clarity')).toBe('重试续补')
+    expect(zoteroActionText(receiptView(receipt({ status: 'partial', retryable: true })), 'edition')).toBe('重试续补 →')
   })
 })
 

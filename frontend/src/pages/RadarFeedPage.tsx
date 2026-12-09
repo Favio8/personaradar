@@ -417,6 +417,7 @@ export default function RadarFeedPage() {
           : '本轮没有取得候选论文。可扩大检索范围，或稍后重试来源。'
       ) : managed && !!recentDays ? '近期暂无新的论文推荐，可查看推送历史。' : undefined,
       onOpenHistory: managed ? () => setParams({ tab: 'history' }) : undefined,
+      clearRecommendation: () => setParams({}),
     }
     const feedOptions = {
       recentDays,

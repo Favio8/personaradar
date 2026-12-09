@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { App, Drawer } from 'antd'
 import { api } from '../../api'
-import { resolveApiUrl } from '../../desktopBridge'
+import { isManagedWorkspace, resolveApiUrl } from '../../desktopBridge'
 import { finishStartupPreview } from '../../startupPreview'
 import type { PageResult, PortalRecommendation, ZoteroExportReceipt } from '../../types'
 import { EvidenceAuditDrawer } from '../EvidenceShowcase'
@@ -207,9 +207,13 @@ export function useRecommendationFeed({ recentDays, historyAfterDays, initialFee
     onError: error => void message.error(error.message),
   })
   const markAllRead = useMutation({
-    mutationFn: () => api<{ marked: number }>(
-      `/api/member/radar/delivery/papers/read-all${scopeQuery ? `?${scopeQuery}` : ''}`, { method: 'POST' }),
+    mutationFn: () => {
+      if (!isManagedWorkspace()) return Promise.resolve({ marked: 0 })
+      return api<{ marked: number }>(
+        `/api/member/radar/delivery/papers/read-all${scopeQuery ? `?${scopeQuery}` : ''}`, { method: 'POST' })
+    },
     onSuccess: res => {
+      if (!isManagedWorkspace()) return
       setPageSize(PAGE_STEP)
       setPage(1)
       void client.invalidateQueries({ queryKey: ['portal-recommendations'] })
@@ -258,7 +262,7 @@ export function useRecommendationFeed({ recentDays, historyAfterDays, initialFee
   }, [recent, older, client])
 
   const markRead = (item: PortalRecommendation) => {
-    if (!item.read_at && 'read_at' in item) readingState.mutate({ id: item.id, read: true, deferRefresh: true })
+    if (isManagedWorkspace() && !item.read_at && 'read_at' in item) readingState.mutate({ id: item.id, read: true, deferRefresh: true })
   }
   const resetPage = () => { setPageSize(PAGE_STEP); setPage(1) }
   const items = enabled ? list.data?.items ?? [] : []
@@ -285,7 +289,7 @@ export function useRecommendationFeed({ recentDays, historyAfterDays, initialFee
     list, items, total, focused, facets: list.data?.facets,
     hasMore: !focused && page === 1 && items.length < total && pageSize < PAGE_LIMIT,
     // Past 100 rows the list pages instead of growing; the endpoint caps page_size at 100.
-    paged: !focused && pageSize >= PAGE_LIMIT && total > PAGE_LIMIT,
+    paged: !focused && (page > 1 || (pageSize >= PAGE_LIMIT && total > PAGE_LIMIT)),
     page, pageCount: Math.max(1, Math.ceil(total / pageSize)),
     goToPage: (value: number) => setPage(value),
     reachedLimit: !focused && items.length < total && pageSize >= PAGE_LIMIT,
@@ -304,7 +308,9 @@ export function useRecommendationFeed({ recentDays, historyAfterDays, initialFee
     sendFeedback: (item: PortalRecommendation, action: FeedbackAction) => {
       if (!item.feedback_actions.includes(action)) feedback.mutate({ paper_id: item.paper.id, action })
     },
-    toggleRead: (item: PortalRecommendation) => readingState.mutate({ id: item.id, read: !item.read_at }),
+    toggleRead: (item: PortalRecommendation) => {
+      if (isManagedWorkspace()) readingState.mutate({ id: item.id, read: !item.read_at })
+    },
     openReading: (item: PortalRecommendation, asset: 'note' | 'pdf', page?: number | null) => {
       markRead(item)
       setReading({ title: item.paper.title,
