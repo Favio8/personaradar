@@ -51,7 +51,9 @@ def test_personal_reader_isolates_leaky_direction_summary_from_prompt() -> None:
         title="Recoverable Context Compression for Long-Horizon LLM Agents",
         authors=["Alice"],
         abstract=(
-            "We propose Context Bookmarking (CB) to compress history into deterministic pointers."
+            "Long-horizon LLM agents accumulate message histories that exceed context windows. "
+            "We propose Context Bookmarking (CB) with decay-aware pruning to compress history "
+            "into deterministic pointers."
         ),
         url="https://arxiv.org/abs/2612.12493",
     )
@@ -60,23 +62,33 @@ def test_personal_reader_isolates_leaky_direction_summary_from_prompt() -> None:
     def fake_json_completion(system: str, prompt: str, **_kwargs: object) -> dict[str, object]:
         captured["system"] = system
         captured["prompt"] = prompt
+        payload = json.loads(prompt)
+        if "reader_profile" not in payload:
+            return {
+                "summary_zh": "提出 Context Bookmarking，通过确定性指针压缩并恢复长上下文历史。",
+                "method": "direct_match",
+                "contributions": ["可恢复压缩"],
+                "limitations": "",
+                "keywords": ["Context Bookmarking"],
+            }
         return {
-            "summary_zh": "提出 Context Bookmarking，通过确定性指针压缩并恢复长上下文历史。",
             "score": 88,
             "reason": "提出可恢复的上下文压缩方法，与记忆系统方向中的遗忘机制高度相关。",
             "matched_keywords": ["遗忘机制"],
-            "method": "direct_match",
-            "contributions": ["可恢复压缩"],
-            "limitations": "",
-            "keywords": ["Context Bookmarking"],
             "directions": {
                 "面向大模型的知识库与记忆系统构建": {
                     "score": 88,
                     "reason": "提出 Context Bookmarking 实现可恢复压缩，与方向中的遗忘机制相关。",
-                    "hit_concepts": [
-                        "遗忘机制",
-                        "长上下文对话Agent",
-                        "Patient Knowledge Graph (PKG) encoding longitudinal clinical",
+                    "grounded_hits": [
+                        {"term": "遗忘机制", "quote": "decay-aware pruning"},
+                        {
+                            "term": "长上下文对话Agent",
+                            "quote": "Long-horizon LLM agents accumulate message histories",
+                        },
+                        {
+                            "term": "Patient Knowledge Graph (PKG) encoding longitudinal clinical",
+                            "quote": "Context Bookmarking",
+                        },
                     ],
                 }
             },
@@ -88,6 +100,7 @@ def test_personal_reader_isolates_leaky_direction_summary_from_prompt() -> None:
         system: str, prompt: str, **kwargs: object
     ) -> dict[str, object]:
         if isinstance(kwargs.get("json_schema"), dict):
+            captured_schema.clear()
             captured_schema.update(kwargs["json_schema"])
         return fake_json_completion(system, prompt, **kwargs)
 
@@ -108,17 +121,20 @@ def test_personal_reader_isolates_leaky_direction_summary_from_prompt() -> None:
     payload = json.loads(captured["prompt"])
     assert "candidate_paper" in payload and "reader_profile" in payload
     # Direction focus must not seed "该方向聚焦/关注" opening prose into the model prompt.
-    dir_entry = payload["reader_profile"]["confirmed_directions"]["面向大模型的知识库与记忆系统构建"]
+    dir_entry = payload["reader_profile"]["confirmed_directions"][
+        "面向大模型的知识库与记忆系统构建"
+    ]
     assert not dir_entry["focus"].startswith("该方向聚焦")
-    # Schema must constrain hit_concepts to direction terms and must not hard-cut reason at <=260.
+    # Schema must expose only abstract-verified direction terms in grounded_hits.term.enum
+    # (ungrounded "轻量级记忆" is filtered out before Step 2 even runs).
     dir_props = captured_schema["properties"]["directions"]["properties"][  # type: ignore[index]
         "面向大模型的知识库与记忆系统构建"
     ]["properties"]
-    assert dir_props["hit_concepts"]["items"].get("enum") == [
-        "轻量级记忆",
+    assert dir_props["grounded_hits"]["items"]["properties"]["term"].get("enum") == [
         "遗忘机制",
         "长上下文对话Agent",
     ]
+    assert "quote" in dir_props["grounded_hits"]["items"]["properties"]
     assert dir_props["reason"].get("maxLength", 999) > 260
     # Upstream parser must strip non-direction paper phrases from hit_concepts.
     assert parsed.matches[0].direction_hits[0].hit_concepts == ["遗忘机制", "长上下文对话Agent"]
@@ -198,7 +214,15 @@ def test_sanitizers_clean_match_labels_prompt_echoes_and_dangling_truncation() -
     assert not truncated.endswith("-")
 
 DIRECTION = "面向大模型的知识库与记忆系统构建"
-DIRECTION_TERMS = ["轻量级记忆", "记忆增强生成", "分层记忆管理", "遗忘机制", "长上下文对话Agent", "PKB", "Memory"]
+DIRECTION_TERMS = [
+    "轻量级记忆",
+    "记忆增强生成",
+    "分层记忆管理",
+    "遗忘机制",
+    "长上下文对话Agent",
+    "PKB",
+    "Memory",
+]
 
 
 def test_reason_drops_direction_description_and_truncated_direction_id() -> None:
@@ -223,9 +247,12 @@ def test_reason_drops_direction_description_and_truncated_direction_id() -> None
 
 def test_reason_only_names_direction_terms_as_matches() -> None:
     # Real 0.2.38 scan output listed the paper's own components as "方向中的…".
+    pllm_summary = (
+        "PLLM 提出一个四层架构框架：患者知识图谱、层次化记忆系统、低秩适配层和安全治理层。"
+    )
     reason = compose_recommendation_reason(
-        paper_summary="PLLM 提出一个四层架构框架：患者知识图谱、层次化记忆系统、低秩适配层和安全治理层。",
-        match_detail="PLLM 提出一个四层架构框架：患者知识图谱、层次化记忆系统、低秩适配层和安全治理层。",
+        paper_summary=pllm_summary,
+        match_detail=pllm_summary,
         direction_name=DIRECTION,
         hit_concepts=[
             "Patient Knowledge Graph (PKG) encoding longitudinal clinical",

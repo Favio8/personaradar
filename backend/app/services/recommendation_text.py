@@ -3,6 +3,15 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+
+from app.services.text_grounding import (
+    fallback_untranslated_summary,
+    find_shared_overlap_concepts,
+    find_ungrounded_terms_in_text,
+    is_invalid_chinese_summary,
+    verify_grounded_hits,
+)
 
 _MATCH_LABEL_RE = re.compile(r"^[a-z]+(?:[_-][a-z]+)*$")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?；;])\s*|(?<=\.)\s+(?=[A-Z0-9\u4e00-\u9fff])")
@@ -121,32 +130,105 @@ def sanitize_direction_focus(
     return truncate_at_sentence_boundary("".join(kept), max_chars)
 
 
-def sanitize_core_method(text: str | None, *, max_chars: int = 220) -> str:
-    """Remove match-label slugs and leaked direction/prompt echoes from core_method."""
+def strip_ungrounded_sentences(
+    text: str | None,
+    *,
+    title: str = "",
+    abstract: str = "",
+    direction_terms: Sequence[str] | None = None,
+) -> str:
+    """Drop sentences containing leaky profile prose or ungrounded direction terms."""
+    sentences = _split_sentences(text or "")
+    if not sentences:
+        return ""
+    kept: list[str] = []
+    check_terms = list(direction_terms or ()) if (title or abstract) and direction_terms else []
+    for sentence in sentences:
+        if _is_leaky_sentence(sentence):
+            continue
+        if check_terms and find_ungrounded_terms_in_text(
+            sentence, title=title, abstract=abstract, direction_terms=check_terms
+        ):
+            continue
+        kept.append(sentence)
+    return "".join(kept).strip()
+
+
+def sanitize_core_method(
+    text: str | None,
+    *,
+    max_chars: int = 220,
+    title: str = "",
+    abstract: str = "",
+    direction_terms: Sequence[str] | None = None,
+) -> str:
+    """Remove match-label slugs, leaked direction/prompt echoes, and ungrounded terms."""
     clean = " ".join((text or "").split()).strip()
-    if not clean:
+    if not clean or not re.search(r"[\u3400-\u9fffA-Za-z0-9]", clean):
         return ""
     if _MATCH_LABEL_RE.fullmatch(clean):
         return ""
-    if _LEAKY_PROFILE_RE.search(clean) or _DIRECTION_OPENING_RE.search(clean):
-        kept = [s for s in _split_sentences(clean) if not _is_leaky_sentence(s)]
-        clean = "".join(kept).strip()
+    if (
+        _LEAKY_PROFILE_RE.search(clean)
+        or _DIRECTION_OPENING_RE.search(clean)
+        or (
+            direction_terms
+            and (title or abstract)
+            and find_ungrounded_terms_in_text(
+                clean, title=title, abstract=abstract, direction_terms=direction_terms
+            )
+        )
+    ):
+        clean = strip_ungrounded_sentences(
+            clean, title=title, abstract=abstract, direction_terms=direction_terms
+        )
         if not clean or _MATCH_LABEL_RE.fullmatch(clean):
             return ""
     return truncate_at_sentence_boundary(clean, max_chars)
 
 
-def sanitize_paper_summary(summary: str | None, *, max_chars: int = 360) -> str:
-    """Strip leaked direction/student/seed-paper sentences from a paper summary."""
-    sentences = _split_sentences(summary or "")
-    kept = [s for s in sentences if not _is_leaky_sentence(s)]
-    if not kept:
+def sanitize_paper_summary(
+    summary: str | None,
+    *,
+    max_chars: int = 360,
+    title: str = "",
+    abstract: str = "",
+    direction_terms: Sequence[str] | None = None,
+) -> str:
+    """Strip leaked direction/student/seed-paper prose, title echoes, and ungrounded terms."""
+    if is_invalid_chinese_summary(summary, title=title, abstract=abstract):
         return ""
-    return truncate_at_sentence_boundary("".join(kept), max_chars)
+    cleaned = strip_ungrounded_sentences(
+        summary, title=title, abstract=abstract, direction_terms=direction_terms
+    )
+    if not cleaned:
+        return ""
+    return truncate_at_sentence_boundary(cleaned, max_chars)
+
+
+def ensure_paper_summary(
+    summary: str | None,
+    *,
+    title: str = "",
+    abstract: str = "",
+    direction_terms: Sequence[str] | None = None,
+    max_chars: int = 360,
+) -> str:
+    """Return a clean Chinese summary, or an honest untranslated abstract excerpt fallback."""
+    cleaned = sanitize_paper_summary(
+        summary,
+        max_chars=max_chars,
+        title=title,
+        abstract=abstract,
+        direction_terms=direction_terms,
+    )
+    if cleaned:
+        return cleaned
+    return fallback_untranslated_summary(abstract)
 
 
 def _ensure_terminal_punct(text: str) -> str:
-    clean = text.strip()
+    clean = text.strip().rstrip("；;")
     if not clean:
         return ""
     if clean[-1] in "。！？!?.…":
@@ -163,50 +245,90 @@ def compose_recommendation_reason(
     direction_terms: list[str] | None = None,
     extra_direction_count: int = 0,
     limit: int = 420,
+    title: str = "",
+    abstract: str = "",
+    direction_context_text: str = "",
 ) -> str:
     """Build a paper-first recommendation reason: what the paper does -> how it matches."""
     label = (direction_name or "已确认方向").strip()
-    concepts = filter_direction_concepts(
-        [c.strip() for c in (hit_concepts or []) if c and c.strip()], direction_terms
-    )[:4]
-
-    cleaned_summary = sanitize_paper_summary(paper_summary, max_chars=220)
-    raw_detail = _LEADING_DIRECTION_PREFIX_RE.sub("", (match_detail or "").strip())
-    detail_sentences = [
-        re.sub(r"与\s*d\d+\s*方向", f"与你的『{label}』方向", s)
-        for s in _split_sentences(raw_detail)
-        if not _is_leaky_sentence(s)
-    ]
-    cleaned_detail = "".join(detail_sentences).strip()
-    cleaned_detail = _TRAILING_DANGLING_RE.sub("", cleaned_detail).strip()
-
-    detail_leads_with_paper = bool(cleaned_detail and not _NON_PAPER_LEAD_RE.match(cleaned_detail))
-
-    if detail_leads_with_paper:
-        body = cleaned_detail
-        if label and label not in body:
-            concept_part = f"中的{'、'.join(concepts)}" if concepts else ""
-            body = f"{_ensure_terminal_punct(body)}与你的『{label}』方向{concept_part}直接相关。"
+    grounding_active = bool((title or abstract) and direction_terms)
+    raw_concepts = [c.strip() for c in (hit_concepts or []) if c and c.strip()]
+    if grounding_active:
+        concepts, _ = verify_grounded_hits(raw_concepts, direction_terms or [], title, abstract)
+        concepts = concepts[:4]
     else:
-        lead = truncate_at_sentence_boundary(cleaned_summary, 180)
-        fit_clause = ""
-        if cleaned_detail:
-            # Remove redundant leading "与你的『...』" if we're adding our own direction frame.
-            trimmed = re.sub(
-                r"^[与和](?:你的)?[『「\"“]?[^』」\"”，。]*[』」\"”]?方向?",
-                "",
-                cleaned_detail,
-            ).lstrip("：:，, ")
-            if label in cleaned_detail:
-                fit_clause = cleaned_detail
-            elif trimmed:
-                fit_clause = f"与你的『{label}』方向相关：{trimmed}"
-        if not fit_clause:
-            if concepts:
-                fit_clause = f"与你的『{label}』方向中的{'、'.join(concepts)}直接相关。"
-            else:
-                fit_clause = f"与你的『{label}』方向直接相关。"
+        concepts = filter_direction_concepts(raw_concepts, direction_terms)[:4]
+
+    cleaned_summary = sanitize_paper_summary(
+        paper_summary,
+        max_chars=220,
+        title=title,
+        abstract=abstract,
+        direction_terms=direction_terms if grounding_active else None,
+    )
+    raw_detail = _LEADING_DIRECTION_PREFIX_RE.sub("", (match_detail or "").strip())
+    detail_sentences: list[str] = []
+    for s in _split_sentences(raw_detail):
+        if _is_leaky_sentence(s):
+            continue
+        if grounding_active and find_ungrounded_terms_in_text(
+            s, title=title, abstract=abstract, direction_terms=direction_terms or []
+        ):
+            continue
+        detail_sentences.append(re.sub(r"与\s*d\d+\s*方向", f"与你的『{label}』方向", s))
+    cleaned_detail = _TRAILING_DANGLING_RE.sub("", "".join(detail_sentences).strip()).strip()
+
+    # When grounding is active and 0 core direction terms matched, never claim "直接相关":
+    # state what the paper did (from profile-blind summary) and only verified overlaps.
+    if grounding_active and not concepts:
+        lead = truncate_at_sentence_boundary(
+            cleaned_summary or fallback_untranslated_summary(abstract, max_chars=180), 190
+        )
+        overlaps = find_shared_overlap_concepts(
+            title,
+            abstract,
+            direction_context_text or " ".join([label, *(direction_terms or [])]),
+        )
+        if overlaps:
+            fit_clause = (
+                f"与你的『{label}』方向仅在{'、'.join(overlaps[:3])}方面有交集，"
+                "摘要未涉及该方向的核心术语。"
+            )
+        else:
+            fit_clause = f"摘要未命中『{label}』方向的核心术语。"
         body = f"{_ensure_terminal_punct(lead)}{fit_clause}" if lead else fit_clause
+    else:
+        detail_leads_with_paper = bool(
+            cleaned_detail and not _NON_PAPER_LEAD_RE.match(cleaned_detail)
+        )
+        if detail_leads_with_paper:
+            body = cleaned_detail
+            if label and label not in body:
+                concept_part = f"中的{'、'.join(concepts)}" if concepts else ""
+                body = (
+                    f"{_ensure_terminal_punct(body)}"
+                    f"与你的『{label}』方向{concept_part}直接相关。"
+                )
+        else:
+            lead = truncate_at_sentence_boundary(cleaned_summary, 180)
+            fit_clause = ""
+            if cleaned_detail:
+                # Remove redundant leading "与你的『...』" if we're adding our own direction frame.
+                trimmed = re.sub(
+                    r"^[与和](?:你的)?[『「\"“]?[^』」\"”，。]*[』」\"”]?方向?",
+                    "",
+                    cleaned_detail,
+                ).lstrip("：:，, ")
+                if label in cleaned_detail:
+                    fit_clause = cleaned_detail
+                elif trimmed:
+                    fit_clause = f"与你的『{label}』方向相关：{trimmed}"
+            if not fit_clause:
+                if concepts:
+                    fit_clause = f"与你的『{label}』方向中的{'、'.join(concepts)}直接相关。"
+                else:
+                    fit_clause = f"与你的『{label}』方向直接相关。"
+            body = f"{_ensure_terminal_punct(lead)}{fit_clause}" if lead else fit_clause
 
     suffix = f"（同时命中 {extra_direction_count + 1} 个方向）" if extra_direction_count > 0 else ""
     budget = max(40, limit - len(suffix))

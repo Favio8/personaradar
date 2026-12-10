@@ -1638,17 +1638,34 @@ class PipelineService:
     ) -> list[int]:
         from app.services.recommendation_text import (
             compose_recommendation_reason,
+            ensure_paper_summary,
             sanitize_core_method,
-            sanitize_paper_summary,
             truncate_at_sentence_boundary,
         )
+        from app.services.text_grounding import concise_direction_terms
 
         analysis_model = (
             self._settings.minicpm_text_model if self._settings.llm_provider == "ollama"
             else self._settings.openai_model
         )
-        clean_summary_zh = sanitize_paper_summary(analysis.summary_zh) or analysis.summary_zh
-        clean_method = sanitize_core_method(analysis.method)
+        all_ctx_terms = [
+            term
+            for ctx in (contexts or [])
+            for d in ctx.directions
+            for term in concise_direction_terms(d.keywords, d.methods, d.tasks)
+        ]
+        clean_summary_zh = ensure_paper_summary(
+            analysis.summary_zh,
+            title=paper.title,
+            abstract=paper.abstract,
+            direction_terms=all_ctx_terms or None,
+        )
+        clean_method = sanitize_core_method(
+            analysis.method,
+            title=paper.title,
+            abstract=paper.abstract,
+            direction_terms=all_ctx_terms or None,
+        )
         summary_statement = (
             insert(PaperSummary)
             .values(
@@ -1747,12 +1764,24 @@ class PipelineService:
                         match_detail=best_hit.reason or "",
                         direction_name=best_direction.name or "已确认方向",
                         hit_concepts=matched_keywords,
-                        direction_terms=[
-                            *best_direction.keywords,
-                            *best_direction.methods,
-                            *best_direction.tasks,
-                        ],
+                        direction_terms=concise_direction_terms(
+                            best_direction.keywords,
+                            best_direction.methods,
+                            best_direction.tasks,
+                        ),
                         extra_direction_count=len(kept) - 1,
+                        title=paper.title,
+                        abstract=paper.abstract,
+                        direction_context_text=" ".join(
+                            [
+                                best_direction.name,
+                                best_direction.overview,
+                                best_direction.matching_summary,
+                                *best_direction.keywords,
+                                *best_direction.methods,
+                                *best_direction.tasks,
+                            ]
+                        ),
                     )
                 else:
                     score = 0
@@ -3379,7 +3408,7 @@ class PipelineService:
                             if workspace_progress:
                                 key = cache_fingerprint(
                                     [
-                                        "personal-paper-analysis-v1",
+                                        "personal-paper-analysis-v2",
                                         profile_version,
                                         constraints_version,
                                         self._settings.llm_provider,

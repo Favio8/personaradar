@@ -24,10 +24,20 @@ from app.services.pdf_table_evidence import (
 )
 from app.services.profile_learning import build_context_keywords
 from app.services.recommendation_text import (
+    ensure_paper_summary,
     sanitize_core_method,
     sanitize_direction_focus,
-    sanitize_paper_summary,
+    strip_ungrounded_sentences,
     truncate_at_sentence_boundary,
+)
+from app.services.text_grounding import (
+    concise_direction_terms,
+    dedupe_grounded_topic_fit,
+    find_shared_overlap_concepts,
+    find_ungrounded_terms_in_text,
+    ground_direction_terms_in_paper,
+    is_invalid_chinese_summary,
+    ungrounded_numbers,
 )
 
 DECISION_POLICY_VERSION = "minicpm-decision-v5"
@@ -254,7 +264,10 @@ def _negative_match(keywords: list[str], corpus: str) -> bool:
 
 
 def _plain_text(value: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", value).split())
+    text = unicodedata.normalize("NFKC", value)
+    text = re.sub(r"\\(?:textbf|textit|emph)\{([^}]*)\}", r"\1", text)
+    text = text.replace(r"\%", "%")
+    return " ".join(text.split())
 
 
 def _quote_excerpt(abstract: str, item: EvidenceItem) -> str:
@@ -332,6 +345,51 @@ def validate_decision_gates(
     return not reasons, reasons
 
 
+def _deterministic_text_critic(
+    decision: PaperDecision,
+    *,
+    title: str,
+    abstract: str,
+    direction_terms: list[str],
+    verified_observations: list[str],
+) -> list[str]:
+    """Deterministic anti-hallucination critic over user-facing text claims."""
+    issues: list[str] = []
+    if is_invalid_chinese_summary(decision.summary_zh, title=title, abstract=abstract):
+        issues.append("中文摘要为空、未翻译或仅复述英文标题")
+
+    if direction_terms and (title or abstract):
+        field_texts = [
+            ("摘要", decision.summary_zh),
+            ("关键方法", decision.core_method),
+            ("精读理由", decision.must_read_reason),
+            ("关键结果", " ".join(decision.key_results)),
+            ("课题结合点", " ".join(decision.topic_fit)),
+        ]
+        for label, text in field_texts:
+            if not text:
+                continue
+            bad = find_ungrounded_terms_in_text(
+                text, title=title, abstract=abstract, direction_terms=direction_terms
+            )
+            if bad:
+                issues.append(f"{label}包含摘要未提及的方向术语：{'、'.join(bad[:4])}")
+
+    evidence_corpus = "\n".join([title, abstract, *verified_observations])
+    for label, text in (
+        ("摘要", decision.summary_zh),
+        ("关键方法", decision.core_method),
+        ("精读理由", decision.must_read_reason),
+        ("关键结果", " ".join(decision.key_results)),
+    ):
+        if not text:
+            continue
+        bad_nums = ungrounded_numbers(text, evidence_corpus)
+        if bad_nums:
+            issues.append(f"{label}包含原文未出现的数值：{'、'.join(bad_nums[:4])}")
+    return issues
+
+
 def evaluate_paper_decision(
     llm: LlmService,
     *,
@@ -371,8 +429,73 @@ def evaluate_paper_decision(
         for item in (confirmed_directions or [])
         if isinstance(item, dict)
     ]
-    clean_summary_in = sanitize_paper_summary(summary_zh) or summary_zh
-    clean_method_in = sanitize_core_method(core_method)
+    all_direction_terms: list[str] = []
+    direction_ctx_parts: list[str] = []
+    for entry in confirmed_directions or []:
+        all_direction_terms.extend(
+            concise_direction_terms(
+                list(entry.get("keywords") or []),
+                list(entry.get("methods") or []),
+                list(entry.get("tasks") or []),
+            )
+        )
+        direction_ctx_parts.extend(
+            [
+                str(entry.get("name") or ""),
+                str(entry.get("overview") or ""),
+                str(entry.get("matching_summary") or ""),
+                *(str(x) for x in (entry.get("keywords") or [])),
+                *(str(x) for x in (entry.get("methods") or [])),
+                *(str(x) for x in (entry.get("tasks") or [])),
+            ]
+        )
+    all_direction_terms = list(dict.fromkeys(all_direction_terms))
+    grounded_dir_terms, _ungrounded_dir_terms = (
+        ground_direction_terms_in_paper(all_direction_terms, paper.title, paper.abstract)
+        if all_direction_terms
+        else ([], [])
+    )
+    shared_overlaps = (
+        find_shared_overlap_concepts(paper.title, paper.abstract, " ".join(direction_ctx_parts))
+        if all_direction_terms and not grounded_dir_terms
+        else []
+    )
+    clean_summary_in = ensure_paper_summary(
+        summary_zh,
+        title=paper.title,
+        abstract=paper.abstract,
+        direction_terms=all_direction_terms or None,
+    )
+    clean_method_in = sanitize_core_method(
+        core_method,
+        title=paper.title,
+        abstract=paper.abstract,
+        direction_terms=all_direction_terms or None,
+    )
+    clean_key_results_in = [
+        item
+        for item in key_results
+        if item
+        and not (
+            all_direction_terms
+            and find_ungrounded_terms_in_text(
+                item,
+                title=paper.title,
+                abstract=paper.abstract,
+                direction_terms=all_direction_terms,
+            )
+        )
+    ]
+    clean_reason_in = (
+        strip_ungrounded_sentences(
+            reason,
+            title=paper.title,
+            abstract=paper.abstract,
+            direction_terms=all_direction_terms,
+        )
+        if all_direction_terms
+        else reason
+    )
     context = {
         "paper": {"title": paper.title, "abstract": paper.abstract},
         "profile": {
@@ -386,8 +509,8 @@ def evaluate_paper_decision(
             "raw_relevance": raw_relevance,
             "summary_zh": clean_summary_in,
             "core_method": clean_method_in,
-            "key_results": key_results,
-            "reason": reason,
+            "key_results": clean_key_results_in,
+            "reason": clean_reason_in,
         },
     }
     threshold = max(DAILY_DIGEST_THRESHOLD, settings.recommendation_threshold)
@@ -409,9 +532,8 @@ def evaluate_paper_decision(
         fallback_tier: Literal["daily_digest", "discard"] = (
             "daily_digest" if fallback_evidence else "discard"
         )
-        fallback_summary = (
-            summary_zh
-            or (f"摘要原文摘录：{fallback_evidence[0].observed}" if fallback_evidence else "")
+        fallback_summary = clean_summary_in or (
+            f"摘要原文摘录：{fallback_evidence[0].observed}" if fallback_evidence else ""
         )
         downgrade_reason = (
             "模型服务暂不可用，已降级为仅摘要速览"
@@ -474,15 +596,52 @@ def evaluate_paper_decision(
         raise ValueError("Draft evidence must reference the supplied abstract")
     # A second assessment can lower the original score, never waive the original gate.
     base.raw_relevance = min(base.raw_relevance, raw_relevance)
-    base.core_method = sanitize_core_method(clean_method_in or base.core_method)
-    if clean_summary_in:
-        base.summary_zh = clean_summary_in
-    else:
-        base.summary_zh = sanitize_paper_summary(base.summary_zh) or base.summary_zh
-    if base.must_read_reason and reason:
-        base.must_read_reason = truncate_at_sentence_boundary(reason, 420)
+    base.core_method = sanitize_core_method(
+        clean_method_in or base.core_method,
+        title=paper.title,
+        abstract=paper.abstract,
+        direction_terms=all_direction_terms or None,
+    )
+    base.summary_zh = ensure_paper_summary(
+        clean_summary_in or base.summary_zh,
+        title=paper.title,
+        abstract=paper.abstract,
+        direction_terms=all_direction_terms or None,
+    )
+    if all_direction_terms:
+        base.topic_fit = dedupe_grounded_topic_fit(
+            base.topic_fit,
+            title=paper.title,
+            abstract=paper.abstract or "",
+            direction_terms=all_direction_terms,
+            limit=6,
+        )
+        base.key_results = [
+            item
+            for item in base.key_results
+            if item.strip()
+            and not find_ungrounded_terms_in_text(
+                item,
+                title=paper.title,
+                abstract=paper.abstract,
+                direction_terms=all_direction_terms,
+            )
+            and not ungrounded_numbers(item, corpus)
+        ][:8]
+    if base.must_read_reason and clean_reason_in:
+        base.must_read_reason = truncate_at_sentence_boundary(clean_reason_in, 420)
     elif base.must_read_reason:
-        base.must_read_reason = truncate_at_sentence_boundary(base.must_read_reason, 420)
+        scrubbed_mrr = (
+            strip_ungrounded_sentences(
+                base.must_read_reason,
+                title=paper.title,
+                abstract=paper.abstract,
+                direction_terms=all_direction_terms,
+            )
+            if all_direction_terms
+            else base.must_read_reason
+        )
+        base.must_read_reason = truncate_at_sentence_boundary(scrubbed_mrr, 420)
     tier: str = str(proposed or base.tier)
     abstract_evidence = list(base.evidence)
     checked_results: list[str] = []
@@ -495,6 +654,21 @@ def evaluate_paper_decision(
         item for item in abstract_evidence if _quote_excerpt(paper.abstract or "", item)
     ]
     base.evidence = abstract_evidence.copy()
+    if all_direction_terms and not grounded_dir_terms:
+        # Never allow must_read when zero confirmed-direction terms are grounded in abstract.
+        base.raw_relevance = min(base.raw_relevance, 72 if shared_overlaps else 45)
+        base.topic_fit = list(shared_overlaps[:3])
+        if tier == "must_read":
+            tier = (
+                "daily_digest"
+                if base.raw_relevance >= threshold and base.evidence
+                else "discard"
+            )
+            downgrade_reason = (
+                "摘要未命中已确认方向的核心术语，不作为精读推送，已降级为每日速览"
+                if tier == "daily_digest"
+                else "摘要未命中已确认方向的核心术语，已丢弃"
+            )
     if tier == "must_read" and threshold <= base.raw_relevance < MUST_READ_THRESHOLD:
         tier = "daily_digest"
         downgrade_reason = "相关性达到速览门槛，未达到精读门槛"
@@ -615,6 +789,18 @@ def evaluate_paper_decision(
 
     def review(tier: str) -> CriticResult:
         nonlocal critic_model, vision_retryable, model_degraded, downgrade_reason
+        det_issues = _deterministic_text_critic(
+            base,
+            title=paper.title,
+            abstract=paper.abstract or "",
+            direction_terms=all_direction_terms,
+            verified_observations=[item.observed for item in base.evidence],
+        )
+        if det_issues:
+            return CriticResult(
+                critic_passed=False,
+                critic_reason="确定性文本核验未通过：" + "；".join(det_issues)[:600],
+            )
         try:
             if followup_enabled:
                 if tier == "must_read" and pdf_bytes and checked_figures:

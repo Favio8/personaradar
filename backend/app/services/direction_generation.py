@@ -228,6 +228,22 @@ def _validate_model_output(
             raise ValueError("model field_basis cited unknown ref_id")
     if len(structured.keywords_zh) > 12 or len(structured.keywords_en) > 12:
         raise ValueError("too many keywords")
+    from app.services.recommendation_text import sanitize_direction_focus
+
+    seed_titles = [
+        ref.title
+        for ref in draft_refs(session, direction.id)
+        if ref.user_verified_at is not None and ref.title
+    ]
+    cleaned_summary = sanitize_direction_focus(
+        structured.matching_summary, seed_titles=seed_titles, max_chars=260
+    )
+    if not cleaned_summary and structured.overview:
+        cleaned_summary = sanitize_direction_focus(
+            structured.overview, seed_titles=seed_titles, max_chars=260
+        )
+    if cleaned_summary:
+        structured = structured.model_copy(update={"matching_summary": cleaned_summary})
     return structured
 
 
