@@ -14,9 +14,11 @@ from app.db.models_paper_insights import PaperDocument
 from app.schemas.llm import EvidenceItem, PaperDecision
 from app.services import paper_documents
 from app.services.llm_service import LlmConfigurationError, LlmService, LlmUnavailableError
+from app.services.pdf_sections import extract_pdf_sections
 from app.services.pdf_table_evidence import (
     corroborate_table_cells,
     focused_table_crop,
+    format_table_comparisons,
     matches_table_target,
     page_table_crops,
     salient_table_cell_targets,
@@ -41,6 +43,10 @@ from app.services.text_grounding import (
     ground_direction_terms_in_paper,
     is_invalid_chinese_summary,
     is_term_checkable,
+    repair_duplicate_parallel_terms,
+    repair_polarity_flips,
+    sanitize_numeric_sentences,
+    strip_unsupported_assertions,
 )
 
 DECISION_POLICY_VERSION = "minicpm-decision-v5"
@@ -107,30 +113,54 @@ def inspect_visual_evidence(
         images = paper_documents.page_images(pdf_bytes, selected, **image_kwargs)
     else:
         # When no specific table was requested, locate salient visible data cells on
-        # detected table pages so small local VLMs can blindly transcribe single high-res
-        # cell crops (never seeing the expected value), then corroborate against PDF text.
+        # detected table pages (prioritizing Ours + same-column Baseline pair) so small
+        # local VLMs blindly transcribe high-res single-cell crops and corroborate against PDF text.
         cell_plan: list[tuple[int, tuple[float, float, float, float], tuple[str, str, str]]] = []
         for page in selected:
             for cell_crop, cell_target in salient_table_cell_targets(
-                pdf_bytes, page, paper_title=paper.title, max_targets=2
+                pdf_bytes,
+                page,
+                paper_title=paper.title,
+                paper_abstract=paper.abstract or "",
+                max_targets=2,
+                pair_baseline=True,
             ):
                 cell_plan.append((page, cell_crop, cell_target))
         if cell_plan:
             confirmed_cells: list[EvidenceItem] = []
             model: str | None = None
-            confirmed_pages: set[int] = set()
-            # Try the highest-priority cell on each page first, then backups (max 4 calls).
+            confirmed_by_page: dict[int, list[tuple[str, str]]] = {}
+            # Prefer confirming the primary page's Ours + Baseline pair (same table & metric),
+            # then sample up to one additional table page (max 4 VLM calls, max 3 cells).
             ordered_plan: list[
                 tuple[int, tuple[float, float, float, float], tuple[str, str, str]]
             ] = []
-            for rank in (0, 1):
-                for page in selected:
-                    per_page = [entry for entry in cell_plan if entry[0] == page]
-                    if rank < len(per_page):
-                        ordered_plan.append(per_page[rank])
+            for page in selected:
+                per_page = [entry for entry in cell_plan if entry[0] == page]
+                if (
+                    len(per_page) >= 2
+                    and per_page[0][2][0] == per_page[1][2][0]
+                    and per_page[0][2][2] == per_page[1][2][2]
+                ):
+                    ordered_plan.extend(per_page[:2])
+                elif per_page:
+                    ordered_plan.append(per_page[0])
+            for page in selected:
+                per_page = [entry for entry in cell_plan if entry[0] == page]
+                for entry in per_page:
+                    if entry not in ordered_plan:
+                        ordered_plan.append(entry)
             attempts = 0
             for page, cell_crop, cell_target in ordered_plan:
-                if page in confirmed_pages or attempts >= 4 or len(confirmed_cells) >= 2:
+                if attempts >= 4 or len(confirmed_cells) >= 3:
+                    break
+                page_hits = confirmed_by_page.get(page, [])
+                same_table_metric_pair = (
+                    len(page_hits) == 1
+                    and page_hits[0] == (cell_target[0], cell_target[2])
+                    and len(confirmed_by_page) == 1
+                )
+                if page_hits and not same_table_metric_pair:
                     continue
                 rendered = paper_documents.page_images(
                     pdf_bytes, [page], max_side=480, crop=cell_crop, min_side=96
@@ -157,7 +187,9 @@ def inspect_visual_evidence(
                     verified = corroborate_table_cells(pdf_bytes, page_items)
                     if verified:
                         confirmed_cells.extend(verified)
-                        confirmed_pages.add(page)
+                        confirmed_by_page.setdefault(page, []).append(
+                            (cell_target[0], cell_target[2])
+                        )
             return (
                 confirmed_cells,
                 "已核对表格行、列与数值"
@@ -278,6 +310,118 @@ def _quote_excerpt(abstract: str, item: EvidenceItem) -> str:
     quote = _plain_text(item.observed)
     index = source.casefold().find(quote.casefold())
     return source[max(0, index - 200):index + len(quote) + 200] if quote and index >= 0 else ""
+
+
+_BOILERPLATE_EVIDENCE_RE = re.compile(
+    r"^(?:our\s+)?(?:code|source\s+code|implementation|project\s+page|dataset|weights?)\s+"
+    r"(?:is|are)\s+(?:publicly\s+)?available\s+at\s+https?://|"
+    r"^https?://\S+$",
+    re.I,
+)
+
+
+def _clean_abstract_evidence(items: list[EvidenceItem], abstract: str) -> list[EvidenceItem]:
+    """Keep verified, deduplicated, substantive abstract quotes (cap at 3)."""
+    verified: list[EvidenceItem] = []
+    seen: set[str] = set()
+    for item in items:
+        if not _quote_excerpt(abstract, item):
+            continue
+        key = _plain_text(item.observed).casefold()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        verified.append(item)
+    substantive = [
+        item for item in verified if not _BOILERPLATE_EVIDENCE_RE.search(_plain_text(item.observed))
+    ]
+    chosen = substantive or verified
+    return chosen[:3]
+
+
+def _sanitize_deep_note(
+    raw: Any,
+    *,
+    title: str,
+    full_corpus: str,
+    direction_terms: list[str],
+    term_aliases: dict[str, list[str]] | None,
+    figure_captions: list[str],
+    page_count: int,
+) -> dict[str, Any] | None:
+    """Deterministically ground every field of the 2B full-PDF deep reading note."""
+    if not isinstance(raw, dict):
+        return None
+
+    def _clean_line(text: Any, *, max_chars: int) -> str:
+        s = " ".join(str(text or "").split()).strip()
+        if not s:
+            return ""
+        # Reject JSON-syntax garbage or pure English prose without Chinese explanation.
+        if re.search(r"[{}]\s*,\s*[{}]|\A[}\]\s,.;。]+\Z", s):
+            return ""
+        cjk_count = len(re.findall(r"[\u3400-\u9fff]", s))
+        if cjk_count < 4:
+            return ""
+        s = repair_duplicate_parallel_terms(s, title=title, abstract=full_corpus)
+        s = strip_unsupported_assertions(s, title=title, abstract=full_corpus)
+        s = sanitize_numeric_sentences(
+            s, title=title, abstract=full_corpus, allow_verbatim_fallback=False
+        )
+        s = repair_polarity_flips(s, title=title, abstract=full_corpus)
+        if direction_terms and find_ungrounded_terms_in_text(
+            s,
+            title=title,
+            abstract=full_corpus,
+            direction_terms=direction_terms,
+            term_aliases=term_aliases,
+        ):
+            s = strip_ungrounded_sentences(
+                s,
+                title=title,
+                abstract=full_corpus,
+                direction_terms=direction_terms,
+                term_aliases=term_aliases,
+            )
+        s = re.sub(r"[;；,，]\s*([。！？])", r"\1", s)
+        s = re.sub(r"[;；,，]+$", "。", s)
+        return truncate_at_sentence_boundary(s, max_chars) if s else ""
+
+    def _clean_list(values: Any, *, max_items: int, max_chars: int) -> list[str]:
+        if not isinstance(values, list):
+            return []
+        out: list[str] = []
+        seen: set[str] = set()
+        for v in values:
+            cleaned = _clean_line(v, max_chars=max_chars)
+            key = cleaned.casefold()
+            if cleaned and key not in seen:
+                seen.add(key)
+                out.append(cleaned)
+            if len(out) >= max_items:
+                break
+        return out
+
+    one_liner = _clean_line(raw.get("one_liner"), max_chars=140)
+    problem_statement = _clean_line(raw.get("problem_statement"), max_chars=300)
+    method_breakdown = _clean_list(raw.get("method_breakdown"), max_items=4, max_chars=180)
+    experimental_setup = _clean_line(raw.get("experimental_setup"), max_chars=240)
+    main_findings = _clean_list(raw.get("main_findings"), max_items=3, max_chars=180)
+    limitations = _clean_list(raw.get("limitations"), max_items=2, max_chars=160)
+    direction_takeaways = _clean_list(raw.get("direction_takeaways"), max_items=2, max_chars=180)
+    if not (one_liner or problem_statement or method_breakdown):
+        return None
+    return {
+        "one_liner": one_liner,
+        "problem_statement": problem_statement,
+        "method_breakdown": method_breakdown,
+        "experimental_setup": experimental_setup,
+        "main_findings": main_findings,
+        "limitations": limitations,
+        "direction_takeaways": direction_takeaways,
+        "figure_captions": figure_captions[:4],
+        "page_count": page_count,
+    }
 
 
 def _fallback_abstract_evidence(abstract: str | None) -> list[EvidenceItem]:
@@ -703,16 +847,14 @@ def evaluate_paper_decision(
         )
         base.must_read_reason = truncate_at_sentence_boundary(scrubbed_mrr, 420)
     tier: str = str(proposed or base.tier)
-    abstract_evidence = list(base.evidence)
+    abstract_evidence = _clean_abstract_evidence(list(base.evidence), paper.abstract or "")
     checked_results: list[str] = []
+    checked_visual_items: list[EvidenceItem] = []
+    loaded_segments: list[dict[str, Any]] = []
     followup_enabled = uses_visual_followup(settings)
     visual_review: list[dict[str, Any]] = []
     checked_figures: list[EvidenceItem] = []
-    # Abstract evidence must quote the abstract in every mode. The critic is told these
-    # are verified observations, so an invented quote must not reach it or the reader.
-    abstract_evidence = [
-        item for item in abstract_evidence if _quote_excerpt(paper.abstract or "", item)
-    ]
+    # Abstract evidence must quote the abstract verbatim, deduplicated and boilerplate-free.
     base.evidence = abstract_evidence.copy()
     if all_direction_terms and not grounded_dir_terms:
         # Never allow must_read when zero confirmed-direction terms are grounded in abstract.
@@ -749,6 +891,7 @@ def evaluate_paper_decision(
             try:
                 document, pdf_bytes = load_pdf()
                 document_id = document.id
+                loaded_segments = list(document.segments or [])
                 visual_pages = document.coverage.get("visual_pages", [])
                 max_pdf_pages = document.coverage.get("pages")
                 if requested_table:
@@ -805,6 +948,7 @@ def evaluate_paper_decision(
         if items:
             allowed["document-1"] = max_pdf_pages if max_pdf_pages is not None else max(pages)
             base.evidence.extend(items)
+            checked_visual_items = list(items)
             checked_results = [item.observed for item in items]
             if followup_enabled:
                 checked_figures = items
@@ -932,6 +1076,8 @@ def evaluate_paper_decision(
         review(tier) if tier != "discard"
         else CriticResult(critic_passed=False, critic_reason="草案未进入质检")
     )
+    table_comparisons: list[dict[str, Any]] = []
+    deep_note: dict[str, Any] | None = None
     if tier == "must_read" and not (
         verdict.critic_passed
         and base.must_read_reason.strip()
@@ -949,7 +1095,63 @@ def evaluate_paper_decision(
             if not verdict.critic_passed:
                 tier = "discard"
     elif tier == "must_read":
-        base.key_results = checked_results
+        table_comparisons = format_table_comparisons(
+            checked_visual_items,
+            paper_title=paper.title,
+            paper_abstract=paper.abstract or "",
+        )
+        prior_results = list(base.key_results)
+        merged_results: list[str] = [c["summary"] for c in table_comparisons]
+        paired_keys = {
+            (c["locator"], c["metric"]) for c in table_comparisons
+        }
+        for item in checked_visual_items:
+            _, _, rest = item.observed.partition(" · ")
+            metric, _, _ = rest.rpartition(" = ")
+            if (item.locator, metric) not in paired_keys and item.observed not in merged_results:
+                merged_results.append(item.observed)
+        for existing in prior_results:
+            if existing and existing not in merged_results and len(merged_results) < 6:
+                merged_results.append(existing)
+        base.key_results = merged_results or checked_results
+        if (
+            loaded_segments
+            and not followup_enabled
+            and hasattr(llm, "synthesize_deep_reading_note")
+        ):
+            try:
+                sections = extract_pdf_sections(loaded_segments)
+                primary_dir_name = (
+                    str((confirmed_directions or [{}])[0].get("name") or "") or direction
+                )
+                raw_note = llm.synthesize_deep_reading_note(
+                    title=paper.title,
+                    abstract=paper.abstract or "",
+                    pdf_sections=sections,
+                    verified_comparisons=[c["summary"] for c in table_comparisons],
+                    verified_observations=checked_results,
+                    direction_name=primary_dir_name,
+                    verified_direction_terms=grounded_dir_terms or base.topic_fit,
+                )
+                full_note_corpus = "\n".join(
+                    [
+                        paper.title,
+                        paper.abstract or "",
+                        sections.get("full_corpus", ""),
+                        *checked_results,
+                    ]
+                )
+                deep_note = _sanitize_deep_note(
+                    raw_note,
+                    title=paper.title,
+                    full_corpus=full_note_corpus,
+                    direction_terms=all_direction_terms,
+                    term_aliases=all_term_aliases or None,
+                    figure_captions=list(sections.get("figure_captions") or []),
+                    page_count=int(sections.get("page_count") or 0),
+                )
+            except Exception:  # noqa: BLE001 - deep note enriches must_read; never fail delivery
+                deep_note = None
     decision = PaperDecision.model_validate(
         {**base.model_dump(), "tier": tier, **verdict.model_dump()}
     )
@@ -983,4 +1185,6 @@ def evaluate_paper_decision(
         "gate_reasons": reasons,
         "decision": decision.model_dump(),
         **({"visual_review": visual_review} if visual_review else {}),
+        **({"table_comparisons": table_comparisons} if table_comparisons else {}),
+        **({"deep_note": deep_note} if deep_note else {}),
     }

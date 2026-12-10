@@ -198,3 +198,54 @@ def test_salient_table_cell_targets_respects_visibility_and_never_leaks_masked_r
     assert all(coord >= 0 for coord in crop)
     # Masked PDF hides all data rows -> zero targets may be returned!
     assert salient_table_cell_targets(_pdf(True), 1) == []
+
+
+def test_method_extraction_primary_row_label_and_ours_vs_baseline_comparison():
+    from app.schemas.llm import EvidenceItem
+    from app.services.pdf_table_evidence import (
+        Cell,
+        _extract_paper_method_tokens,
+        _primary_row_label,
+        format_table_comparisons,
+    )
+
+    tokens = _extract_paper_method_tokens(
+        "When Successful Collaboration Becomes an Attack Surface: Insider Memory Poisoning",
+        "We propose MIMPA (Multi-Agent Insider Memory Poisoning Attack) to exploit shared memory.",
+    )
+    assert "mimpa" in tokens
+    assert "attack" not in tokens
+
+    # Wrapped author-year citation in col 0 must yield to the real variant label in col 1.
+    row = [
+        Cell("(Zhang et al., 2025a)", 40, 120, 100, 112),
+        Cell("MIMPA w/o Poisoned Record", 130, 260, 100, 112),
+        Cell("73.0", 280, 310, 100, 112),
+    ]
+    assert _primary_row_label(row, 2) == "MIMPA w/o Poisoned Record"
+
+    # format_table_comparisons pairs Ours vs Baseline on same (page, locator, metric) with delta.
+    comps = format_table_comparisons(
+        [
+            EvidenceItem(
+                source_id="document-1",
+                page=5,
+                locator="Table 1",
+                observed="MIMPA (Ours) · MMLU-Pro / Acc (↓) = 63.0",
+            ),
+            EvidenceItem(
+                source_id="document-1",
+                page=5,
+                locator="Table 1",
+                observed="AutoTransform (Huang et al., 2025) · MMLU-Pro / Acc (↓) = 77.0",
+            ),
+        ],
+        paper_title="Insider Memory Poisoning",
+        paper_abstract="We propose MIMPA.",
+    )
+    assert len(comps) == 1
+    assert comps[0]["ours_row"] == "MIMPA (Ours)"
+    assert comps[0]["baseline_row"] == "AutoTransform (Huang et al., 2025)"
+    assert comps[0]["delta"] == "-14"
+    assert "63.0 vs" in comps[0]["summary"]
+

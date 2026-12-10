@@ -120,6 +120,28 @@ def build_parent_item_payload(
     return payload
 
 
+def _dedupe_evidence_entries(entries: list[Any]) -> list[dict[str, Any]]:
+    seen: set[tuple[str, Any, str, str]] = set()
+    cleaned: list[dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        obs = " ".join(str(entry.get("observed") or "").split()).strip()
+        if not obs:
+            continue
+        key = (
+            str(entry.get("source_id") or ""),
+            entry.get("page"),
+            str(entry.get("locator") or ""),
+            obs.casefold(),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(entry)
+    return cleaned
+
+
 def render_child_note_html(
     paper: Paper, summary: PaperSummary | None, decision_snapshot: dict[str, Any] | None
 ) -> tuple[str, str]:
@@ -128,52 +150,152 @@ def render_child_note_html(
     if isinstance(saved_note, str) and saved_note:
         return saved_note, hashlib.sha256(saved_note.encode()).hexdigest()[:16]
     decision = snapshot.get("decision", snapshot)
-    sections = [
-        ("中文精读摘要", [decision.get("summary_zh") or (summary.summary_zh if summary else "")]),
-        (
-            "核心方法与贡献",
-            [
-                decision.get("core_method") or (summary.method if summary else ""),
-                *(decision.get("key_results") or (summary.contributions if summary else []) or []),
-            ],
-        ),
-        (
-            "精读理由与课题结合点",
-            [decision.get("must_read_reason"), *decision.get("topic_fit", [])],
-        ),
-        (
-            "原文定位证据",
-            [
-                " · ".join(
-                    f"{label} {entry[field]}"
-                    for label, field in (
-                        ("来源", "source_id"),
-                        ("页码", "page"),
-                        ("位置", "locator"),
-                        ("观察", "observed"),
-                    )
-                    if entry.get(field) is not None
+    deep_note = snapshot.get("deep_note") if isinstance(snapshot.get("deep_note"), dict) else None
+    comparisons = (
+        snapshot.get("table_comparisons")
+        if isinstance(snapshot.get("table_comparisons"), list)
+        else []
+    )
+    parts = [f"<h1>{html.escape(paper.title)}</h1>"]
+
+    def _add_list(items: list[str]) -> None:
+        clean = [str(x).strip() for x in items if str(x or "").strip()]
+        if clean:
+            parts.append("<ul>" + "".join(f"<li>{html.escape(v)}</li>" for v in clean) + "</ul>")
+
+    if deep_note:
+        if deep_note.get("one_liner"):
+            parts.append(f"<blockquote>{html.escape(str(deep_note['one_liner']))}</blockquote>")
+        parts.append("<h2>一、研究痛点与核心摘要</h2>")
+        if deep_note.get("problem_statement"):
+            parts.append(f"<p>{html.escape(str(deep_note['problem_statement']))}</p>")
+        summary_zh = decision.get("summary_zh") or (summary.summary_zh if summary else "")
+        if summary_zh:
+            parts.append(f"<p>{html.escape(str(summary_zh))}</p>")
+
+        parts.append("<h2>二、方法框架拆解</h2>")
+        core_method = decision.get("core_method") or (summary.method if summary else "")
+        if core_method:
+            parts.append(f"<p><strong>核心方法：</strong>{html.escape(str(core_method))}</p>")
+        _add_list(list(deep_note.get("method_breakdown") or []))
+        captions = list(deep_note.get("figure_captions") or [])
+        if captions:
+            parts.append("<h3>关键图表索引</h3>")
+            _add_list(captions)
+
+        parts.append("<h2>三、实验设置与核心结论（含 1B 视觉核验）</h2>")
+        if deep_note.get("experimental_setup"):
+            setup_html = html.escape(str(deep_note["experimental_setup"]))
+            parts.append(f"<p><strong>实验设置：</strong>{setup_html}</p>")
+        if comparisons:
+            comp_rows: list[str] = []
+            for c in comparisons:
+                if not isinstance(c, dict):
+                    continue
+                page_val = c.get("page")
+                loc_prefix = f"P.{page_val} " if page_val else ""
+                loc_cell = html.escape(f"{loc_prefix}{c.get('locator') or ''}")
+                metric_cell = html.escape(str(c.get("metric") or ""))
+                ours_cell = (
+                    f"{html.escape(str(c.get('ours_row') or ''))}："
+                    f"{html.escape(str(c.get('ours_value') or ''))}"
                 )
-                for entry in decision.get("evidence", [])
-            ],
-        ),
-        (
-            "质检理由与模型版本",
-            [
-                decision.get("critic_reason"),
-                summary.model if summary else "",
-                *(
-                    f"{key}: {snapshot[key]}"
-                    for key in ("text_model", "vision_model", "critic_model", "policy_version")
-                    if snapshot.get(key)
-                ),
-            ],
+                base_cell = (
+                    f"{html.escape(str(c.get('baseline_row') or ''))}："
+                    f"{html.escape(str(c.get('baseline_value') or ''))}"
+                )
+                delta_cell = html.escape(str(c.get("delta") or "—"))
+                comp_rows.append(
+                    f"<tr><td>{loc_cell}</td><td>{metric_cell}</td>"
+                    f"<td><strong>{ours_cell}</strong></td>"
+                    f"<td>{base_cell}</td><td>{delta_cell}</td></tr>"
+                )
+            if comp_rows:
+                rows_html = "".join(comp_rows)
+                parts.append(
+                    "<table><thead><tr><th>位置</th><th>指标</th><th>本文方法（核验）</th>"
+                    "<th>对比基线（核验）</th><th>差值</th></tr></thead>"
+                    f"<tbody>{rows_html}</tbody></table>"
+                )
+        _add_list(list(deep_note.get("main_findings") or decision.get("key_results") or []))
+
+        parts.append("<h2>四、课题结合点与可借鉴启发</h2>")
+        if decision.get("must_read_reason"):
+            parts.append(f"<p>{html.escape(str(decision['must_read_reason']))}</p>")
+        _add_list(list(deep_note.get("direction_takeaways") or []))
+        topics = [str(t).strip() for t in decision.get("topic_fit", []) if str(t or "").strip()]
+        if topics:
+            topics_html = html.escape(" · ".join(topics))
+            parts.append(f"<p><strong>命中方向术语：</strong>{topics_html}</p>")
+
+        lims = list(deep_note.get("limitations") or [])
+        if lims:
+            parts.append("<h2>五、局限性与边界</h2>")
+            _add_list(lims)
+    else:
+        summary_text = decision.get("summary_zh") or (summary.summary_zh if summary else "")
+        method_text = decision.get("core_method") or (summary.method if summary else "")
+        results_list = (
+            decision.get("key_results")
+            or (summary.contributions if summary else [])
+            or []
+        )
+        sections = [
+            ("中文精读摘要", [summary_text]),
+            ("核心方法与贡献", [method_text, *results_list]),
+            (
+                "精读理由与课题结合点",
+                [decision.get("must_read_reason"), *decision.get("topic_fit", [])],
+            ),
+        ]
+        for heading, values in sections:
+            parts.append(f"<h2>{heading}</h2>")
+            parts.extend(f"<p>{html.escape(str(v))}</p>" for v in values if v)
+
+    ev_entries = _dedupe_evidence_entries(list(decision.get("evidence") or []))
+    parts.append("<h2>原文定位证据</h2>")
+    if deep_note:
+        visual_ev = [e for e in ev_entries if e.get("source_id") != "abstract"]
+        abstract_ev = [e for e in ev_entries if e.get("source_id") == "abstract"]
+        if visual_ev:
+            parts.append("<h3>PDF 图表视觉核验读数</h3>")
+            _add_list(
+                [
+                    f"第 {e['page']} 页 · {e.get('locator') or ''} · {e['observed']}"
+                    if e.get("page") is not None
+                    else f"{e.get('locator') or ''} · {e['observed']}"
+                    for e in visual_ev
+                ]
+            )
+        if abstract_ev:
+            parts.append("<h3>摘要原文依据</h3>")
+            _add_list([str(e["observed"]) for e in abstract_ev])
+    else:
+        for entry in ev_entries:
+            line = " · ".join(
+                f"{label} {entry[field]}"
+                for label, field in (
+                    ("来源", "source_id"),
+                    ("页码", "page"),
+                    ("位置", "locator"),
+                    ("观察", "observed"),
+                )
+                if entry.get(field) is not None
+            )
+            if line:
+                parts.append(f"<p>{html.escape(line)}</p>")
+
+    audit_lines = [
+        decision.get("critic_reason"),
+        summary.model if summary else "",
+        *(
+            f"{key}: {snapshot[key]}"
+            for key in ("text_model", "vision_model", "critic_model", "policy_version")
+            if snapshot.get(key)
         ),
     ]
-    parts = [f"<h1>{html.escape(paper.title)}</h1>"]
-    for heading, values in sections:
-        parts.append(f"<h2>{heading}</h2>")
-        parts.extend(f"<p>{html.escape(str(v))}</p>" for v in values if v)
+    parts.append("<h2>质检理由与模型版本</h2>")
+    parts.extend(f"<p>{html.escape(str(v))}</p>" for v in audit_lines if v)
     note = "".join(parts)
     return note, hashlib.sha256(note.encode()).hexdigest()[:16]
 

@@ -604,3 +604,154 @@ def test_direct_visual_inspection_records_visual_review_and_crops_detected_table
     # Even without requested_table, the detected table on page 1 must be cropped for the 1B VLM.
     assert any(c != (0, 0, 0, 0) for c in crops_used)
 
+
+def test_clean_abstract_evidence_dedupes_and_drops_code_url_boilerplate():
+    from app.schemas.llm import EvidenceItem
+    from app.services.paper_decision import _clean_abstract_evidence
+
+    abstract_text = (
+        "We propose MIMPA to poison shared memory in multi-agent systems. "
+        "MIMPA remains effective under hierarchical memory management. "
+        "Our code is available at https://github.com/ahnji0520/MIMPA-code."
+    )
+    raw = [
+        EvidenceItem(
+            source_id="abstract",
+            page=None,
+            locator="Abstract",
+            observed="We propose MIMPA to poison shared memory in multi-agent systems.",
+        ),
+        EvidenceItem(
+            source_id="abstract",
+            page=None,
+            locator="Abstract",
+            observed="We propose MIMPA to poison shared memory in multi-agent systems.",
+        ),
+        EvidenceItem(
+            source_id="abstract",
+            page=None,
+            locator="Abstract",
+            observed="Our code is available at https://github.com/ahnji0520/MIMPA-code.",
+        ),
+    ]
+    cleaned = _clean_abstract_evidence(raw, abstract_text)
+    assert len(cleaned) == 1
+    assert "MIMPA" in cleaned[0].observed
+    assert "github.com" not in cleaned[0].observed
+
+
+def test_pdf_sections_and_deep_reading_note_html():
+    from app.services.paper_decision import _sanitize_deep_note
+    from app.services.pdf_sections import extract_pdf_sections
+    from app.services.zotero_client import render_child_note_html
+
+    segments = [
+        {
+            "page": 1,
+            "locator": "pdf:1",
+            "text": (
+                "1 Introduction\n"
+                "Multi-agent systems rely on shared memory to accumulate experience across tasks.\n"
+                "However, malicious insiders can poison stored collaboration records persistently.\n"
+            ),
+        },
+        {
+            "page": 3,
+            "locator": "pdf:3",
+            "text": (
+                "3 Method\n"
+                "MIMPA embeds a target-specific payload during earlier benign collaboration.\n"
+                "Figure 1: Overview of the MIMPA two-stage memory poisoning workflow.\n"
+            ),
+        },
+        {
+            "page": 5,
+            "locator": "pdf:5",
+            "text": (
+                "4 Experiments\n"
+                "We evaluate on MMLU-Pro, TruthfulQA, and MedMCQA under Basic and G-Memory.\n"
+            ),
+        },
+        {
+            "page": 8,
+            "locator": "pdf:8",
+            "text": (
+                "6 Limitations\n"
+                "Auditing partially mitigates the attack but incurs overhead on long histories.\n"
+                "References\n"
+                "[1] Someone 2024.\n"
+            ),
+        },
+    ]
+    sections = extract_pdf_sections(segments)
+    assert "[P.1]" in sections["introduction"]
+    assert "[P.3]" in sections["method"]
+    assert "[P.5]" in sections["experiments"]
+    assert "[P.8]" in sections["limitations"]
+    assert "Someone 2024" not in sections["limitations"]
+    assert any("Figure 1:" in cap for cap in sections["figure_captions"])
+
+    sanitized = _sanitize_deep_note(
+        {
+            "one_liner": "本文首次针对多智能体共享记忆安全提出 MIMPA 攻击方法。",
+            "problem_statement": "多智能体共享记忆可能被恶意成员持久化投毒。",
+            "method_breakdown": ["第一阶段：在正常协作答对时植入目标载荷。"],
+            "experimental_setup": "在 MMLU-Pro、TruthfulQA 与 MedMCQA 基准上评估。",
+            "main_findings": ["在 G-Memory 分层记忆管理下依然有效。"],
+            "limitations": ["现有审计机制仅能部分缓解该攻击。"],
+            "direction_takeaways": ["为分层记忆管理提供安全威胁参考。"],
+        },
+        title="Insider Memory Poisoning",
+        full_corpus=sections["full_corpus"] + "\nhierarchical memory management",
+        direction_terms=["分层记忆管理", "遗忘机制"],
+        term_aliases=None,
+        figure_captions=sections["figure_captions"],
+        page_count=8,
+    )
+    assert sanitized is not None
+    # Unsupported novelty claim "首次" must be stripped deterministically.
+    assert "首次" not in sanitized["one_liner"]
+
+    paper = make_paper(16, "Insider Memory Poisoning in Multi-Agent Systems")
+    snapshot = {
+        "text_model": "openbmb/minicpm5-2b:2b",
+        "vision_model": "openbmb/minicpm-v4.7:1b",
+        "critic_model": "openbmb/minicpm5-2b:2b",
+        "policy_version": "minicpm-decision-v5",
+        "deep_note": sanitized,
+        "table_comparisons": [
+            {
+                "page": 5,
+                "locator": "Table 1",
+                "metric": "MMLU-Pro / Acc (↓)",
+                "ours_row": "MIMPA (Ours)",
+                "ours_value": "63.0",
+                "baseline_row": "AutoTransform (Huang et al., 2025)",
+                "baseline_value": "77.0",
+                "delta": "-14",
+                "summary": "P.5 Table 1 · MMLU-Pro / Acc (↓)：MIMPA (Ours) = 63.0 vs AutoTransform = 77.0（差值 -14）",
+            }
+        ],
+        "decision": {
+            "summary_zh": "论文提出 MIMPA 攻击。",
+            "core_method": "MIMPA 共享记忆投毒方法。",
+            "must_read_reason": "与分层记忆管理直接相关。",
+            "topic_fit": ["分层记忆管理"],
+            "key_results": [],
+            "critic_reason": "已核对摘要、课题匹配与原文依据",
+            "evidence": [
+                {"source_id": "abstract", "page": None, "locator": "Abstract", "observed": "We propose MIMPA."},
+                {"source_id": "abstract", "page": None, "locator": "Abstract", "observed": "We propose MIMPA."},
+                {"source_id": "document-1", "page": 5, "locator": "Table 1", "observed": "MIMPA (Ours) · MMLU-Pro / Acc (↓) = 63.0"},
+            ],
+        },
+    }
+    html_note, _ = render_child_note_html(paper, None, snapshot)
+    assert "<table>" in html_note
+    assert "MIMPA (Ours)：63.0" in html_note
+    assert "二、方法框架拆解" in html_note
+    assert "五、局限性与边界" in html_note
+    # Duplicate abstract evidence must appear only once in rendered note.
+    assert html_note.count("We propose MIMPA.") == 1
+
+

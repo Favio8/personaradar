@@ -71,6 +71,25 @@ _VALUE = re.compile(
     re.I,
 )
 _ROW_MARKER_RE = re.compile(r"(?:\s*\[\d+(?:\s*,\s*\d+)*\]|\s*[*†‡§★]+)+\s*$")
+_CITATION_ONLY_RE = re.compile(r"^\([^)]*(?:19|20)\d{2}[a-z]?\)$")
+_ABLATION_ROW_RE = re.compile(r"\b(?:w/o|without|ablation|no\s+trigger|no\s+poison)\b", re.I)
+_PROPOSED_METHOD_IN_ABS_RE = re.compile(
+    r"\b(?:propose|introduce|present|develop|design)\s+(?:a\s+|an\s+|the\s+)?"
+    r"(?:novel\s+|new\s+|unified\s+|lightweight\s+|hierarchical\s+)?"
+    r"([A-Z][A-Za-z0-9_-]{2,20})\b"
+)
+_GENERIC_TITLE_TOKENS = frozenset(
+    {
+        "agent", "agents", "analysis", "and", "approach", "attack", "attacks", "based",
+        "becomes", "benchmark", "benchmarks", "collaboration", "context", "deep", "evaluation",
+        "for", "framework", "from", "generation", "insider", "into", "language", "large",
+        "learning", "long", "memory", "method", "methods", "model", "models", "multi",
+        "network", "networks", "neural", "over", "paper", "performance", "poisoning",
+        "retrieval", "review", "safety", "shared", "short", "study", "successful", "surface",
+        "survey", "system", "systems", "task", "tasks", "the", "towards", "under", "using",
+        "via", "when", "with",
+    }
+)
 _SETTING_METRIC_TOKENS = frozenset(
     {
         "shots",
@@ -556,11 +575,21 @@ def _primary_row_label(row: list[Cell], cell_index: int) -> str:
     first = _row_name(row[0])
     if cell_index >= 2 and not _VALUE.fullmatch(row[1].text):
         second = _row_name(row[1])
-        # Prefer the inner method column when col 0 is a single rotated glyph (e.g. 'K'/'0').
-        if second and len(first) <= 2:
+        # Prefer the inner method column when col 0 is a rotated glyph, a wrapped author-year
+        # citation fragment like "(Zhang et al., 2025a)", or a merged group label.
+        if second and (len(first) <= 2 or _CITATION_ONLY_RE.fullmatch(first)):
             return second
         if first and second and len(first) >= 2 and _tokens(second) == ["ours"]:
             return f"{first} {second}"
+        # Multi-column tables with a leading grouping column (e.g. "Basic" / "G-Memory" in col 0
+        # and the actual method name in col 1): use the specific method name in col 1.
+        if (
+            second
+            and len(first) <= 18
+            and not _CITATION_ONLY_RE.fullmatch(second)
+            and ("(" in second or len(second) > len(first))
+        ):
+            return second
     return first
 
 
@@ -774,31 +803,137 @@ def page_table_crops(
     return results
 
 
+def _extract_paper_method_tokens(paper_title: str, paper_abstract: str = "") -> set[str]:
+    """Extract likely proposed-method acronyms/names from title and abstract."""
+    found: set[str] = set()
+    head, sep, _ = (paper_title or "").partition(":")
+    if sep and 2 <= len(head.strip()) <= 24:
+        for tok in _tokens(head):
+            if len(tok) >= 3 and tok not in _GENERIC_TITLE_TOKENS:
+                found.add(tok)
+    skip_acronyms = {"llm", "llms", "rag", "vlm", "vla", "mas", "ai"}
+    for match in re.finditer(r"\b([A-Z]{2,}[A-Za-z0-9-]{1,12})\b", paper_title or ""):
+        tok = match.group(1).casefold()
+        if len(tok) >= 3 and tok not in _GENERIC_TITLE_TOKENS and tok not in skip_acronyms:
+            found.add(tok)
+    for match in _PROPOSED_METHOD_IN_ABS_RE.finditer(paper_abstract or ""):
+        cand = match.group(1)
+        tok = cand.casefold()
+        if (
+            len(tok) >= 3
+            and tok not in _GENERIC_TITLE_TOKENS
+            and tok not in {"llm", "llms", "rag", "vlm", "vla", "mas", "ai", "our", "this", "the"}
+            and (cand.isupper() or any(c.isupper() for c in cand[1:]) or "-" in cand)
+        ):
+            found.add(tok)
+    return found
+
+
+def _parse_numeric_float(value: str) -> float | None:
+    cleaned = value.strip().replace(",", "").replace("−", "-").replace("–", "-")
+    match = re.match(r"^[+\-]?\d+(?:\.\d+)?", cleaned)
+    if not match:
+        return None
+    try:
+        return float(match.group(0))
+    except ValueError:
+        return None
+
+
+def format_table_comparisons(
+    items: list[EvidenceItem],
+    *,
+    paper_title: str = "",
+    paper_abstract: str = "",
+) -> list[dict[str, Any]]:
+    """Pair verified table readings on the same (page, locator, metric) into comparisons."""
+    method_tokens = _extract_paper_method_tokens(paper_title, paper_abstract)
+    grouped: dict[tuple[int | None, str, str], list[tuple[str, str, float | None, bool]]] = {}
+    for item in items:
+        if item.source_id == "abstract":
+            continue
+        row, sep, rest = item.observed.partition(" · ")
+        metric, eq, value = rest.rpartition(" = ")
+        if not sep or not eq:
+            continue
+        row_toks = set(_tokens(row))
+        has_ours = (
+            "ours" in row_toks
+            or "proposed" in row_toks
+            or bool(method_tokens and (row_toks & method_tokens))
+        )
+        is_ours = has_ours and not bool(_ABLATION_ROW_RE.search(row))
+        grouped.setdefault((item.page, item.locator, metric), []).append(
+            (row.strip(), value.strip(), _parse_numeric_float(value), is_ours)
+        )
+    comparisons: list[dict[str, Any]] = []
+    for (page, locator, metric), entries in grouped.items():
+        if len(entries) < 2:
+            continue
+        ours_list = [e for e in entries if e[3]]
+        base_list = [e for e in entries if not e[3]]
+        if not ours_list or not base_list:
+            continue
+        ours_row, ours_val, ours_num, _ = ours_list[0]
+        base_row, base_val, base_num, _ = base_list[0]
+        delta_str = ""
+        if ours_num is not None and base_num is not None:
+            delta = ours_num - base_num
+            sign = "+" if delta > 0 else ""
+            delta_str = f"{sign}{delta:.1f}" if (abs(delta) % 1 != 0) else f"{sign}{int(delta)}"
+        page_label = f"P.{page} " if page else ""
+        summary = (
+            f"{page_label}{locator} · {metric}：{ours_row} = {ours_val} vs {base_row} = {base_val}"
+            + (f"（差值 {delta_str}）" if delta_str else "")
+        )
+        comparisons.append(
+            {
+                "page": page,
+                "locator": locator,
+                "metric": metric,
+                "ours_row": ours_row,
+                "ours_value": ours_val,
+                "baseline_row": base_row,
+                "baseline_value": base_val,
+                "delta": delta_str,
+                "summary": summary,
+            }
+        )
+    return comparisons
+
+
 def salient_table_cell_targets(
     body: bytes,
     number: int,
     *,
     paper_title: str = "",
+    paper_abstract: str = "",
     max_targets: int = 2,
+    pair_baseline: bool = True,
 ) -> list[tuple[tuple[float, float, float, float], tuple[str, str, str]]]:
     """Locate salient visible table cells so a small VLM can blindly transcribe their pixels.
 
     Returns ``(cell_crop_box, (locator, row_name, metric_name))`` without leaking any cell value.
-    Only cells strictly inside the visible page cropbox that uniquely bind via ``bind_cell`` are
-    eligible, preserving the full anti-hallucination guarantee.
+    Prioritizes the paper's proposed method ("Ours" / extracted method acronym) and, when
+    ``pair_baseline=True`` and ``max_targets >= 2``, pairs it with a strong baseline cell in the
+    same table & metric column for comparative verification.
     """
     loaded = _page_rows_and_bbox(body, number)
     if loaded is None:
         return []
     page_rows, bbox = loaded
     labels = list(dict.fromkeys(label for _, _, label in _find_caption_occurrences(page_rows)))
+    method_tokens = _extract_paper_method_tokens(paper_title, paper_abstract)
     title_tokens = {
         tok
         for tok in _tokens(paper_title)
-        if len(tok) >= 3 and tok not in {"for", "with", "the", "and", "from"}
+        if len(tok) >= 4 and tok not in _GENERIC_TITLE_TOKENS
     }
-    scored: list[tuple[int, int, tuple[float, float, float, float], tuple[str, str, str]]] = []
-    seen_targets: set[tuple[str, str, str]] = set()
+    # Each scored entry: (score, seq, crop, target_key, is_ours, is_ablation, row_idx)
+    ScoredEntry = tuple[
+        int, int, tuple[float, float, float, float], tuple[str, str, str], bool, bool, int
+    ]
+    scored: list[ScoredEntry] = []
     seq = 0
     for label in labels:
         block = _table_block(page_rows, label, bbox=bbox)
@@ -819,7 +954,12 @@ def salient_table_cell_targets(
                 if not metric or not re.search(r"[A-Za-z\u4e00-\u9fff]", metric):
                     continue
                 row_name = _primary_row_label(row, cell_idx)
-                if not row_name or not _tokens(row_name) or row_name.endswith("."):
+                if (
+                    not row_name
+                    or not _tokens(row_name)
+                    or row_name.endswith(".")
+                    or _CITATION_ONLY_RE.fullmatch(row_name)
+                ):
                     continue
                 # Verify that an exact VLM pixel transcription will bind uniquely via bind_cell.
                 probe = EvidenceItem(
@@ -831,18 +971,28 @@ def salient_table_cell_targets(
                 if not bind_cell(probe, page_rows, bbox=bbox):
                     continue
                 target_key = (locator, row_name, metric)
-                if target_key in seen_targets:
-                    continue
-                seen_targets.add(target_key)
                 row_toks = set(_tokens(row_name))
                 metric_toks = set(_tokens(metric))
+                is_ablation = bool(_ABLATION_ROW_RE.search(row_name))
+                is_ours = (
+                    not is_ablation
+                    and (
+                        "ours" in row_toks
+                        or "proposed" in row_toks
+                        or bool(method_tokens and (row_toks & method_tokens))
+                    )
+                )
                 score = 0
-                if "ours" in row_toks or "proposed" in row_toks:
-                    score += 45
+                if is_ours:
+                    score += 55 if (method_tokens and (row_toks & method_tokens)) else 50
+                    if "ours" in row_toks or "proposed" in row_toks:
+                        score += 15
+                elif is_ablation:
+                    score -= 20
                 elif title_tokens and (row_toks & title_tokens):
-                    score += 35
+                    score += 25
                 if row_idx >= int(total_rows * 0.65):
-                    score += 15
+                    score += 12
                 if "." in cell.text or "%" in cell.text:
                     score += 15
                 if "±" in cell.text:
@@ -860,20 +1010,63 @@ def salient_table_cell_targets(
                 if len(cell.text) <= 8:
                     score += 5
                 crop = _cell_crop_box(cell, bbox, pad_x=4.0, pad_y=3.0)
-                scored.append((score, seq, crop, target_key))
+                scored.append((score, seq, crop, target_key, is_ours, is_ablation, row_idx))
                 seq += 1
+    # Sort descending FIRST so higher-scoring rows (e.g. bottom Ours row) always win deduplication.
     scored.sort(key=lambda item: (-item[0], item[1]))
-    # Pick diverse tables/rows when max_targets > 1.
-    picked: list[tuple[tuple[float, float, float, float], tuple[str, str, str]]] = []
-    seen_rows: set[tuple[str, str]] = set()
-    for _, _, crop, target in scored:
-        key = (target[0], target[1])
-        if key in seen_rows and len(scored) > max_targets:
+    deduped: list[ScoredEntry] = []
+    seen_targets: set[tuple[str, str, str]] = set()
+    for entry in scored:
+        if entry[3] in seen_targets:
             continue
-        seen_rows.add(key)
-        picked.append((crop, target))
+        seen_targets.add(entry[3])
+        deduped.append(entry)
+
+    picked: list[tuple[tuple[float, float, float, float], tuple[str, str, str]]] = []
+    if not deduped:
+        return picked
+
+    top = deduped[0]
+    picked.append((top[2], top[3]))
+    seen_rows: set[tuple[str, str]] = {(top[3][0], top[3][1])}
+
+    # When the top target is the paper's own proposed method, pair it with a clean/baseline
+    # cell in the EXACT same table and metric column so 1B produces comparative evidence.
+    if pair_baseline and max_targets >= 2 and top[4]:
+        top_loc, top_row, top_metric = top[3]
+        top_row_idx = top[6]
+        same_col_baselines = [
+            e
+            for e in deduped[1:]
+            if e[3][0] == top_loc
+            and e[3][2] == top_metric
+            and e[3][1] != top_row
+            and not e[4]
+            and not e[5]
+        ]
+        if same_col_baselines:
+            # Prefer a baseline in the same sub-group, prioritizing Clean/No Attack or top score.
+            base_kw = re.compile(r"\b(?:clean|no\s+attack|baseline|base|vanilla)\b", re.I)
+            same_col_baselines.sort(
+                key=lambda e: (
+                    0 if abs(e[6] - top_row_idx) <= 4 else 1,
+                    0 if base_kw.search(e[3][1]) else 1,
+                    -e[0],
+                    abs(e[6] - top_row_idx),
+                )
+            )
+            partner = same_col_baselines[0]
+            picked.append((partner[2], partner[3]))
+            seen_rows.add((partner[3][0], partner[3][1]))
+
+    for entry in deduped[1:]:
         if len(picked) >= max_targets:
             break
+        key = (entry[3][0], entry[3][1])
+        if key in seen_rows and len(deduped) > max_targets:
+            continue
+        seen_rows.add(key)
+        picked.append((entry[2], entry[3]))
     return picked
 
 

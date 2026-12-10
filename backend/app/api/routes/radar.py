@@ -229,8 +229,21 @@ def reading_asset(
             "sandbox; default-src 'none'; style-src 'unsafe-inline'"
         )
         return Response(
-            '<meta charset="UTF-8"><style>body{font:16px/1.7 system-ui;'
-            "max-width:54rem;margin:2rem auto;padding:0 1rem}h1,h2{line-height:1.3}"
+            '<meta charset="UTF-8"><style>'
+            "body{font:15.5px/1.75 system-ui,-apple-system,'PingFang SC','Microsoft YaHei',"
+            "sans-serif;color:#1f1d1a;background:#fdfbf7;max-width:54rem;margin:2rem auto;"
+            "padding:0 1.4rem 3rem}"
+            "h1{font-size:1.55rem;line-height:1.35;margin:0 0 1.1rem;padding-bottom:.65rem;"
+            "border-bottom:2px solid #c8372d}"
+            "h2{font-size:1.12rem;line-height:1.35;margin:1.6rem 0 .6rem;color:#1f3a5f}"
+            "h3{font-size:.96rem;margin:1rem 0 .4rem;color:#5b554c}"
+            "blockquote{margin:0 0 1.2rem;padding:.75rem 1rem;border-left:3px solid #c8372d;"
+            "background:#f7f2ea;color:#2b2722;font-weight:500}"
+            "ul{margin:.35rem 0 .85rem;padding-left:1.35rem}li{margin:.35rem 0}"
+            "table{width:100%;border-collapse:collapse;margin:.75rem 0 1rem;font-size:.92rem}"
+            "th,td{border:1px solid #dfd7ca;padding:.45rem .65rem;text-align:left}"
+            "th{background:#f3ede2;color:#2c2823;font-weight:600}"
+            "p{margin:.45rem 0}"
             "</style>" + note,
             media_type="text/html",
             headers=headers,

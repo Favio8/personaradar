@@ -116,7 +116,7 @@ def test_chat_routing(settings, service, vision):
             "format": schema or "json",
             "think": False,
             "stream": False,
-            "options": {"temperature": 0, "num_predict": 100},
+            "options": {"temperature": 0, "repeat_penalty": 1.08, "num_predict": 100},
         },
     )
     service._primary_semaphore.slot.assert_called_once()
