@@ -266,7 +266,7 @@ function HistoryFilters({ feed, chrome }: { feed: RecommendationFeed; chrome: Fe
         value={feed.range ? [dayjs(feed.range[0]), dayjs(feed.range[1])] : null}
         onChange={value => feed.setRange(value?.[0] && value[1] ? [value[0].format('YYYY-MM-DD'), value[1].format('YYYY-MM-DD')] : null)} /></label>
   </div>
-  return <Popover trigger="click" placement="bottomLeft" content={content} title="筛选推送历史">
+  return <Popover trigger="click" placement="bottomRight" content={content} title="筛选推送历史">
     <button type="button" className="fc-chip" data-active={active > 0 || undefined}><FilterOutlined /> 筛选{active ? ` ${active}` : ''}</button>
   </Popover>
 }
@@ -289,11 +289,15 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
   const showMarkAll = chrome.managed && !feed.focused && items.some(item => !item.read_at && 'read_at' in item)
   const links = selected ? feed.links(selected) : null
   const fallbackDay = formatIsoDayLabel(feed.fallbackDate)
+  const activeDirectionName = feed.direction
+    ? chrome.directions.find(item => item.direction_id === feed.direction)?.name ?? `方向 #${feed.direction}`
+    : null
+  const showNotes = Boolean(feed.focused || feed.query || feed.fallback || activeDirectionName || feed.range)
   return <div className="fc-app">
     <section className="fc-list" aria-label="推荐列表">
       <header className="fc-lh">
         <div className="fc-lh-top"><h2>{mode === 'today' ? '今日推送' : '推送历史'}</h2>
-          <span>{mode === 'today' ? today() : '全部推送'}</span></div>
+          {mode === 'today' ? <span>{today()}</span> : <HistoryFilters feed={feed} chrome={chrome} />}</div>
         {mode === 'today' && <ScanLineRow chrome={chrome} />}
         {mode === 'today' && chrome.scanLine?.running && <div className="fc-progress" role="progressbar" aria-label="扫描进度"
           aria-valuenow={chrome.scanLine.progress} data-indeterminate={chrome.scanLine.progress === undefined || undefined}
@@ -309,11 +313,10 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
             {option.label}</button>)}
         </div>}
         <span className="fc-spacer" />
-        {mode === 'history' && <HistoryFilters feed={feed} chrome={chrome} />}
         {chrome.managed && <div className="fc-seg"><button type="button" aria-pressed={feed.readState === 'unread'}
           onClick={() => feed.setReadState(feed.readState === 'unread' ? 'all' : 'unread')}>未读</button></div>}
       </div>
-      {(feed.focused || feed.query || feed.fallback) && <div className="fc-notes">
+      {showNotes && <div className="fc-notes">
         {feed.focused && chrome.clearRecommendation && <button type="button" className="fc-chip" data-active
           onClick={chrome.clearRecommendation}>正在查看指定推荐 · 查看全部推荐</button>}
         {feed.fallback && <span className="fc-fallback-note">
@@ -322,6 +325,10 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
         </span>}
         {feed.query && <button type="button" className="fc-chip" onClick={() => feed.setQuery('')}
           aria-label={`清除搜索 ${feed.query}`}>搜索：{feed.query} <CloseOutlined /></button>}
+        {activeDirectionName && <button type="button" className="fc-chip" data-active onClick={() => feed.setDirection(undefined)}
+          aria-label={`清除研究方向筛选 ${activeDirectionName}`}>方向：{activeDirectionName} <CloseOutlined /></button>}
+        {feed.range && <button type="button" className="fc-chip" data-active onClick={() => feed.setRange(null)}
+          aria-label={`清除日期筛选 ${feed.range[0]} 至 ${feed.range[1]}`}>日期：{feed.range[0]} ~ {feed.range[1]} <CloseOutlined /></button>}
       </div>}
       <div className="fc-items">
         {feed.list.isPending ? <div className="fc-state"><Spin /></div>
