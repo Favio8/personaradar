@@ -277,7 +277,8 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
   mode: 'today' | 'history'; feed: RecommendationFeed; chrome: FeedChrome; paused: boolean; openPalette: () => void
 }) {
   const items = feed.items
-  const { selected, index, select, move } = useSelection(items)
+  // A paper is marked read when the reader picks it (click, Enter, J/K), matching NewsApp.
+  const { selected, index, select, move } = useSelection(items, item => feed.markRead(item))
   useShortcuts(!paused && !feed.overlayOpen && Boolean(selected), {
     j: () => move(1), k: () => move(-1),
     l: () => selected && feed.sendFeedback(selected, 'interested'),

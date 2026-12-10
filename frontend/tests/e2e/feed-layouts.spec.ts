@@ -141,10 +141,12 @@ test('clarity keeps the reader on a neighbour, leaves arrows to scrolling and cl
   const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('button')?.textContent, { x: box.x + box.width / 2, y: box.y + box.height / 2 })
   expect(hit).toContain('双语摘要')
 
+  // Clicking LoRA marked it read (clearing its unread dot); switching to 未读 shows the remaining 2 unread papers.
   await page.getByRole('button', { name: '未读', exact: true }).click()
-  await expect(reader.getByRole('heading', { name: /LoRA/ })).toBeVisible()
-  await page.getByRole('button', { name: '标为已读', exact: true }).click()
   await expect(list.getByRole('option')).toHaveCount(2)
+  await expect(reader.getByRole('heading', { name: 'Attention Is All You Need' })).toBeVisible()
+  await page.getByRole('button', { name: '标为已读', exact: true }).click()
+  await expect(list.getByRole('option')).toHaveCount(1)
   await expect(reader.getByRole('heading', { name: 'Event-based Vision: A Survey' })).toBeVisible()
 })
 

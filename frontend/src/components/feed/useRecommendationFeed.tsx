@@ -18,6 +18,7 @@ import {
   SOURCE_DISPLAY_NAMES,
 } from '../paperDecisionDisplay'
 import { safeHttpUrl } from '../safeUrl'
+import { noticeKey } from '../deliveryHelpers'
 import { latestExportByPaper, zoteroExportStatusMeta, zoteroReasonText } from '../zoteroDisplay'
 import ZoteroSaveModal, { type ZoteroTarget } from './ZoteroSaveModal'
 
@@ -174,7 +175,6 @@ export function useRecommendationFeed({ recentDays, historyAfterDays, initialFee
   params.set('page', String(focused ? 1 : page))
   params.set('page_size', String(pageSize))
   const listKey = params.toString()
-  const activeKey = listKey
 
   const list = useQuery({
     queryKey: ['portal-recommendations', listKey],
@@ -194,15 +194,18 @@ export function useRecommendationFeed({ recentDays, historyAfterDays, initialFee
     onSuccess: (_, variables) => {
       if (variables.deferRefresh) {
         const stamp = variables.read ? new Date().toISOString() : null
-        client.setQueryData<FeedPage>(['portal-recommendations', activeKey], old => old ? {
-          ...old, items: old.items.map(it => it.id === variables.id ? { ...it, read_at: stamp } : it),
-        } : old)
+        client.setQueriesData<FeedPage>({ queryKey: ['portal-recommendations'] }, old => (
+          old && Array.isArray(old.items)
+            ? { ...old, items: old.items.map(it => it.id === variables.id ? { ...it, read_at: stamp } : it) }
+            : old
+        ))
         // Keep this list stable while other cached views (read tab, facets, history) refetch later.
         void client.invalidateQueries({ queryKey: ['portal-recommendations'], refetchType: 'none' })
         void client.invalidateQueries({ queryKey: ['portal-recommendations', 'badge'] })
       } else {
         void client.invalidateQueries({ queryKey: ['portal-recommendations'] })
       }
+      if (variables.read) void client.invalidateQueries({ queryKey: noticeKey })
     },
     onError: error => void message.error(error.message),
   })
@@ -217,6 +220,7 @@ export function useRecommendationFeed({ recentDays, historyAfterDays, initialFee
       setPageSize(PAGE_STEP)
       setPage(1)
       void client.invalidateQueries({ queryKey: ['portal-recommendations'] })
+      void client.invalidateQueries({ queryKey: noticeKey })
       void message.success(res.marked > 0 ? `已将 ${res.marked} 篇论文标为已读` : '当前没有未读论文')
     },
     onError: error => void message.error(error.message),

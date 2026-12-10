@@ -57,6 +57,7 @@ import {
   SOURCE_DISPLAY_NAMES,
   visualReviewStageLabel,
 } from '../components/paperDecisionDisplay'
+import { noticeKey } from '../components/deliveryHelpers'
 import { buildZoteroExportInit, latestExportByPaper, loadZoteroCollections, zoteroCollectionTree, zoteroExportStatusMeta, zoteroReasonText } from '../components/zoteroDisplay'
 import { newRequestKey } from '../requestKey'
 import type { PageResult, PaperComment, PortalMe, PortalRecommendation, ZoteroExportReceipt } from '../types'
@@ -335,9 +336,11 @@ export default function PortalPapersPage({
         )
         // Keep this list stable, but let other cached views (read tab, facets, history) refetch.
         void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'], refetchType: 'none' })
+        void queryClient.invalidateQueries({ queryKey: ['portal-recommendations', 'badge'] })
       } else {
         void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] })
       }
+      if (variables.read) void queryClient.invalidateQueries({ queryKey: noticeKey })
     },
     onError: error => void message.error(error.message),
   })
@@ -350,6 +353,7 @@ export default function PortalPapersPage({
       // The unread list shrinks after a bulk mark, so return to a page that still exists.
       setFilters(previous => ({ ...previous, page: 1 }))
       void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] })
+      void queryClient.invalidateQueries({ queryKey: noticeKey })
       void message.success(res.marked > 0 ? `已将 ${res.marked} 篇论文标为已读` : '当前没有未读论文')
     },
     onError: error => void message.error(error.message),

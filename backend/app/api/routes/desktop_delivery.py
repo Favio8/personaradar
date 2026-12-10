@@ -683,6 +683,54 @@ def news_introduction(item_id: int, _: Local, session: Db) -> dict[str, str | No
     return {"introduction": introduction}
 
 
+def _sync_paper_notices_read(session: Session, newly_read_ids: set[int], now: datetime) -> None:
+    """Mark unread paper delivery notices read once all their linked recommendations are read."""
+    if not newly_read_ids:
+        return
+    try:
+        unread_notices = list(
+            session.scalars(
+                select(DesktopNotice).where(
+                    DesktopNotice.kind == "papers",
+                    DesktopNotice.read_at.is_(None),
+                )
+            )
+        )
+    except Exception:  # noqa: BLE001 - partial-schema SQLite test fixtures may omit desktop_notices
+        return
+    if not unread_notices:
+        return
+    referenced_keys: set[str] = set()
+    notice_item_ids: list[tuple[DesktopNotice, list[int]]] = []
+    for notice in unread_notices:
+        ids: list[int] = []
+        for entry in notice.items or []:
+            if isinstance(entry, dict):
+                raw_id = entry.get("id")
+                if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+                    ids.append(raw_id)
+        if not ids:
+            continue
+        notice_item_ids.append((notice, ids))
+        for rec_id in ids:
+            if rec_id not in newly_read_ids:
+                referenced_keys.add(str(rec_id))
+    already_read: set[str] = set()
+    if referenced_keys:
+        already_read = set(
+            session.scalars(
+                select(DesktopReadingState.identity).where(
+                    DesktopReadingState.kind == "papers",
+                    DesktopReadingState.identity.in_(referenced_keys),
+                    DesktopReadingState.read_at.is_not(None),
+                )
+            )
+        )
+    for notice, ids in notice_item_ids:
+        if all((rec_id in newly_read_ids or str(rec_id) in already_read) for rec_id in ids):
+            notice.read_at = now
+
+
 @router.post("/papers/read-all")
 def mark_all_papers_read(
     principal: Local,
@@ -730,6 +778,7 @@ def mark_all_papers_read(
     )
     for rec_id in rec_ids:
         save_reading_state(session, "papers", str(rec_id), read_at=now)
+    _sync_paper_notices_read(session, set(rec_ids), now)
     session.commit()
     return {"marked": len(rec_ids)}
 
@@ -750,8 +799,11 @@ def set_paper_reading(
     if not rec:
         raise HTTPException(404, "论文推荐不存在")
     if values.read is not None:
+        now = datetime.now(UTC)
         save_reading_state(
-            session, "papers", str(rec), read_at=datetime.now(UTC) if values.read else None
+            session, "papers", str(rec), read_at=now if values.read else None
         )
+        if values.read:
+            _sync_paper_notices_read(session, {int(rec)}, now)
         session.commit()
     return {"status": "saved"}

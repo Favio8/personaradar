@@ -218,3 +218,71 @@ def test_profile_ranking_prioritizes_confirmed_method_and_respects_exclusions():
     assert ids == [2, 1]
     assert "个人知识库" in reasons["2"]
     assert "retrieval-augmented generation" in reasons["2"]
+
+
+def test_translation_preserves_trailing_url_sentence_and_guards_refusal():
+    from app.services.llm_service import LlmService
+
+    mimpa_abstract = (
+        "Recent Multi-Agent Systems (MAS) increasingly use shared memory to store and reuse "
+        "successful collaboration records, enabling teams to improve across tasks. "
+        + ("This memory mechanism introduces subtle security risks for multi-agent teams. " * 16)
+        + "Our code is available at https://github.com/ahnji0520/MIMPA-code."
+    )
+    assert len(mimpa_abstract) > abstract_translation.TEXT_LIMIT
+    parts = abstract_translation.translation_parts(mimpa_abstract)
+    assert len(parts) == 2
+    assert "Our code is available at https://github.com/ahnji0520/MIMPA-code." in parts[-1]
+
+    svc = object.__new__(LlmService)
+    # 1. Pure URL fragment must NOT invoke the model at all.
+    svc._create_completion = Mock(side_effect=AssertionError("Must not call model on bare URL"))
+    assert svc.translate_abstract_part("https://github.com/ahnji0520/MIMPA-code.") == (
+        "https://github.com/ahnji0520/MIMPA-code."
+    )
+
+    # 2. Sentence with URL masks placeholder, restores exact URL, and strips refusal paragraphs.
+    svc._create_completion = Mock(
+        return_value=(
+            "我们的代码已开源，地址为 __URL_1__。\n\n"
+            "抱歉，我无法直接访问该链接或确定该代码仓库的具体内容，因此无法提供准确的翻译。"
+        )
+    )
+    translated = svc.translate_abstract_part(
+        "Our code is available at https://github.com/ahnji0520/MIMPA-code."
+    )
+    assert "https://github.com/ahnji0520/MIMPA-code" in translated
+    assert "抱歉" not in translated
+    assert "__URL_1__" not in translated
+    # Ensure the prompt sent to the model never exposed the raw GitHub URL.
+    sent_prompt = svc._create_completion.call_args.args[1]
+    assert "https://github.com" not in sent_prompt
+    assert "__URL_1__" in sent_prompt
+
+
+def test_sync_paper_notices_read_marks_notice_once_all_linked_papers_read():
+    from app.api.routes.desktop_delivery import _sync_paper_notices_read
+    from app.db.models import DesktopNotice
+
+    notice_single = DesktopNotice(
+        id=1, kind="papers", items=[{"id": 16, "title": "MIMPA"}], read_at=None
+    )
+    notice_multi = DesktopNotice(
+        id=2,
+        kind="papers",
+        items=[{"id": 15, "title": "Weaponized Forgetting"}, {"id": 16, "title": "MIMPA"}],
+        read_at=None,
+    )
+    db = Mock()
+    db.scalars.side_effect = [
+        [notice_single, notice_multi],  # unread paper notices
+        [],  # paper 15 not read yet
+    ]
+    _sync_paper_notices_read(db, {16}, NOW)
+    assert notice_single.read_at == NOW
+    assert notice_multi.read_at is None
+
+    db.scalars.side_effect = [[notice_multi], ["16"]]
+    _sync_paper_notices_read(db, {15}, NOW)
+    assert notice_multi.read_at == NOW
+

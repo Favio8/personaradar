@@ -27,12 +27,41 @@ TRANSLATION_TOKENS = re.compile(
 )
 
 
-def translation_parts(source: str) -> list[str]:
+_SENTENCE_BREAK_RE = re.compile(
+    r"(?<=[.!?。！？])\s+(?=[A-Z0-9\u4e00-\u9fff\\$])"
+)
+_URL_LINE_RE = re.compile(r"https?://[^\s<>\"'\)\]]+", re.I)
+
+
+def _split_sentences_preserving_urls(text: str) -> list[str]:
+    """Split text into sentence-sized spans without breaking URLs or LaTeX formulas."""
+    spans: list[tuple[int, int]] = [
+        (m.start(), m.end())
+        for m in re.finditer(
+            r"https?://[^\s<>\"']+|\\\[[\s\S]*?\\\]|\\\([^\r\n]*?\\\)|"
+            r"\$\$[\s\S]*?\$\$|(?<!\\)\$[^$\r\n]+?\$",
+            text,
+            re.I,
+        )
+    ]
+
+    def _inside_protected(pos: int) -> bool:
+        return any(start < pos < end for start, end in spans)
+
+    cuts = [0]
+    for match in _SENTENCE_BREAK_RE.finditer(text):
+        if not _inside_protected(match.start()):
+            cuts.append(match.end())
+    cuts.append(len(text))
+    return [text[a:b].strip() for a, b in zip(cuts, cuts[1:], strict=False) if text[a:b].strip()]
+
+
+def _split_oversized_sentence(sentence: str) -> list[str]:
     parts: list[str] = []
     part = ""
     cursor = 0
-    for match in TRANSLATION_TOKENS.finditer(source):
-        token = source[cursor:match.end()]
+    for match in TRANSLATION_TOKENS.finditer(sentence):
+        token = sentence[cursor : match.end()]
         if part.strip() and len(part) + len(token) > TEXT_LIMIT:
             parts.append(part.strip())
             part = ""
@@ -41,9 +70,37 @@ def translation_parts(source: str) -> list[str]:
             token = token[TEXT_LIMIT:]
         part += token
         cursor = match.end()
-    tail = (part + source[cursor:]).strip()
+    tail = (part + sentence[cursor:]).strip()
     if tail:
         parts.append(tail)
+    return parts
+
+
+def translation_parts(source: str) -> list[str]:
+    """Chunk an abstract at paragraph/sentence boundaries up to TEXT_LIMIT, never splitting URLs."""
+    text = source.strip()
+    if not text:
+        return []
+    if len(text) <= TEXT_LIMIT:
+        return [text]
+    parts: list[str] = []
+    current = ""
+    for sentence in _split_sentences_preserving_urls(text):
+        if len(sentence) > TEXT_LIMIT:
+            if current:
+                parts.append(current)
+                current = ""
+            parts.extend(_split_oversized_sentence(sentence))
+            continue
+        candidate = f"{current} {sentence}" if current else sentence
+        if len(candidate) <= TEXT_LIMIT:
+            current = candidate
+        else:
+            if current:
+                parts.append(current)
+            current = sentence
+    if current:
+        parts.append(current)
     return parts
 
 
@@ -56,7 +113,7 @@ def source_hash(source: str) -> str:
 
 
 def cache_key(paper: Paper) -> str:
-    return f"{KIND}:zh:v1:{paper.id}:{source_hash(abstract_source(paper))}"
+    return f"{KIND}:zh:v2:{paper.id}:{source_hash(abstract_source(paper))}"
 
 
 def find_translation(session: Session, paper: Paper) -> JobRun | None:
