@@ -189,18 +189,39 @@ def _extract_doi(paper: Paper) -> str:
     return ""
 
 
-def _discover_oa_pdf_urls(doi: str, settings: Settings, deadline: float) -> list[str]:
-    """Query bounded open-access resolvers (OpenAlex, Unpaywall, Crossref) for a DOI PDF."""
+_DEFAULT_API_MAILTO = "personaradar@users.noreply.github.com"
+
+
+def _oa_mailto(settings: Settings) -> str:
+    raw = (settings.crossref_mailto or "").strip()
+    if raw and "@" in raw and not raw.casefold().endswith(("@example.com", "@example.org")):
+        return raw
+    return _DEFAULT_API_MAILTO
+
+
+def _discover_oa_pdf_urls(
+    doi: str, settings: Settings, deadline: float
+) -> tuple[list[str], bool]:
+    """Query bounded open-access resolvers (OpenAlex, Unpaywall, Crossref, PMC) for a DOI PDF.
+
+    Returns ``(pdf_urls, confirmed_closed)`` where ``confirmed_closed`` is True when an
+    authoritative OA registry explicitly reports the work is closed access with no OA copy.
+    """
     if not doi or deadline - time.monotonic() < 2.0:
-        return []
+        return [], False
     encoded = quote(doi, safe="")
-    mailto = quote(settings.crossref_mailto or "radar@example.com", safe="@.")
+    mailto = quote(_oa_mailto(settings), safe="@.")
     endpoints = (
         ("openalex", f"https://api.openalex.org/works/https://doi.org/{encoded}"),
         ("unpaywall", f"https://api.unpaywall.org/v2/{encoded}?email={mailto}"),
         ("crossref", f"https://api.crossref.org/works/{encoded}"),
+        (
+            "pmc",
+            f"https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/?ids={encoded}&format=json&tool=PersonaRadar&email={mailto}",
+        ),
     )
     found: list[str] = []
+    confirmed_closed = False
     for kind, endpoint in endpoints:
         sub_deadline = min(deadline, time.monotonic() + 5.0)
         if sub_deadline - time.monotonic() < 1.0:
@@ -226,7 +247,14 @@ def _discover_oa_pdf_urls(doi: str, settings: Settings, deadline: float) -> list
             oa = payload.get("open_access")
             if isinstance(oa, dict):
                 raw_candidates.append(oa.get("oa_url"))
+                if (
+                    oa.get("is_oa") is False
+                    and str(oa.get("oa_status") or "").casefold() == "closed"
+                ):
+                    confirmed_closed = True
         elif kind == "unpaywall":
+            if payload.get("is_oa") is False and not payload.get("best_oa_location"):
+                confirmed_closed = True
             best = payload.get("best_oa_location")
             if isinstance(best, dict):
                 raw_candidates.append(best.get("url_for_pdf"))
@@ -242,6 +270,16 @@ def _discover_oa_pdf_urls(doi: str, settings: Settings, deadline: float) -> list
                         and "pdf" in str(link.get("content-type", "")).lower()
                     ):
                         raw_candidates.append(link.get("URL"))
+        elif kind == "pmc":
+            for rec in payload.get("records") or []:
+                if (
+                    isinstance(rec, dict)
+                    and (pmcid := str(rec.get("pmcid") or "").strip())
+                    and re.fullmatch(r"PMC\d+", pmcid, re.I)
+                ):
+                    raw_candidates.append(
+                        f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid.upper()}/pdf/"
+                    )
         for candidate in raw_candidates:
             if (
                 isinstance(candidate, str)
@@ -251,7 +289,7 @@ def _discover_oa_pdf_urls(doi: str, settings: Settings, deadline: float) -> list
                 found.append(safe)
         if found:
             break
-    return found[:6]
+    return found[:6], (confirmed_closed and not found)
 
 
 def fetch_bytes(url: str, settings: Settings, deadline: float) -> tuple[bytes, str, str]:
@@ -288,8 +326,23 @@ def fetch_bytes(url: str, settings: Settings, deadline: float) -> tuple[bytes, s
                 if response.status_code in (401, 402, 403):
                     raise FulltextUnavailable("access_restricted", "全文访问受限")
                 response.raise_for_status()
+                if response.status_code in (202, 203):
+                    ctype = (response.headers.get("content-type") or "").casefold()
+                    if "html" in ctype or not ctype:
+                        raise FulltextUnavailable(
+                            "access_restricted",
+                            f"来源页面触发人机校验或访问受限（HTTP {response.status_code}），"
+                            "无法自动获取公开 PDF",
+                        )
+                    raise FulltextUnavailable(
+                        "unexpected_status",
+                        f"来源站返回异常状态（HTTP {response.status_code}），未提供完整 PDF",
+                    )
                 if response.status_code != 200:
-                    raise FulltextUnavailable("unexpected_status", "全文响应尚未完整可用")
+                    raise FulltextUnavailable(
+                        "unexpected_status",
+                        f"来源站返回异常状态（HTTP {response.status_code}），未提供完整 PDF",
+                    )
                 raw_length = (response.headers.get("content-length") or "").strip()
                 if raw_length.isdigit() and int(raw_length) > limit:
                     raise FulltextUnavailable("document_too_large", "全文超过文件大小上限")
@@ -406,13 +459,16 @@ def fetch_fulltext(
     queue: list[str] = list(dict.fromkeys(value for value in seed_urls if value))
     tried: set[str] = set()
     oa_checked = False
+    oa_confirmed_closed = False
     error = FulltextUnavailable("no_fulltext", "尚未找到可读取的公开全文")
     while queue or (pdf_only and doi and not oa_checked):
         if time.monotonic() >= deadline:
             break
         if not queue:
             oa_checked = True
-            for discovered in _discover_oa_pdf_urls(doi, settings, deadline):
+            discovered_oa, confirmed_closed = _discover_oa_pdf_urls(doi, settings, deadline)
+            oa_confirmed_closed = oa_confirmed_closed or confirmed_closed
+            for discovered in discovered_oa:
                 if discovered not in tried and discovered not in queue:
                     queue.append(discovered)
             if not queue:
@@ -446,6 +502,10 @@ def fetch_fulltext(
             error = exc
         except Exception as exc:
             error = FulltextUnavailable("fetch_failed", f"全文获取失败（{type(exc).__name__}）")
+    if oa_confirmed_closed:
+        raise FulltextUnavailable(
+            "closed_access", "出版方未提供公开获取 PDF（闭源或需订阅访问）"
+        )
     raise error
 
 
@@ -519,15 +579,11 @@ def personal_pdf(session: Session, paper: Paper, settings: Settings) -> tuple[Pa
     key = save_document(fetched.body, paper.id, settings, "pdf")
     coverage = {**fetched.coverage, "personal_public_pdf": True, "paper_revision": revision}
     # Prioritize pages with detectable captioned data tables ahead of incidental mentions.
-    from app.services.pdf_table_evidence import page_table_crops
+    from app.services.pdf_table_evidence import page_has_table_caption, page_table_crops
 
-    captions = [
-        s["page"]
-        for s in fetched.segments
-        if re.search(r"(?:^|\n)\s*(?:Table|表)\s*\d+[a-z]?\s*[:.：—–]", s["text"], re.I)
-    ]
+    captions = [s["page"] for s in fetched.segments if page_has_table_caption(s["text"])]
     existing_visual_pages = list(coverage.get("visual_pages") or [])
-    candidate_pages = list(dict.fromkeys([*captions, *existing_visual_pages]))[:12]
+    candidate_pages = list(dict.fromkeys([*captions, *existing_visual_pages]))[:16]
     cropped_table_pages = [p for p in candidate_pages if page_table_crops(fetched.body, p)]
     coverage["visual_pages"] = list(
         dict.fromkeys([*cropped_table_pages, *captions, *existing_visual_pages])

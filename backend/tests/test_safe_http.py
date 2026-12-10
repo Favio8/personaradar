@@ -388,3 +388,16 @@ def test_proxy_redirect_chain_blocks_internal_hop(monkeypatch: Any) -> None:
     use_mock_http(monkeypatch, handler)
     with pytest.raises(UnsafeUrlError):
         fetch_public_http("https://doi.org/10.48175/ijarsct-40915", headers={}, timeout=5)
+
+
+def test_assert_public_peer_reports_closed_socket_clearly() -> None:
+    from app.services.safe_http import ClosedConnectionPeerError, assert_public_peer
+
+    class _ClosedStream:
+        def get_extra_info(self, name: str) -> object:
+            raise OSError(10038, "operation on a closed socket")
+
+    req = httpx.Request("POST", "https://files.zotero.net/upload")
+    resp = httpx.Response(201, request=req, extensions={"network_stream": _ClosedStream()})
+    with pytest.raises(ClosedConnectionPeerError, match="closed"):
+        assert_public_peer(resp, trust_env=True)

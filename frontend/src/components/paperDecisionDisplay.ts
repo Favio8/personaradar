@@ -88,7 +88,7 @@ export function visualAuditEmptyReason(
     return '已下载本地 PDF 并执行视觉核查，但视觉模型未能从候选页中确认可与文字层交叉核对的图表读数。'
   }
   const downgrade = snapshot.downgrade_reason ?? ''
-  if (/公开全文|全文获取失败|PDF 暂时无法保存/.test(downgrade)) {
+  if (/公开全文|公开获取|全文获取失败|全文访问受限|人机校验|闭源|订阅|PDF 暂时无法保存|来源站返回异常|全文响应/.test(downgrade)) {
     return '未能获取该论文的公开 PDF 全文，本次推荐仅基于摘要证据。'
   }
   return '本次推荐仅使用摘要级证据，未触发 PDF 页面视觉核查。'
@@ -153,7 +153,7 @@ export function evidenceImageUrl(
 export function primaryVisualEvidence(snapshot: PaperDecisionSnapshot): PaperDecisionEvidence | null {
   const paged = snapshot.decision.evidence.filter(ev => ev.page != null && ev.page >= 1)
   if (!paged.length) return null
-  return paged.find(ev => /^(?:table|表)\s*\d/i.test(ev.locator.trim())) ?? paged[0]
+  return paged.find(ev => /^(?:table|表)\s*(?:\d|[IVX]+\b)/i.test(ev.locator.trim())) ?? paged[0]
 }
 
 export interface DecisionTrailStep {

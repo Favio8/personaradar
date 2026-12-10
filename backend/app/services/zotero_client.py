@@ -665,18 +665,26 @@ class ZoteroClient:
                     url, content=body, headers=headers, timeout=60, follow_redirects=False
                 )
                 check_peer(response)
+                status_code = response.status_code
             else:
                 with httpx.Client(
                     timeout=60, trust_env=trust_env, follow_redirects=False
                 ) as client:
-                    response = client.post(url, content=body, headers=headers)
-                    check_peer(response)
+                    if hasattr(client, "stream"):
+                        with client.stream("POST", url, content=body, headers=headers) as response:
+                            check_peer(response)
+                            response.read()
+                            status_code = response.status_code
+                    else:
+                        response = client.post(url, content=body, headers=headers)
+                        check_peer(response)
+                        status_code = response.status_code
         except (httpx.RequestError, OSError):
             raise ZoteroClientError(
                 "upstream_error", "PDF 文件上传连接中断，请重试", True
             ) from None
-        if response.status_code not in {200, 201, 204}:
-            raise _status_error(response.status_code, "upstream_error")
+        if status_code not in {200, 201, 204}:
+            raise _status_error(status_code, "upstream_error")
 
     def upload_pdf(self, *, key: str, parent_item_key: str, body: bytes, checksum: str) -> None:
         if self.stored_pdf_matches(key, parent_item_key, checksum):

@@ -49,6 +49,10 @@ class UnsafeUrlError(ValueError):
     """URL is not a public http(s) target."""
 
 
+class ClosedConnectionPeerError(RuntimeError):
+    """Peer address inspection was attempted after the underlying socket closed."""
+
+
 def _hostname(host: str) -> str:
     return host.strip().strip("[]").rstrip(".").casefold()
 
@@ -383,7 +387,13 @@ def assert_public_peer(
     stream = response.extensions.get("network_stream")
     if stream is None:
         return
-    server = stream.get_extra_info("server_addr")
+    try:
+        server = stream.get_extra_info("server_addr")
+    except OSError as exc:
+        raise ClosedConnectionPeerError(
+            "Cannot verify peer address on a closed connection; "
+            "call assert_public_peer while the response stream is still open"
+        ) from exc
     if not server:
         return
     try:

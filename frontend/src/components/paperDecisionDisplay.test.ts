@@ -154,11 +154,31 @@ describe('parseRecommendationReason & visualAuditEmptyReason', () => {
       vision_retryable: true,
     }, true, false)).toContain('暂不可用')
 
-    // Public PDF could not be fetched.
+    // Public PDF could not be fetched (including closed-access / HTTP 203 challenge).
     expect(visualAuditEmptyReason({
       ...base,
       downgrade_reason: 'PDF 图表证据不足，降级为每日速览。尚未找到可读取的公开全文',
     }, true, false)).toContain('未能获取该论文的公开 PDF')
+    expect(visualAuditEmptyReason({
+      ...base,
+      downgrade_reason: 'PDF 图表证据不足，降级为每日速览。出版方未提供公开获取 PDF（闭源或需订阅访问）',
+    }, true, false)).toContain('未能获取该论文的公开 PDF')
+    expect(visualAuditEmptyReason({
+      ...base,
+      downgrade_reason: 'PDF 图表证据不足，降级为每日速览。全文响应尚未完整可用',
+    }, true, false)).toContain('未能获取该论文的公开 PDF')
+
+    // Roman numeral table evidence is prioritized as primary visual evidence.
+    expect(primaryVisualEvidence({
+      ...base,
+      decision: {
+        ...base.decision,
+        evidence: [
+          { source_id: 'document-1', page: 2, locator: 'Fig. 1', observed: 'plot' },
+          { source_id: 'document-1', page: 3, locator: 'Table I', observed: 'Ours · Inf. = 79.10' },
+        ],
+      },
+    })?.locator).toBe('Table I')
 
     // Truly abstract-only triage.
     expect(visualAuditEmptyReason({

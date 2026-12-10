@@ -152,3 +152,114 @@ def test_fetch_fulltext_falls_back_to_oa_resolver_when_landing_blocked(monkeypat
     assert doc.mime == "application/pdf"
     assert doc.url == "https://repo.example.org/oa-test.pdf"
 
+
+def test_fetch_fulltext_reports_closed_access_instead_of_stale_pubmed_203(monkeypatch) -> None:
+    seen_urls: list[str] = []
+
+    def fake_fetch(url: str, settings: Settings, deadline: float) -> tuple[bytes, str, str]:
+        seen_urls.append(url)
+        if url == "https://pubmed.ncbi.nlm.nih.gov/43126393/":
+            raise paper_documents.FulltextUnavailable(
+                "access_restricted", "来源页面触发人机校验或访问受限，无法自动获取公开 PDF"
+            )
+        if url == "https://doi.org/10.1016/j.jbi.2026.105132":
+            return (
+                b"<html><head><title>Redirecting</title></head><body>Elsevier</body></html>",
+                "text/html; charset=utf-8",
+                "https://linkinghub.elsevier.com/retrieve/pii/S1532046426001565",
+            )
+        if url.startswith("https://api.openalex.org/works/"):
+            return (
+                b'{"open_access":{"is_oa":false,"oa_status":"closed"},"best_oa_location":null}',
+                "application/json",
+                url,
+            )
+        if url.startswith("https://api.unpaywall.org/v2/"):
+            assert "example.com" not in url
+            return (
+                b'{"is_oa":false,"best_oa_location":null,"oa_locations":[]}',
+                "application/json",
+                url,
+            )
+        if url.startswith("https://api.crossref.org/works/"):
+            return (
+                b'{"message":{"link":[{"URL":"https://api.elsevier.com/x","content-type":"text/xml"}]}}',
+                "application/json",
+                url,
+            )
+        raise AssertionError(f"unexpected url: {url}")
+
+    monkeypatch.setattr(paper_documents, "fetch_bytes", fake_fetch)
+    paper = Paper(
+        source="pubmed",
+        external_id="43126393",
+        doi="10.1016/j.jbi.2026.105132",
+        title="The Personalized Patient Large Language Model (PLLM)",
+        abstract="Abstract",
+        url="https://pubmed.ncbi.nlm.nih.gov/43126393/",
+        pdf_url="",
+        published_at=datetime.now(UTC),
+    )
+    settings = Settings(_env_file=None, paper_review_vision_enabled=True)
+    import pytest
+
+    with pytest.raises(paper_documents.FulltextUnavailable) as exc_info:
+        paper_documents.fetch_fulltext(paper, settings, time.monotonic() + 20, pdf_only=True)
+    assert exc_info.value.code == "closed_access"
+    assert "闭源" in str(exc_info.value) or "订阅" in str(exc_info.value)
+    assert "全文响应尚未完整可用" not in str(exc_info.value)
+
+
+def test_fetch_bytes_classifies_203_challenge_and_206_clearly(monkeypatch) -> None:
+    import pytest
+
+    monkeypatch.setattr(paper_documents, "assert_public_http_url", lambda url, **_kw: url)
+    monkeypatch.setattr(paper_documents, "assert_public_peer", lambda resp, **_kw: None)
+
+    def make_client(status: int, headers: dict[str, str], body: bytes):
+        class FakeClient:
+            def __init__(self, **kwargs: object) -> None:
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                pass
+
+            def stream(self, method: str, url: str, **_kwargs: object):
+                req = httpx.Request(method, url)
+                resp = httpx.Response(status, headers=headers, content=body, request=req)
+
+                class _Ctx:
+                    def __enter__(self_inner):
+                        return resp
+
+                    def __exit__(self_inner, *exc: object) -> None:
+                        pass
+
+                return _Ctx()
+
+        return FakeClient
+
+    settings = Settings(_env_file=None)
+    monkeypatch.setattr(
+        paper_documents.httpx,
+        "Client",
+        make_client(203, {"content-type": "text/html"}, b"<html><title>pubmed</title></html>"),
+    )
+    with pytest.raises(paper_documents.FulltextUnavailable) as exc_203:
+        paper_documents.fetch_bytes("https://pubmed.ncbi.nlm.nih.gov/43126393/", settings, time.monotonic() + 10)
+    assert exc_203.value.code == "access_restricted"
+    assert "203" in str(exc_203.value) or "校验" in str(exc_203.value)
+
+    monkeypatch.setattr(
+        paper_documents.httpx,
+        "Client",
+        make_client(206, {"content-type": "application/pdf"}, b"%PDF-1.4"),
+    )
+    with pytest.raises(paper_documents.FulltextUnavailable) as exc_206:
+        paper_documents.fetch_bytes("https://publisher.example.org/paper.pdf", settings, time.monotonic() + 10)
+    assert exc_206.value.code == "unexpected_status"
+    assert "206" in str(exc_206.value)
+
