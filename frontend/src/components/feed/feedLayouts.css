@@ -30,6 +30,7 @@ body:has(.desktop-controls) .radar-workspace:has(> .radar-feed-modern[data-layou
 .feed-verdict[data-tone='warn'] { color: #8a5f1c; background: var(--ink-gamboge-soft); }
 .feed-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .feed-tags span { padding: 1px 9px; border: 1px solid var(--ink-line); border-radius: 999px; font-size: 12px; color: var(--ink-muted); }
+.feed-tags span.feed-tag-ungrounded { border-style: dashed; border-color: color-mix(in srgb, var(--ink-gamboge) 55%, var(--ink-line)); color: #8a5f1c; background: var(--ink-gamboge-soft); }
 .feed-models { display: flex; flex-wrap: wrap; gap: 6px; }
 .feed-models code { font: 11.5px var(--ink-mono); color: var(--ink-muted); background: var(--ink-warm); padding: 1px 6px; border-radius: 4px; }
 .feed-locator {

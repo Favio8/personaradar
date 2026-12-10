@@ -62,6 +62,98 @@ export function isSameProse(a: string | null | undefined, b: string | null | und
   return Boolean(left && right && left === right)
 }
 
+const TERM_GROUNDING_RULES: ReadonlyArray<{ label: string; groups: ReadonlyArray<ReadonlyArray<RegExp>>; lightMem?: boolean }> = [
+  {
+    label: '记忆增强生成',
+    groups: [
+      [/\bmemory[- ]?augment\w*/i],
+      [/\bmemor\w*/i, /(?:retrieval[- ]?augment\w*|\brag\b|response\s+generat\w*|answer\s+generat\w*)/i],
+    ],
+  },
+  { label: '检索增强生成', groups: [[/(?:retrieval[- ]?augment\w*|\brag\b)/i]] },
+  {
+    label: '分层记忆',
+    groups: [
+      [/\bhierarch\w*/i, /\bmemor\w*/i],
+      [/\b(?:multi[- ]?tier\w*|multi[- ]?level\w*|tiered|layered)\b/i, /\bmemor\w*/i],
+      [/\bshort[- ]?term\b/i, /\blong[- ]?term\b/i, /\bmemor\w*/i],
+    ],
+  },
+  {
+    label: '轻量级记忆',
+    groups: [[/\b(?:light[- ]?weight|low[- ]?overhead|minimal\s+overhead|compact|small\s+footprint)\b/i, /\bmemor\w*/i]],
+    lightMem: true,
+  },
+  { label: '遗忘机制', groups: [[/\b(?:forget\w*|decay\w*|evict\w*|prun\w*|oblivion|obsolesc\w*)\b/i]] },
+  { label: '长上下文', groups: [[/\b(?:long[- ]?context|long[- ]?horizon|long[- ]?term|extended\s+context|context\s+window\w*|multi[- ]?session)\b/i]] },
+  { label: '对话', groups: [[/\b(?:conversation\w*|dialog\w*|chat(?:bot)?|multi[- ]?turn|message\s+histor\w*)\b/i]] },
+  { label: '记忆', groups: [[/\bmemor\w*/i]] },
+]
+
+const LIGHT_MEM_PROXIMITY = /\b(?:light[- ]?weight|low[- ]?overhead|compact)\b.{0,45}\bmemor\w*|\bmemor\w*.{0,45}\b(?:light[- ]?weight|low[- ]?overhead|compact)\b/i
+
+/**
+ * Deterministic check for historical cards: returns false ONLY when a known checkable
+ * direction term (or ASCII technical phrase) has no supporting basis in the paper title/abstract.
+ * Unrecognized Chinese narrative phrases return true to avoid false positives.
+ */
+export function isTermGroundedInAbstract(
+  term: string | null | undefined,
+  title: string | null | undefined,
+  abstract: string | null | undefined,
+): boolean {
+  const cleanTerm = (term ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim()
+  const source = `${title ?? ''}\n${abstract ?? ''}`.normalize('NFKC').replace(/\s+/g, ' ').trim()
+  if (!cleanTerm || !source) return true
+  if (cleanTerm.length > 28) return true
+  const sentences = [
+    (title ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim(),
+    ...(abstract ?? '').normalize('NFKC').replace(/\s+/g, ' ').split(/(?<=[.!?。！？;；])\s+/),
+  ].filter(Boolean)
+
+  if (source.toLowerCase().includes(cleanTerm.toLowerCase())) return true
+
+  const hasCjk = /[\u3400-\u9fff]/.test(cleanTerm)
+  if (hasCjk) {
+    let remaining = cleanTerm
+    const matchedRules: Array<{ groups: ReadonlyArray<ReadonlyArray<RegExp>>; lightMem?: boolean }> = []
+    for (const rule of TERM_GROUNDING_RULES) {
+      if (remaining.includes(rule.label)) {
+        matchedRules.push(rule)
+        remaining = remaining.replace(rule.label, ' ')
+      }
+    }
+    const asciiWords = (cleanTerm.match(/[A-Za-z][A-Za-z0-9-]{1,}/g) ?? []).map(w => w.toLowerCase())
+    for (const w of asciiWords) {
+      const escaped = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      matchedRules.push({ groups: [[new RegExp(`(?<![a-z0-9])${escaped}\\w*`, 'i')]] })
+    }
+    if (!matchedRules.length) return true
+    return sentences.some(sent => matchedRules.every(rule => {
+      if (rule.lightMem && !LIGHT_MEM_PROXIMITY.test(sent)) return false
+      return rule.groups.some(group => group.every(re => re.test(sent)))
+    }))
+  }
+
+  // Pure ASCII term: enforce same-sentence proximity for modifier compounds (lightweight/hierarchical memory),
+  // and full title+abstract coverage for general multi-word terms like "agent memory".
+  const stop = new Set(['a', 'an', 'the', 'of', 'for', 'in', 'on', 'to', 'with', 'via', 'and', 'or', 'system', 'systems', 'driven', 'based', 'management'])
+  const words = cleanTerm.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 2 && !stop.has(w))
+  if (!words.length) return true
+  const lightMem = words.includes('lightweight') && words.some(w => w.startsWith('memor'))
+  const hierMem = words.some(w => w.startsWith('hierarch')) && words.some(w => w.startsWith('memor'))
+  const matchWord = (text: string, w: string) => {
+    const stem = w.length > 5 ? w.slice(0, 5) : w
+    const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const re = w.length <= 4 ? new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'i') : new RegExp(`(?<![a-z0-9])${escaped}\\w*`, 'i')
+    return re.test(text)
+  }
+  if (lightMem || hierMem) {
+    return sentences.some(sent => (!lightMem || LIGHT_MEM_PROXIMITY.test(sent)) && words.every(w => matchWord(sent, w)))
+  }
+  return words.every(w => matchWord(source, w))
+}
+
 /**
  * Honest explanation when the visual audit canvas has no rendered page crop to display.
  * Distinguishes: failed image load, missing local PDF, vision service unavailable,

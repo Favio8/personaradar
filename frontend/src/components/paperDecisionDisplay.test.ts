@@ -8,6 +8,7 @@ import {
   formatDecisionModels,
   formatEvidenceLocator,
   isSameProse,
+  isTermGroundedInAbstract,
   parseEvidenceReading,
   parseRecommendationReason,
   primaryVisualEvidence,
@@ -207,5 +208,24 @@ describe('parseRecommendationReason & visualAuditEmptyReason', () => {
     expect(trail[1].label).toBe('图表视觉核查')
     expect(trail[1].shortLabel).toBe('图表未确认')
     expect(trail[1].detail).toContain('第 4、6 页')
+  })
+
+  it('deterministically flags ungrounded historical direction terms against abstract', () => {
+    const ragTutorAbstract = 'This paper presents RAG-Tutor, a Retrieval-Augmented Generation (RAG) chatbot for MOOCs evaluated on 196 questions.'
+    expect(isTermGroundedInAbstract('遗忘机制', 'RAG-Tutor for MOOCs', ragTutorAbstract)).toBe(false)
+    expect(isTermGroundedInAbstract('分层记忆管理', 'RAG-Tutor for MOOCs', ragTutorAbstract)).toBe(false)
+    expect(isTermGroundedInAbstract('轻量级记忆', 'RAG-Tutor for MOOCs', ragTutorAbstract)).toBe(false)
+    expect(isTermGroundedInAbstract('检索增强生成', 'RAG-Tutor for MOOCs', ragTutorAbstract)).toBe(true)
+
+    const evacuationAbstract = 'A lightweight Commander agent observes traffic. The LLM Commander improves evacuation to 82.5% with episodic memory.'
+    expect(isTermGroundedInAbstract('轻量级记忆', 'Evacuation via Episodic Memory', evacuationAbstract)).toBe(false)
+    expect(isTermGroundedInAbstract('分层记忆管理', 'Evacuation via Episodic Memory', evacuationAbstract)).toBe(false)
+    expect(isTermGroundedInAbstract('agent memory', 'Evacuation via Episodic Memory', evacuationAbstract)).toBe(true)
+
+    const emmaAbstract = 'LLM-based conversational agents need long-term conversational interactions and prevent emotional decay during memory consolidation.'
+    expect(isTermGroundedInAbstract('长上下文对话Agent', 'EMMA', emmaAbstract)).toBe(true)
+    expect(isTermGroundedInAbstract('遗忘机制', 'EMMA', emmaAbstract)).toBe(true)
+    // Unrecognized free-form Chinese topic_fit phrases stay unmarked (no false positives).
+    expect(isTermGroundedInAbstract('RAG 在教育/聊天系统中的应用', 'RAG-Tutor for MOOCs', ragTutorAbstract)).toBe(true)
   })
 })

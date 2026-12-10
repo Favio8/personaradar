@@ -3,7 +3,7 @@ import { CheckOutlined } from '@ant-design/icons'
 import { resolveApiUrl } from '../../desktopBridge'
 import type { PortalRecommendation } from '../../types'
 import { DisclosureChevron } from '../DisclosureChevron'
-import { formatEvidenceLocator, readableMethod, visualReviewStageLabel } from '../paperDecisionDisplay'
+import { formatEvidenceLocator, isTermGroundedInAbstract, readableMethod, visualReviewStageLabel } from '../paperDecisionDisplay'
 import type { RecommendationFeed, ReceiptView } from './useRecommendationFeed'
 
 /** PDF crop of the inspected table. Hidden when the image cannot be rendered. */
@@ -50,7 +50,11 @@ export function PaperDetails({ item, feed, className, showTopicFit }: { item: Po
       <summary><DisclosureChevron /><span>方法、结果与原文定位</span>
         {decision.evidence.length > 0 && <span className="feed-muted">{decision.evidence.length} 处定位</span>}</summary>
       {showTopicFit && decision.topic_fit.length > 0 && <><h4>课题结合点</h4>
-        <div className="feed-tags">{decision.topic_fit.map((topic, index) => <span key={index}>{topic}</span>)}</div></>}
+        <div className="feed-tags">{decision.topic_fit.map((topic, index) => {
+          const grounded = isTermGroundedInAbstract(topic, item.paper.title, item.paper.abstract)
+          return <span key={index} className={grounded ? undefined : 'feed-tag-ungrounded'} data-ungrounded={grounded ? undefined : 'true'}
+            title={grounded ? undefined : '该术语未在论文摘要中找到直接依据'}>{topic}{grounded ? '' : ' · 摘要未见'}</span>
+        })}</div></>}
       {methodText && <><h4>关键方法</h4><p>{methodText}</p></>}
       {decision.key_results.length > 0 && <><h4>关键实验结果</h4>
         <ul>{decision.key_results.map((result, index) => <li key={index}>{result}</li>)}</ul></>}
@@ -71,7 +75,11 @@ export function PaperDetails({ item, feed, className, showTopicFit }: { item: Po
       {item.direction_evidence.map(hit => <div key={hit.direction_id} className="feed-direction-hit">
         <strong>{hit.direction_name}{hit.version_no != null ? ` · v${hit.version_no}` : ''}</strong>
         <p>{hit.reason}</p>
-        {hit.hit_concepts.length > 0 && <div className="feed-tags">{hit.hit_concepts.map(concept => <span key={concept}>{concept}</span>)}</div>}
+        {hit.hit_concepts.length > 0 && <div className="feed-tags">{hit.hit_concepts.map(concept => {
+          const grounded = isTermGroundedInAbstract(concept, item.paper.title, item.paper.abstract)
+          return <span key={concept} className={grounded ? undefined : 'feed-tag-ungrounded'} data-ungrounded={grounded ? undefined : 'true'}
+            title={grounded ? undefined : '该术语未在论文摘要中找到直接依据'}>{concept}{grounded ? '' : ' · 摘要未见'}</span>
+        })}</div>}
       </div>)}
     </details>}
     {snapshot && <details className="feed-details">
