@@ -373,6 +373,7 @@ def compose_recommendation_reason(
         raw_detail = sanitize_numeric_sentences(
             raw_detail, title=title, abstract=abstract, allow_verbatim_fallback=False
         )
+        raw_detail = repair_polarity_flips(raw_detail, title=title, abstract=abstract)
     detail_sentences: list[str] = []
     for s in _split_sentences(raw_detail):
         if _is_leaky_sentence(s):

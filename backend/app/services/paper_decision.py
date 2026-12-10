@@ -471,19 +471,28 @@ def evaluate_paper_decision(
         )
     all_direction_terms = list(dict.fromkeys(all_direction_terms))
     source_has_cjk = bool(re.search(r"[\u3400-\u9fff]", f"{paper.title}\n{paper.abstract}"))
-    if all_direction_terms and not source_has_cjk:
-        missing_cjk = [
-            t
-            for t in all_direction_terms
-            if re.search(r"[\u3400-\u9fff]", t)
-            and not is_term_checkable(t, term_aliases=all_term_aliases)
-        ]
-        if missing_cjk and hasattr(llm, "translate_direction_terms"):
+    if all_direction_terms and not source_has_cjk and hasattr(llm, "translate_direction_terms"):
+        for entry in confirmed_directions or []:
+            entry_terms = concise_direction_terms(
+                list(entry.get("keywords") or []),
+                list(entry.get("methods") or []),
+                list(entry.get("tasks") or []),
+            )
+            missing_cjk = [
+                t
+                for t in entry_terms
+                if re.search(r"[\u3400-\u9fff]", t)
+                and not is_term_checkable(t, term_aliases=all_term_aliases)
+            ]
+            if not missing_cjk:
+                continue
             try:
                 translated = llm.translate_direction_terms(
                     missing_cjk,
-                    direction_name=str((confirmed_directions or [{}])[0].get("name") or ""),
-                    direction_overview=" ".join(direction_ctx_parts)[:240],
+                    direction_name=str(entry.get("name") or ""),
+                    direction_overview=str(
+                        entry.get("overview") or entry.get("matching_summary") or ""
+                    ),
                 )
                 if isinstance(translated, dict):
                     all_term_aliases.update(translated)

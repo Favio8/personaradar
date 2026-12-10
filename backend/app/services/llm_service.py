@@ -1831,15 +1831,22 @@ class LlmService:
         if not clean_terms:
             return {}
         model_tag = self.model_in_use() if hasattr(self, "_settings") else ""
-        cache_key = (model_tag, direction_name.strip(), tuple(clean_terms))
-        cache: dict[tuple[str, str, tuple[str, ...]], dict[str, list[str]]] = getattr(
+        dir_key = direction_name.strip()
+        cache: dict[tuple[str, str, str], list[str]] = getattr(
             type(self), "_term_alias_cache", {}
         )
         if not hasattr(type(self), "_term_alias_cache"):
             type(self)._term_alias_cache = cache  # type: ignore[attr-defined]
-        cached = cache.get(cache_key)
-        if cached is not None:
-            return {k: list(v) for k, v in cached.items()}
+        result: dict[str, list[str]] = {}
+        missing_terms: list[str] = []
+        for term in clean_terms:
+            cached = cache.get((model_tag, dir_key, term))
+            if cached is not None:
+                result[term] = list(cached)
+            else:
+                missing_terms.append(term)
+        if not missing_terms:
+            return result
 
         schema = {
             "type": "object",
@@ -1847,11 +1854,11 @@ class LlmService:
                 "items": {
                     "type": "array",
                     "minItems": 1,
-                    "maxItems": len(clean_terms),
+                    "maxItems": len(missing_terms),
                     "items": {
                         "type": "object",
                         "properties": {
-                            "term": {"type": "string", "enum": clean_terms},
+                            "term": {"type": "string", "enum": missing_terms},
                             "aliases": {
                                 "type": "array",
                                 "minItems": 1,
@@ -1868,9 +1875,9 @@ class LlmService:
             "additionalProperties": False,
         }
         payload = {
-            "direction_name": direction_name.strip(),
+            "direction_name": dir_key,
             "direction_overview": direction_overview.strip()[:240],
-            "terms": clean_terms,
+            "terms": missing_terms,
         }
         system_prompt = (
             "你是学术双语术语专家。请将 terms 中每个中文科研术语翻译为英文学术论文摘要中"
@@ -1884,7 +1891,7 @@ class LlmService:
             '3. 返回 JSON：{"items": [{"term": "原中文术语", '
             '"aliases": ["english term 1", ...]}]}。'
         )
-        result: dict[str, list[str]] = {}
+        translated: dict[str, list[str]] = {}
         for attempt in range(2):
             try:
                 raw = self._json_completion(
@@ -1902,7 +1909,7 @@ class LlmService:
                         continue
                     term = str(entry.get("term") or "").strip()
                     vals = entry.get("aliases")
-                    if term not in clean_terms or not isinstance(vals, list):
+                    if term not in missing_terms or not isinstance(vals, list):
                         continue
                     valid = [
                         str(v).strip()
@@ -1911,10 +1918,10 @@ class LlmService:
                         and is_valid_english_alias(str(v), source_cjk_term=term)
                     ][:3]
                     if valid:
-                        result[term] = list(dict.fromkeys(valid))
+                        translated[term] = list(dict.fromkeys(valid))
             elif isinstance(raw, dict):
                 # Fallback if attempt 2 without schema returned {term: [aliases]}.
-                for term in clean_terms:
+                for term in missing_terms:
                     vals = raw.get(term)
                     if not isinstance(vals, list):
                         continue
@@ -1925,13 +1932,15 @@ class LlmService:
                         and is_valid_english_alias(str(v), source_cjk_term=term)
                     ][:3]
                     if valid:
-                        result[term] = list(dict.fromkeys(valid))
-            if result:
+                        translated[term] = list(dict.fromkeys(valid))
+            if translated:
                 break
-        if result:
-            if len(cache) >= 256:
+        if translated:
+            if len(cache) >= 2048:
                 cache.clear()
-            cache[cache_key] = {k: list(v) for k, v in result.items()}
+            for term, aliases in translated.items():
+                cache[(model_tag, dir_key, term)] = list(aliases)
+                result[term] = list(aliases)
         return result
 
     def _summarize_candidate(

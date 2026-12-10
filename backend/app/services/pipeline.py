@@ -1619,6 +1619,39 @@ class PipelineService:
             record.doi = paper.doi
         return record
 
+    def _resolve_direction_aliases(
+        self,
+        direction: DirectionContext,
+        title: str,
+        abstract: str,
+    ) -> dict[str, list[str]]:
+        """Merge persisted term_aliases with cached offline translations for unmapped CJK terms."""
+        from app.services.text_grounding import concise_direction_terms, is_term_checkable
+
+        aliases: dict[str, list[str]] = {
+            k: list(v) for k, v in (direction.term_aliases or {}).items() if v
+        }
+        if re.search(r"[\u3400-\u9fff]", f"{title}\n{abstract}"):
+            return aliases
+        terms = concise_direction_terms(direction.keywords, direction.methods, direction.tasks)
+        unmapped_cjk = [
+            t
+            for t in terms
+            if re.search(r"[\u3400-\u9fff]", t) and not is_term_checkable(t, term_aliases=aliases)
+        ]
+        if unmapped_cjk and hasattr(self._llm, "translate_direction_terms"):
+            try:
+                translated = self._llm.translate_direction_terms(
+                    unmapped_cjk,
+                    direction_name=direction.name or "",
+                    direction_overview=direction.overview or direction.matching_summary,
+                )
+                if isinstance(translated, dict):
+                    aliases.update(translated)
+            except Exception:  # noqa: BLE001 - conservative fallback when translator unavailable
+                pass
+        return aliases
+
     def _persist_analysis(
         self,
         paper: Paper,
@@ -1655,9 +1688,12 @@ class PipelineService:
             for term in concise_direction_terms(d.keywords, d.methods, d.tasks)
         ]
         all_ctx_aliases: dict[str, list[str]] = {}
+        resolved_by_dir: dict[tuple[int, int], dict[str, list[str]]] = {}
         for ctx in contexts or []:
             for d in ctx.directions:
-                all_ctx_aliases.update(d.term_aliases or {})
+                resolved = self._resolve_direction_aliases(d, paper.title, paper.abstract)
+                resolved_by_dir[(d.direction_id, d.version_id)] = resolved
+                all_ctx_aliases.update(resolved)
         clean_summary_zh = ensure_paper_summary(
             analysis.summary_zh,
             title=paper.title,
@@ -1788,7 +1824,13 @@ class PipelineService:
                                 *best_direction.tasks,
                             ]
                         ),
-                        term_aliases=best_direction.term_aliases or None,
+                        term_aliases=(
+                            resolved_by_dir.get(
+                                (best_direction.direction_id, best_direction.version_id)
+                            )
+                            or best_direction.term_aliases
+                            or None
+                        ),
                         paper_method=clean_method,
                     )
                 else:

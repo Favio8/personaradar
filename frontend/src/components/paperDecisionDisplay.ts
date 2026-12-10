@@ -95,7 +95,9 @@ export function deduplicateReasonAgainstSummary(
   const stripDupSentences = (segment: string): string => {
     const clean = segment.trim()
     if (!clean || !normSummary) return clean
-    if (isSameProse(clean, summary)) return ''
+    const normClean = normalizeProse(clean)
+    if (!normClean) return ''
+    if (normClean === normSummary || (normClean.length >= 12 && normSummary.includes(normClean))) return ''
     const kept = splitProseSentences(clean).filter(sentence => {
       const normSent = normalizeProse(sentence)
       return !normSent || normSent.length < 12 || !normSummary.includes(normSent)

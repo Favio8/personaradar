@@ -250,5 +250,13 @@ describe('parseRecommendationReason & visualAuditEmptyReason', () => {
     // Unsplit reason starting with summary sentence + "摘要未命中..." must still strip the summary.
     const noMatchReason = `${summary}摘要未命中『面向大模型的知识库与记忆系统构建』方向的核心术语。`
     expect(deduplicateReasonAgainstSummary(noMatchReason, summary).text).toBe('摘要未命中『面向大模型的知识库与记忆系统构建』方向的核心术语。')
+
+    // Unsplit reason that is LONGER than a short summary (contains summary + distinct match sentence)
+    // must strip ONLY the duplicated summary sentence and keep the distinct match sentence.
+    const shortSummary = '本文提出了一种分层记忆框架，显著降低了长上下文推理延迟。'
+    const longerUnsplitReason = `${shortSummary}该研究在分层记忆和长上下文方面与你的方向高度匹配。`
+    expect(deduplicateReasonAgainstSummary(longerUnsplitReason, shortSummary).text).toBe(
+      '该研究在分层记忆和长上下文方面与你的方向高度匹配。',
+    )
   })
 })

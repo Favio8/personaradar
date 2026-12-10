@@ -717,3 +717,77 @@ def test_domain_agnostic_term_grounding_rejects_bogus_quotes_and_verifies_via_al
     assert not is_valid_english_alias("deep learning", source_cjk_term="扩散模型")
     assert is_valid_english_alias("optical flow estimation", source_cjk_term="光流估计")
     assert is_valid_english_alias("SNN", source_cjk_term="脉冲神经网络")
+
+
+def test_compose_recommendation_reason_repairs_polarity_flip_in_detail() -> None:
+    """Bug C regression: polarity flip in match_detail must also be repaired."""
+    from app.services.recommendation_text import compose_recommendation_reason
+
+    reason = compose_recommendation_reason(
+        paper_summary="该论文提出场景引导的偏好记忆检索框架。",
+        match_detail="该论文通过场景引导机制优化跨场景匹配率，与你的方向直接相关。",
+        direction_name=USER_DIRECTION_NAME,
+        hit_concepts=["记忆增强生成"],
+        direction_terms=USER_DIRECTION_KEYWORDS,
+        title=PREF_SCENE_TITLE,
+        abstract=PREF_SCENE_ABSTRACT,
+    )
+    assert "跨场景匹配率" not in reason
+    assert "不匹配率" in reason
+
+
+def test_pipeline_resolves_translated_aliases_for_unpersisted_cjk_direction() -> None:
+    """Bug A regression: PipelineService._store_analysis must not wipe non-memory CJK hits."""
+    from unittest.mock import MagicMock
+
+    from app.schemas.llm import DirectionContext
+    from app.services.pipeline import PipelineService
+
+    pipeline = object.__new__(PipelineService)
+    fake_llm = MagicMock()
+    fake_llm.translate_direction_terms.return_value = {
+        "脉冲神经网络": ["spiking neural network", "SNN"],
+        "事件流去噪": ["event stream denoising"],
+    }
+    pipeline._llm = fake_llm
+    direction = DirectionContext(
+        direction_id=1,
+        version_id=1,
+        version_no=1,
+        name="事件相机与神经形态视觉",
+        overview="研究事件流去噪与脉冲神经网络。",
+        keywords=["脉冲神经网络", "事件流去噪"],
+        term_aliases={},
+    )
+    resolved = pipeline._resolve_direction_aliases(
+        direction,
+        "Neuromorphic Vision with Spiking Neural Networks",
+        "We design an SNN architecture to denoise asynchronous event streams.",
+    )
+    assert "事件流去噪" in resolved
+    assert "脉冲神经网络" in resolved
+    fake_llm.translate_direction_terms.assert_called_once()
+
+    # Verify LlmService.translate_direction_terms caches per (model, direction_name, term)
+    # so subset calls from pipeline/critic reuse the cache with zero extra LLM invocations.
+    from app.services.llm_service import LlmService
+
+    svc = object.__new__(LlmService)
+    svc._settings = MagicMock(openai_max_tokens=1024)
+    svc.model_in_use = MagicMock(return_value="test-cache-model")
+    svc._json_completion = MagicMock(
+        return_value={
+            "items": [
+                {"term": "脉冲神经网络", "aliases": ["spiking neural network", "SNN"]},
+                {"term": "事件流去噪", "aliases": ["event stream denoising"]},
+            ]
+        }
+    )
+    first = svc.translate_direction_terms(
+        ["脉冲神经网络", "事件流去噪"], direction_name="事件相机缓存测试"
+    )
+    second = svc.translate_direction_terms(["事件流去噪"], direction_name="事件相机缓存测试")
+    assert first["事件流去噪"] == ["event stream denoising"]
+    assert second == {"事件流去噪": ["event stream denoising"]}
+    assert svc._json_completion.call_count == 1
+
