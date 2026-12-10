@@ -49,10 +49,10 @@ import { AddPaperToDirectionModal, PaperReviewDrawer } from '../components/Paper
 import { EvidenceAuditDrawer, EvidenceStrip } from '../components/EvidenceShowcase'
 import {
   decisionTierMeta,
+  deduplicateReasonAgainstSummary,
   formatDecisionModels,
   formatEvidenceLocator,
   isSameProse,
-  parseRecommendationReason,
   readableMethod,
   SOURCE_DISPLAY_NAMES,
   visualReviewStageLabel,
@@ -649,17 +649,9 @@ export default function PortalPapersPage({
               const reason = incomplete ? zoteroReasonText('readback_mismatch') : zoteroReasonText(receipt?.error_code, receipt?.error_message)
               const mustRead = decision?.tier === 'must_read'
               const readReason = decision?.must_read_reason?.trim()
-              const distinctReadReason = isSameProse(readReason, item.reason) ? '' : readReason
               const summaryText = decision?.summary_zh || item.paper.summary_zh || item.paper.abstract
-              const parsedReason = parseRecommendationReason(item.reason)
-              const formattedReason = [
-                parsedReason.paperPart && !isSameProse(parsedReason.paperPart, summaryText) ? parsedReason.paperPart : '',
-                parsedReason.matchPart && !isSameProse(parsedReason.matchPart, summaryText)
-                  ? (parsedReason.direction && !parsedReason.matchPart.includes(parsedReason.direction)
-                    ? `与你的『${parsedReason.direction}』相关：${parsedReason.matchPart}`
-                    : parsedReason.matchPart)
-                  : '',
-              ].filter(Boolean).join(' ') || item.reason
+              const distinctReadReason = readReason && !isSameProse(readReason, item.reason) && !isSameProse(readReason, summaryText) ? readReason : ''
+              const formattedReason = deduplicateReasonAgainstSummary(item.reason, summaryText).text
               const directionEvidence = Boolean(item.direction_evidence?.length) && <Collapse size="small" ghost items={[{
                 key: 'directions', label: '查看方向与版本依据', children: item.direction_evidence?.map(hit => <div key={hit.direction_id}>
                   <Space wrap><Typography.Text strong>{hit.direction_name}</Typography.Text>

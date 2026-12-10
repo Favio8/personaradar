@@ -46,20 +46,71 @@ export function parseRecommendationReason(reason: string | null | undefined): Pa
     return { paperPart: '', matchPart: legacy[2].trim(), direction: legacy[1].trim() }
   }
 
-  const split = /^(.+?[。！？!?.])\s*([与和]你的[『「]([^』」]+)[』」].+)$/.exec(clean)
+  const split = /^(.+?[。！？!?.])\s*((?:[与和]你的[『「]([^』」]+)[』」]|摘要未命中[『「]([^』」]+)[』」]).+)$/.exec(clean)
   if (split) {
-    return { paperPart: split[1].trim(), matchPart: split[2].trim(), direction: split[3].trim() }
+    return { paperPart: split[1].trim(), matchPart: split[2].trim(), direction: (split[3] ?? split[4] ?? '').trim() }
   }
 
   return { paperPart: '', matchPart: clean, direction: '' }
 }
 
-/** True when two prose snippets convey the exact same text modulo whitespace/punctuation. */
+function normalizeProse(value: string | null | undefined): string {
+  return (value ?? '').replace(/[\s。！？!?.,，；;：:、"'“”‘’()（）]+/g, '').toLowerCase()
+}
+
+function splitProseSentences(value: string): string[] {
+  return value
+    .trim()
+    .split(/(?<=[。！？!?；;])\s*|(?<=\.)\s+(?=[A-Z0-9\u4e00-\u9fff])/)
+    .map(part => part.trim())
+    .filter(Boolean)
+}
+
+/** True when two prose snippets convey the same text (exact or >=12-char substring overlap). */
 export function isSameProse(a: string | null | undefined, b: string | null | undefined): boolean {
-  const norm = (value: string | null | undefined) => (value ?? '').replace(/[\s。！？!?.,，；;：:]/g, '').toLowerCase()
-  const left = norm(a)
-  const right = norm(b)
-  return Boolean(left && right && left === right)
+  const left = normalizeProse(a)
+  const right = normalizeProse(b)
+  if (!left || !right) return false
+  if (left === right) return true
+  const shorter = left.length <= right.length ? left : right
+  const longer = left.length <= right.length ? right : left
+  return shorter.length >= 12 && longer.includes(shorter)
+}
+
+export interface DeduplicatedReason extends ParsedRecommendationReason {
+  /** Combined distinct reason text with any prose already shown in summary removed. */
+  text: string
+}
+
+/**
+ * Deterministically strip any sentences or prefixes from ``reason`` that duplicate ``summary``,
+ * preventing historical or generated cards from showing the same paragraph twice.
+ */
+export function deduplicateReasonAgainstSummary(
+  reason: string | null | undefined,
+  summary: string | null | undefined,
+): DeduplicatedReason {
+  const parsed = parseRecommendationReason(reason)
+  const normSummary = normalizeProse(summary)
+  const stripDupSentences = (segment: string): string => {
+    const clean = segment.trim()
+    if (!clean || !normSummary) return clean
+    if (isSameProse(clean, summary)) return ''
+    const kept = splitProseSentences(clean).filter(sentence => {
+      const normSent = normalizeProse(sentence)
+      return !normSent || normSent.length < 12 || !normSummary.includes(normSent)
+    })
+    return kept.join('').trim()
+  }
+  const paperPart = stripDupSentences(parsed.paperPart)
+  const matchPart = stripDupSentences(parsed.matchPart)
+  const formattedMatch = matchPart
+    ? (parsed.direction && !matchPart.includes(parsed.direction)
+      ? `与你的『${parsed.direction}』相关：${matchPart}`
+      : matchPart)
+    : ''
+  const text = [paperPart, formattedMatch].filter(Boolean).join(' ').trim()
+  return { paperPart, matchPart, direction: parsed.direction, text }
 }
 
 const TERM_GROUNDING_RULES: ReadonlyArray<{ label: string; groups: ReadonlyArray<ReadonlyArray<RegExp>>; lightMem?: boolean }> = [

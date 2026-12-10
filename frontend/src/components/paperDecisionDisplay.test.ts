@@ -4,6 +4,7 @@ import {
   buildDecisionTrail,
   buildRunScanInit,
   decisionTierMeta,
+  deduplicateReasonAgainstSummary,
   evidenceImageUrl,
   formatDecisionModels,
   formatEvidenceLocator,
@@ -227,5 +228,27 @@ describe('parseRecommendationReason & visualAuditEmptyReason', () => {
     expect(isTermGroundedInAbstract('遗忘机制', 'EMMA', emmaAbstract)).toBe(true)
     // Unrecognized free-form Chinese topic_fit phrases stay unmarked (no false positives).
     expect(isTermGroundedInAbstract('RAG 在教育/聊天系统中的应用', 'RAG-Tutor for MOOCs', ragTutorAbstract)).toBe(true)
+  })
+
+  it('deterministically strips duplicated summary prose from historical recommendation reasons (id=14)', () => {
+    const summary = '该论文针对以 LLM、VLM、VLA 和 Agentic AI 为代表的大规模智能体系统，构建了一个统一的计算范式体系。论文梳理了计算部署、状态管理与执行协调等方面的权衡演变。'
+    const duplicatedReason = `${summary}与你的『面向大模型的知识库与记忆系统构建』方向仅在大模型记忆机制方面有交集，摘要未涉及该方向的核心术语。`
+    const dedup = deduplicateReasonAgainstSummary(duplicatedReason, summary)
+    expect(dedup.paperPart).toBe('')
+    expect(dedup.matchPart).toBe('与你的『面向大模型的知识库与记忆系统构建』方向仅在大模型记忆机制方面有交集，摘要未涉及该方向的核心术语。')
+    expect(dedup.text).toBe(dedup.matchPart)
+
+    // Partial prefix duplication (first sentence of summary copied into reason) must also be stripped.
+    const partialReason = '该论文针对以 LLM、VLM、VLA 和 Agentic AI 为代表的大规模智能体系统，构建了一个统一的计算范式体系。与你的『面向大模型的知识库与记忆系统构建』方向仅在大模型记忆机制方面有交集。'
+    const partialDedup = deduplicateReasonAgainstSummary(partialReason, summary)
+    expect(partialDedup.paperPart).toBe('')
+    expect(partialDedup.text).toBe('与你的『面向大模型的知识库与记忆系统构建』方向仅在大模型记忆机制方面有交集。')
+
+    // 100% duplicated reason with no distinct match clause must collapse to empty (no double paragraph).
+    expect(deduplicateReasonAgainstSummary(summary, summary).text).toBe('')
+
+    // Unsplit reason starting with summary sentence + "摘要未命中..." must still strip the summary.
+    const noMatchReason = `${summary}摘要未命中『面向大模型的知识库与记忆系统构建』方向的核心术语。`
+    expect(deduplicateReasonAgainstSummary(noMatchReason, summary).text).toBe('摘要未命中『面向大模型的知识库与记忆系统构建』方向的核心术语。')
   })
 })

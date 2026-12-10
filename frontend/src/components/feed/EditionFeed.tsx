@@ -7,7 +7,7 @@ import dayjs from 'dayjs'
 import { api } from '../../api'
 import InkSealMark from '../BrandMark'
 import { useModelReadiness } from '../modelReadiness'
-import { isSameProse, parseRecommendationReason, readableMethod } from '../paperDecisionDisplay'
+import { deduplicateReasonAgainstSummary, isSameProse, readableMethod } from '../paperDecisionDisplay'
 import { safeHttpUrl } from '../safeUrl'
 import { StoryBody, type Story } from '../SubscriptionNews'
 import type { PortalRecommendation } from '../../types'
@@ -104,16 +104,13 @@ function Lede({ item, feed, chrome, kicker, onDismiss }: {
   const links = feed.links(item)
   const receipt = feed.receiptFor(item)
   const readReason = decision?.must_read_reason?.trim()
-  const distinctReadReason = readReason && !isSameProse(readReason, item.reason) ? readReason : ''
   const liked = item.feedback_actions.includes('interested')
   const dismissed = item.feedback_actions.includes('not_relevant')
   const fullSummary = summaryOf(item)
   const [stand, opening] = splitSummary(fullSummary)
-  const parsedReason = parseRecommendationReason(item.reason)
-  const reasonText = [
-    parsedReason.paperPart && !isSameProse(parsedReason.paperPart, fullSummary) ? parsedReason.paperPart : '',
-    parsedReason.matchPart && !isSameProse(parsedReason.matchPart, fullSummary) ? parsedReason.matchPart : '',
-  ].filter(Boolean).join(' ')
+  const dedupReason = deduplicateReasonAgainstSummary(item.reason, fullSummary)
+  const distinctReadReason = readReason && !isSameProse(readReason, item.reason) && !isSameProse(readReason, fullSummary) ? readReason : ''
+  const reasonText = [dedupReason.paperPart, dedupReason.matchPart].filter(Boolean).join(' ')
   const notes = evidence.trail.length
   // Narrative order matches the newspaper mockup: core paper prose first (with drop cap), then key results and why it fits.
   const paragraphs = [

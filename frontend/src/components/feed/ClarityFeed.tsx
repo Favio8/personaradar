@@ -22,7 +22,7 @@ import {
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import type { PortalRecommendation } from '../../types'
-import { isSameProse, parseRecommendationReason, visualAuditEmptyReason } from '../paperDecisionDisplay'
+import { deduplicateReasonAgainstSummary, isSameProse, visualAuditEmptyReason } from '../paperDecisionDisplay'
 import { safeHttpUrl } from '../safeUrl'
 import { StoryBody, type Story } from '../SubscriptionNews'
 import { EvidenceCrop, Pager, PaperDetails, ReceiptNote } from './feedParts'
@@ -147,11 +147,11 @@ function Article({ item, feed }: { item: PortalRecommendation; feed: Recommendat
   const links = feed.links(item)
   const receipt = feed.receiptFor(item)
   const readReason = decision?.must_read_reason?.trim()
-  const distinctReadReason = readReason && !isSameProse(readReason, item.reason) ? readReason : ''
   const lede = summaryOf(item)
-  const parsedReason = parseRecommendationReason(item.reason)
-  const showPaperReason = Boolean(parsedReason.paperPart && !isSameProse(parsedReason.paperPart, lede))
-  const showMatchReason = Boolean(parsedReason.matchPart && !isSameProse(parsedReason.matchPart, lede))
+  const dedupReason = deduplicateReasonAgainstSummary(item.reason, lede)
+  const distinctReadReason = readReason && !isSameProse(readReason, item.reason) && !isSameProse(readReason, lede) ? readReason : ''
+  const showPaperReason = Boolean(dedupReason.paperPart)
+  const showMatchReason = Boolean(dedupReason.matchPart)
   const tags = [...new Set([...(item.paper.keywords ?? []), ...item.paper.categories])].slice(0, 6)
   return <article className="fc-article" aria-label="论文详情" key={item.id}>
     <div className="fc-kicker">
@@ -168,10 +168,10 @@ function Article({ item, feed }: { item: PortalRecommendation; feed: Recommendat
     {(showPaperReason || showMatchReason || distinctReadReason || decision?.topic_fit.length) && <div className="fc-why">
       <strong>为什么推荐</strong>
       <div>
-        {showPaperReason && <p>{parsedReason.paperPart}</p>}
+        {showPaperReason && <p>{dedupReason.paperPart}</p>}
         {showMatchReason && <p>
-          {parsedReason.direction && !parsedReason.matchPart.includes(parsedReason.direction) && <span>方向「{parsedReason.direction}」：</span>}
-          {parsedReason.matchPart}
+          {dedupReason.direction && !dedupReason.matchPart.includes(dedupReason.direction) && <span>方向「{dedupReason.direction}」：</span>}
+          {dedupReason.matchPart}
         </p>}
         {distinctReadReason && <p>{distinctReadReason}</p>}
         {!!decision?.topic_fit.length && <div className="feed-tags">{decision.topic_fit.map((topic, index) => <span key={index}>{topic}</span>)}</div>}
