@@ -103,3 +103,50 @@ def test_rss_service_accepts_empty_feed(monkeypatch: Any) -> None:
     monkeypatch.setattr(httpx, "get", lambda *args, **kwargs: response)
 
     assert ArxivRssService().fetch(["cs.CV"]) == []
+
+
+def test_arxiv_search_skips_non_ascii_terms_and_sanitizes_leading_hyphen(monkeypatch) -> None:
+    client = Mock()
+    client._session.headers = {}
+    client.results.return_value = []
+    monkeypatch.setattr("app.services.arxiv_service.arxiv.Client", Mock(return_value=client))
+
+    # Pure Chinese queries must not fire invalid requests to export.arxiv.org (which returned HTTP 403).
+    assert ArxivService().search(["面向大模型的知识库与记忆系统构建", "轻量级记忆"], 5) == []
+    client.results.assert_not_called()
+
+    # Leading hyphens inside LLM-generated phrases must be sanitized.
+    ArxivService().search(["LLM -memory-augmented"], 5)
+    query = client.results.call_args.args[0].query
+    assert "-memory-augmented" not in query
+    assert "LLM memory-augmented" in query
+
+
+def test_arxiv_search_retries_transient_http_429_and_preserves_status(monkeypatch) -> None:
+    import arxiv
+    import pytest
+
+    sleeps: list[float] = []
+    monkeypatch.setattr("app.services.arxiv_service.time.sleep", sleeps.append)
+
+    client = Mock()
+    client._session.headers = {}
+    attempts = {"n": 0}
+
+    def fake_results(_search):
+        attempts["n"] += 1
+        if attempts["n"] < 2:
+            raise arxiv.HTTPError("https://export.arxiv.org/api/query", 1, 429)
+        return []
+
+    client.results.side_effect = fake_results
+    monkeypatch.setattr("app.services.arxiv_service.arxiv.Client", Mock(return_value=client))
+
+    assert ArxivService().search(["LLM memory"], 5) == []
+    assert attempts["n"] == 2
+    assert sleeps and sleeps[0] >= 1.5
+
+    # Persistent HTTP 403 does not retry pointlessly and preserves HTTP status in error.
+    client.results.side_effect = arxiv.HTTPError("https://export.arxiv.org/api/query", 1, 403)
+    with pytest.raises(RuntimeError, match="HTTP 403"):
+        ArxivService().search(["LLM memory"], 5)

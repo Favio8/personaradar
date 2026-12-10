@@ -27,6 +27,7 @@ interface ScanPhase {
   status: string; progress?: number; retrieval_note?: string; candidates?: number; published?: number; source_failures?: number; error?: string
   stage?: 'discovering' | 'matching' | 'reviewing' | 'publishing'; matched?: number; reviewed?: number; eligible?: number
   failed_sources?: string[]
+  source_failure_details?: Record<string, { code?: string; message?: string }>
   first_candidate_seconds?: number | null
   previews?: { id: number; title: string; abstract: string; url: string }[]
   performance?: { discovery_seconds: number; match_seconds: number; review_seconds: number; analysis_cache_hits: number; previously_pushed: number }
@@ -202,7 +203,11 @@ function ScanTaskBar({ scan, history, actions }: { scan: Scan; history?: boolean
     </div>}
     {expanded && !!papers.failed_sources?.length && <div className="ink-scan-notes">
       <span>可重试来源</span>
-      {papers.failed_sources.map(source => <Tag key={source}>{SOURCE_DISPLAY_NAMES[source] ?? source}</Tag>)}
+      {papers.failed_sources.map(source => {
+        const label = SOURCE_DISPLAY_NAMES[source] ?? source
+        const detail = papers.source_failure_details?.[source]?.message
+        return <Tag key={source} title={detail}>{detail ? `${label}：${detail}` : label}</Tag>
+      })}
     </div>}
     {running && papers.stage && <div className="ink-scan-notes">
       <span>{scan.status === 'cancel_requested' ? '正在结束当前步骤'

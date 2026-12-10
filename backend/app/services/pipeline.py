@@ -150,8 +150,52 @@ class CandidateDiscovery:
     fallback_reason: str | None = None
     errors: tuple[str, ...] = ()
     failed_sources: tuple[str, ...] = ()
+    source_failure_details: dict[str, dict[str, str]] = field(default_factory=dict)
     screen_scores: dict[str, dict[int, int]] = field(default_factory=dict)
     search_steps: list[dict[str, object]] = field(default_factory=list)
+
+
+def classify_source_failure(
+    source: str, exc: Exception, *, has_api_key: bool = False
+) -> dict[str, str]:
+    """Classify a literature-source failure into a stable code and clear Chinese explanation."""
+    status: int | None = None
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+    else:
+        match = re.search(r"HTTP\s+(\d{3})", str(exc))
+        if match:
+            status = int(match.group(1))
+    if status == 429:
+        if source == "semantic_scholar" and not has_api_key:
+            return {
+                "code": "rate_limited",
+                "message": (
+                    "公共限流（HTTP 429，未配置 API Key 时共享额度易触发，"
+                    "可稍后重试或配置 API Key）"
+                ),
+            }
+        return {"code": "rate_limited", "message": "请求触发限流（HTTP 429），可稍后重试"}
+    if status in (401, 403):
+        if source == "semantic_scholar" and not has_api_key:
+            return {
+                "code": "auth_required",
+                "message": f"访问受限（HTTP {status}），可能需要配置 Semantic Scholar API Key",
+            }
+        return {
+            "code": "forbidden",
+            "message": f"来源拒绝访问（HTTP {status}），请检查网络或代理出口",
+        }
+    if status is not None and 500 <= status < 600:
+        return {
+            "code": "upstream_error",
+            "message": f"来源服务暂不可用（HTTP {status}），可稍后重试",
+        }
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return {"code": "timeout", "message": "请求超时，请检查网络连接或系统代理"}
+    if isinstance(exc, (httpx.TransportError, OSError)):
+        return {"code": "network", "message": "网络连接失败，请检查系统代理或网络设置"}
+    return {"code": "upstream_error", "message": f"检索异常（{type(exc).__name__}），可稍后重试"}
 
 
 def scan_direction_context(context: MemberContext, direction_ids: set[int] | None) -> MemberContext:
@@ -940,6 +984,7 @@ class PipelineService:
         )
         steps: list[dict[str, object]] = []
         failed: list[str] = []
+        failure_details: dict[str, dict[str, str]] = {}
         errors: list[str] = []
         sources: list[str] = []
         terms = list(plan.queries)
@@ -965,8 +1010,14 @@ class PipelineService:
                 return self._goal_source(source).search_window(query, cutoff, max_results=limit)
             except (httpx.HTTPError, OSError, RuntimeError, TimeoutError, ValueError) as exc:
                 failed.append(source)
+                has_key = bool(
+                    source == "semantic_scholar"
+                    and self._settings.semantic_scholar_api_key.get_secret_value().strip()
+                )
+                detail = classify_source_failure(source, exc, has_api_key=has_key)
+                failure_details[source] = detail
                 errors.append(f"{source}: {type(exc).__name__}")
-                step.update(failed=True, outcome="failed")
+                step.update(failed=True, outcome="failed", failure_reason=detail["message"])
                 return []
 
         def screen(
@@ -1061,7 +1112,9 @@ class PipelineService:
             candidates=selected, source="goal_plan:" + ",".join(dict.fromkeys(sources)),
             terms=list(dict.fromkeys(terms)), categories=[], screened_count=count,
             screen_scores=scores, errors=tuple(errors + screen_errors),
-            failed_sources=tuple(dict.fromkeys(failed)), search_steps=steps,
+            failed_sources=tuple(dict.fromkeys(failed)),
+            source_failure_details=failure_details,
+            search_steps=steps,
         )
 
     def _discover_from_goal_plan(
@@ -1079,10 +1132,11 @@ class PipelineService:
         hits: list[PaperCandidate] = []
         errors: list[str] = []
         failed_sources: set[str] = set()
+        failure_details: dict[str, dict[str, str]] = {}
         executed_sources: list[str] = []
         rss_categories: list[str] = []
         rss_papers: list[PaperCandidate] = []
-        fallback_reason = None
+        fallback_notes: list[str] = []
         sources = list(retry_sources or goal_plan.sources)
         for index, name in enumerate(sources):
             self._check_cancelled()
@@ -1093,6 +1147,7 @@ class PipelineService:
             executed_sources.append(name)
             if name in {"arxiv", "arxiv_rss"}:
                 papers = []
+                arxiv_failed = False
                 if name == "arxiv":
                     try:
                         papers = self._arxiv.search(
@@ -1107,14 +1162,23 @@ class PipelineService:
                                 relaxed=True,
                             )
                     except (httpx.HTTPError, OSError, RuntimeError, TimeoutError) as exc:
+                        arxiv_failed = True
                         errors.append(f"{name}: {exc}")
                         failed_sources.add(name)
+                        failure_details[name] = classify_source_failure(name, exc)
                 hits.extend(from_arxiv_paper(paper) for paper in papers)
                 if name == "arxiv_rss" or (not papers and not retry_sources):
                     if name == "arxiv":
                         if "crossref" not in sources:
                             sources.append("crossref")
-                        fallback_reason = "arXiv 检索无可用结果，已查询 arXiv 公告和 Crossref"
+                        note = (
+                            f"arXiv 检索失败（{failure_details['arxiv']['message']}），"
+                            "已改查 arXiv 公告和 Crossref"
+                            if arxiv_failed and "arxiv" in failure_details
+                            else "arXiv 检索无匹配结果，已查询 arXiv 公告和 Crossref"
+                        )
+                        if note not in fallback_notes:
+                            fallback_notes.append(note)
                         executed_sources.append("arxiv_rss")
                     try:
                         search_context = MemberContext(
@@ -1140,6 +1204,7 @@ class PipelineService:
                     except (ArxivRssError, ValueError, RuntimeError) as exc:
                         errors.append(f"arxiv_rss: {exc}")
                         failed_sources.add("arxiv_rss")
+                        failure_details["arxiv_rss"] = classify_source_failure("arxiv_rss", exc)
                 continue
             provider = self._goal_source(name)
             source_hits = 0
@@ -1154,6 +1219,13 @@ class PipelineService:
                 except (httpx.HTTPError, OSError, RuntimeError, TimeoutError, ValueError) as exc:
                     errors.append(f"{name}: {exc}")
                     failed_sources.add(name)
+                    has_key = bool(
+                        name == "semantic_scholar"
+                        and self._settings.semantic_scholar_api_key.get_secret_value().strip()
+                    )
+                    failure_details[name] = classify_source_failure(
+                        name, exc, has_api_key=has_key
+                    )
                     # Rate limits and authorization failures apply to the entire source.
                     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (
                         401, 403, 429
@@ -1170,8 +1242,15 @@ class PipelineService:
                     if backup not in sources:
                         sources.append(backup)
                         added.append("arXiv" if backup == "arxiv" else "Crossref")
+                s2_msg = failure_details.get("semantic_scholar", {}).get("message")
                 if added:
-                    fallback_reason = f"Semantic Scholar 暂不可用，已改查 {' 和 '.join(added)}"
+                    s2_note = (
+                        f"Semantic Scholar {s2_msg}，已改查 {' 和 '.join(added)}"
+                        if s2_msg
+                        else f"Semantic Scholar 暂不可用，已改查 {' 和 '.join(added)}"
+                    )
+                    if s2_note not in fallback_notes:
+                        fallback_notes.append(s2_note)
         pool = dedupe_by_doi(
             [p for p in hits if published_since(p, cutoff)]
         )
@@ -1186,9 +1265,10 @@ class PipelineService:
             terms=list(goal_plan.queries),
             categories=rss_categories,
             rss_raw_count=len(rss_papers),
-            fallback_reason=fallback_reason,
+            fallback_reason="；".join(fallback_notes) or None,
             errors=tuple(errors + screen_errors),
             failed_sources=tuple(sorted(failed_sources)),
+            source_failure_details=failure_details,
             screen_scores=scores,
             screened_count=count,
         )
@@ -3110,6 +3190,7 @@ class PipelineService:
         errors: list[str] = []
         candidate_sources: set[str] = set()
         failed_sources: set[str] = set()
+        source_failure_details: dict[str, dict[str, str]] = {}
         search_steps: list[dict[str, object]] = []
         selected_categories: list[str] = []
         total_rss_raw = 0
@@ -3198,8 +3279,17 @@ class PipelineService:
                 )
                 search_steps.extend(discovery.search_steps)
                 failed_sources.update(discovery.failed_sources)
+                source_failure_details.update(discovery.source_failure_details)
                 if failed_sources:
-                    progress("discovering", failed_sources=sorted(failed_sources))
+                    progress(
+                        "discovering",
+                        failed_sources=sorted(failed_sources),
+                        **(
+                            {"source_failure_details": dict(source_failure_details)}
+                            if source_failure_details
+                            else {}
+                        ),
+                    )
                 candidates = discovery.candidates
                 workspace_metrics["discovery_seconds"] += round(time.monotonic() - discovered_at, 2)
                 candidate_sources.add(discovery.source)
@@ -3526,6 +3616,11 @@ class PipelineService:
                 "screened_count": total_screened,
                 "fallback_reason": "; ".join(fallback_reasons) or None,
                 "failed_sources": sorted(failed_sources),
+                **(
+                    {"source_failure_details": dict(source_failure_details)}
+                    if source_failure_details
+                    else {}
+                ),
                 **({"search_steps": search_steps} if search_steps else {}),
                 "errors": errors[:20],
                 "paper_errors": paper_errors[:20],

@@ -1,3 +1,4 @@
+import contextlib
 import re
 import time
 from datetime import UTC, datetime
@@ -94,6 +95,7 @@ class ArxivRssService:
                     headers={"User-Agent": self._user_agent},
                     timeout=60.0,
                     follow_redirects=True,
+                    trust_env=True,
                 )
                 response.raise_for_status()
                 last_error = None
@@ -101,7 +103,13 @@ class ArxivRssService:
             except httpx.HTTPError as exc:
                 last_error = exc
                 if attempt < 2:
-                    time.sleep(2 ** attempt)
+                    delay = float(2**attempt)
+                    if isinstance(exc, httpx.HTTPStatusError):
+                        raw_ra = exc.response.headers.get("Retry-After")
+                        if raw_ra:
+                            with contextlib.suppress(ValueError):
+                                delay = max(0.5, min(float(raw_ra.strip()), 15.0))
+                    time.sleep(delay)
         if last_error is not None or response is None:
             raise ArxivRssError(
                 f"arXiv RSS request failed after retries: {last_error}"

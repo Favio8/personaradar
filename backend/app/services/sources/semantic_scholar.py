@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import logging
+import random
 import time
-from contextlib import suppress
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote
 
@@ -15,6 +16,25 @@ logger = logging.getLogger(__name__)
 
 
 _RETRYABLE_STATUSES = {429, 502, 503, 504}
+_MAX_RETRY_AFTER_SECONDS = 15.0
+
+
+def _parse_retry_after(raw: str | None) -> float | None:
+    if not raw or not raw.strip():
+        return None
+    text = raw.strip()
+    try:
+        return max(0.5, min(float(text), _MAX_RETRY_AFTER_SECONDS))
+    except ValueError:
+        pass
+    try:
+        target = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if target.tzinfo is None:
+        target = target.replace(tzinfo=UTC)
+    delta = (target - datetime.now(UTC)).total_seconds()
+    return max(0.5, min(delta, _MAX_RETRY_AFTER_SECONDS))
 
 
 class SemanticScholarSource(PaperSource):
@@ -86,7 +106,7 @@ class SemanticScholarSource(PaperSource):
 
     def lookup(self, identifier: str) -> PaperCandidate | None:
         self._rate_limit()
-        response = httpx.get(
+        response = self._get_with_retry(
             f"{self.base_url}/paper/{quote(identifier, safe=':/')}",
             params={
                 "fields": (
@@ -94,8 +114,6 @@ class SemanticScholarSource(PaperSource):
                     "url,venue,openAccessPdf"
                 )
             },
-            headers=self.headers,
-            timeout=self.timeout,
         )
         if response.status_code == 404:
             return None
@@ -114,11 +132,10 @@ class SemanticScholarSource(PaperSource):
             return paper
         self._rate_limit()
         try:
-            response = httpx.get(
+            response = self._get_with_retry(
                 f"{self.base_url}/paper/{quote(paper_id, safe=':/')}",
                 params={"fields": "citationCount,tldr,authors.authorId"},
-                headers=self.headers,
-                timeout=self.timeout,
+                attempts=2,
             )
         except httpx.HTTPError as exc:
             logger.warning("Semantic Scholar enrich request failed: %s", exc)
@@ -158,19 +175,32 @@ class SemanticScholarSource(PaperSource):
                     params=params,
                     headers=self.headers,
                     timeout=self.timeout,
+                    trust_env=True,
                 )
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_exc = exc
                 if attempt + 1 >= attempts:
                     raise
-                time.sleep(min(3.0, 1.5 * (attempt + 1)))
+                delay = min(12.0, (2**attempt) * 1.5 + random.uniform(0.2, 0.8))
+                time.sleep(delay)
                 continue
             if response.status_code in _RETRYABLE_STATUSES and attempt + 1 < attempts:
-                retry_after = response.headers.get("Retry-After")
-                delay = min(3.0, 1.5 * (attempt + 1))
-                if retry_after:
-                    with suppress(ValueError):
-                        delay = max(0.5, min(float(retry_after), 3.0))
+                headers = getattr(response, "headers", None)
+                retry_after = headers.get("Retry-After") if headers is not None else None
+                parsed_delay = _parse_retry_after(retry_after)
+                delay = (
+                    parsed_delay
+                    if parsed_delay is not None
+                    else min(12.0, (2**attempt) * 1.5 + random.uniform(0.2, 0.8))
+                )
+                logger.warning(
+                    "Semantic Scholar HTTP %s (attempt %d/%d, api_key=%s); retrying in %.1fs",
+                    response.status_code,
+                    attempt + 1,
+                    attempts,
+                    "configured" if self.api_key else "none",
+                    delay,
+                )
                 time.sleep(delay)
                 continue
             return response

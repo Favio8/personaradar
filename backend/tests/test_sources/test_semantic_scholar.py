@@ -87,3 +87,53 @@ def test_non_200_enrich_is_noop() -> None:
     with patch("app.services.sources.semantic_scholar.httpx.get", return_value=response):
         enriched = source.enrich(paper)
     assert "citation_count" not in enriched.raw
+
+
+def test_search_respects_retry_after_and_exponential_backoff(monkeypatch) -> None:
+    import httpx
+
+    source = SemanticScholarSource()
+    sleeps: list[float] = []
+    monkeypatch.setattr("app.services.sources.semantic_scholar.time.sleep", sleeps.append)
+    monkeypatch.setattr(source, "_rate_limit", lambda: None)
+
+    req = httpx.Request("GET", "https://api.semanticscholar.org/graph/v1/paper/search")
+    responses = [
+        httpx.Response(429, headers={"Retry-After": "8"}, request=req),
+        httpx.Response(429, request=req),
+        httpx.Response(200, json={"data": []}, request=req),
+    ]
+    calls = {"n": 0}
+
+    def fake_get(*args, **kwargs):
+        assert kwargs.get("trust_env", True) is True
+        idx = calls["n"]
+        calls["n"] += 1
+        return responses[idx]
+
+    monkeypatch.setattr("app.services.sources.semantic_scholar.httpx.get", fake_get)
+    assert source.search("memory systems", max_results=5) == []
+    assert calls["n"] == 3
+    # First 429 must honor Retry-After=8 (not clamp at 3s); second uses exponential backoff.
+    assert sleeps[0] == 8.0
+    assert sleeps[1] >= 2.0
+
+
+def test_classify_source_failure_explains_rate_limit_without_api_key() -> None:
+    import httpx
+
+    from app.services.pipeline import classify_source_failure
+
+    req = httpx.Request("GET", "https://api.semanticscholar.org/graph/v1/paper/search")
+    exc = httpx.HTTPStatusError("429", request=req, response=httpx.Response(429, request=req))
+    no_key = classify_source_failure("semantic_scholar", exc, has_api_key=False)
+    assert no_key["code"] == "rate_limited"
+    assert "429" in no_key["message"] and "API Key" in no_key["message"]
+
+    with_key = classify_source_failure("semantic_scholar", exc, has_api_key=True)
+    assert with_key["code"] == "rate_limited"
+    assert "API Key" not in with_key["message"]
+
+    timeout_info = classify_source_failure("arxiv", httpx.ReadTimeout("timed out"))
+    assert timeout_info["code"] == "timeout"
+    assert "超时" in timeout_info["message"]

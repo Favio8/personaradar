@@ -679,6 +679,11 @@ def _scan_papers(
         "analysis_failures": prepared.get("analysis_failures", 0),
         "paper_errors": prepared.get("paper_errors", []),
         "failed_sources": prepared.get("failed_sources", []),
+        **(
+            {"source_failure_details": prepared["source_failure_details"]}
+            if prepared.get("source_failure_details")
+            else {}
+        ),
         **performance,
         "retrieval_note": "。".join(notes) or None,
         "status": "partial"
@@ -848,6 +853,8 @@ def execute_scan(session: Session, settings: Settings, scan_id: str) -> None:
                 results[phase]["error"] = "已达到扫描时间上限，可重新扫描。"
             if failed_sources := _as_dict(scan.result.get(phase)).get("failed_sources"):
                 results[phase]["failed_sources"] = failed_sources
+            if failure_details := _as_dict(scan.result.get(phase)).get("source_failure_details"):
+                results[phase]["source_failure_details"] = failure_details
         if _cancel_requested(session, scan, lock=True):
             finish_cancelled_scan(session, scan)
             session.commit()

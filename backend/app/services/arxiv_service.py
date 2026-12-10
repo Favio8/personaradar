@@ -1,9 +1,48 @@
+from __future__ import annotations
+
+import random
 import re
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
 import arxiv
+
+_RETRYABLE_ARXIV_STATUSES = {429, 500, 502, 503, 504}
+
+
+def _sanitize_arxiv_phrase(term: str) -> str:
+    """Keep ASCII query tokens and strip stray leading hyphens (e.g. 'LLM -memory-augmented')."""
+    cleaned = term.replace('"', "").strip()
+    if not cleaned or not re.search(r"[A-Za-z0-9]", cleaned):
+        return ""
+    tokens = []
+    for raw in cleaned.split():
+        token = raw.lstrip("-")
+        if token and re.search(r"[A-Za-z0-9]", token):
+            tokens.append(token)
+    return " ".join(tokens)
+
+
+def _fetch_arxiv_results(
+    client: arxiv.Client, search: arxiv.Search, *, attempts: int = 3
+) -> list[ArxivPaper]:
+    for attempt in range(attempts):
+        try:
+            return [
+                normalize_result(cast(arxiv.Result, result)) for result in client.results(search)
+            ]
+        except arxiv.HTTPError as exc:
+            status = getattr(exc, "status", None)
+            if status in _RETRYABLE_ARXIV_STATUSES and attempt + 1 < attempts:
+                delay = min(10.0, (2**attempt) * 1.5 + random.uniform(0.2, 0.8))
+                time.sleep(delay)
+                continue
+            raise RuntimeError(f"arXiv API request failed: {exc}") from exc
+        except arxiv.ArxivError as exc:
+            raise RuntimeError(f"arXiv API request failed: {exc}") from exc
+    return []
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,7 +122,9 @@ class ArxivService:
         lookback_days: int | None = None,
         relaxed: bool = False,
     ) -> list[ArxivPaper]:
-        clean_terms = [term.strip() for term in terms if term.strip()]
+        clean_terms = [
+            sanitized for term in terms if (sanitized := _sanitize_arxiv_phrase(term))
+        ]
         if not clean_terms:
             return []
         days = lookback_days if lookback_days is not None else self._lookback_days
@@ -106,7 +147,7 @@ class ArxivService:
                 return []
             term_query = " OR ".join(clauses)
         else:
-            term_query = " OR ".join(f'all:"{term.replace(chr(34), "")}"' for term in clean_terms)
+            term_query = " OR ".join(f'all:"{term}"' for term in clean_terms)
         search = arxiv.Search(
             query=f"{date_range} AND ({term_query})",
             max_results=max_results,
@@ -119,12 +160,7 @@ class ArxivService:
             num_retries=3,
         )
         client._session.headers["User-Agent"] = self._user_agent
-        try:
-            return [
-                normalize_result(cast(arxiv.Result, result)) for result in client.results(search)
-            ]
-        except arxiv.ArxivError as exc:
-            raise RuntimeError(f"arXiv API request failed: {exc}") from exc
+        return _fetch_arxiv_results(client, search)
 
     def search_authors(
         self,
@@ -154,9 +190,4 @@ class ArxivService:
             num_retries=3,
         )
         client._session.headers["User-Agent"] = self._user_agent
-        try:
-            return [
-                normalize_result(cast(arxiv.Result, result)) for result in client.results(search)
-            ]
-        except arxiv.HTTPError as exc:
-            raise RuntimeError(f"arXiv API request failed: {exc}") from exc
+        return _fetch_arxiv_results(client, search)
