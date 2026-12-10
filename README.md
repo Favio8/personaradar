@@ -26,7 +26,7 @@ Likes, dislikes, and searches update a three-layer research profile that shapes 
 
 1. Download the Windows x64 installer from [GitHub Releases](https://github.com/Favio8/personaradar/releases/latest) and open **PersonaRadar 独立版**.
 2. The app can use existing Ollama models. If the required models are missing, select **下载官方模型** to download the text and vision models (about 3.4 GB together).
-3. Save your interests, enter a goal under **论文推送**, and start a scan. Open a reading note and follow its evidence to the cited PDF page.
+3. Save your interests, enter a research goal under **今日推送** (Today's Feed), and start a scan. Open **多模态取证** (Multimodal Evidence Audit) to inspect cropped PDF tables and corroborated readings linked to exact PDF pages, or open **阅读笔记** (Reading Note) for a clean 5-section Chinese deep-reading note built from the full PDF (regenerable on demand).
 
 The installer includes the local database, queue, worker and inference runtime. Check for updates from Settings or the system tray. Installing an update preserves your workspace in `%LOCALAPPDATA%\cn.personaradar.standalone\workspace`. See the [desktop guide](desktop/distribution/README.zh.md) and [distribution terms](desktop/distribution/DISTRIBUTION.zh.md).
 
@@ -44,7 +44,7 @@ flowchart LR
   F --> P
 ```
 
-The workspace records which sources it searched and why it recommended each paper. Must-Read cards link to supporting pages in the paper PDF and let you inspect the exact cropped table region alongside text-layer corroborated readings and the step-by-step MiniCPM decision trail.
+The workspace records which sources it searched and why it recommended each paper. Must-Read items surface the MiniCPM decision trail, paired method-vs-baseline visual table readings with text-layer corroboration, and cropped PDF previews that open the Multimodal Evidence Audit drawer or jump to the cited PDF page—alongside a clean 5-section reading note synthesized from full PDF sections.
 
 ## 🖥️ Interface showcase
 
@@ -73,9 +73,9 @@ The workspace records which sources it searched and why it recommended each pape
 
 - **Local inference.** PersonaRadar uses Ollama and MiniCPM to plan searches, organize your research profile, translate abstracts and examine paper evidence.[^minicpm][^ollama]
 - **Profile-aware search.** Search your library or online sources using confirmed directions, methods and exclusions. Results show why they match. A strict keyword mode is also available.
-- **Scheduled papers and bilingual abstracts.** Set a daily paper delivery time, preview candidates while checks are running, and read original abstracts alongside Chinese translations. The home feed shows recent recommendations, and delivery history keeps earlier papers searchable. Choose the paper feed layout under Settings → Appearance: classic cards, Clarity (list and reader with keyboard shortcuts), or Morning Edition (front page with margin notes).
+- **Today's feed, full history, and bilingual abstracts.** Set a daily delivery time and monitor candidate checks live. **Today's Feed** focuses on new papers from today (automatically falling back to the latest delivery date with a clear notice when none arrived yet), while **Delivery History** keeps all past deliveries grouped by date; both share fixed **All / Interested / Archived** collections and an unread filter. Abstracts support URL- and formula-safe side-by-side Chinese translations, and Settings → Appearance lets you switch between Clarity (default list-and-reader with shortcuts), Morning Edition, and classic cards.
 - **Independent news subscriptions.** Browse the latest items from AIHOT, AI Daily and your own RSS sources. Follow or mute topics and choose instant or scheduled reminders. The news feed works with local inference turned off.
-- **Zotero archiving.** Choose a collection or subcollection to save the paper. PersonaRadar adds a structured reading note, a separate recommendation note and the PDF when available. Saving an existing item can add a missing PDF.
+- **Zotero archiving & clean reading notes.** Choose a collection or subcollection to save the paper with a clean 5-section structured reading note (including paired 1B visual benchmark comparisons), a recommendation note, and the PDF when available. Existing items can backfill missing PDFs, and reading notes can be regenerated on demand.
 - **Optional Feishu delivery.** Open the personal workspace without signing in and connect Feishu if you want to receive digest or recommendation cards.
 
 ## 🚀 5-minute quickstart
