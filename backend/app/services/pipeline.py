@@ -1654,17 +1654,23 @@ class PipelineService:
             for d in ctx.directions
             for term in concise_direction_terms(d.keywords, d.methods, d.tasks)
         ]
+        all_ctx_aliases: dict[str, list[str]] = {}
+        for ctx in contexts or []:
+            for d in ctx.directions:
+                all_ctx_aliases.update(d.term_aliases or {})
         clean_summary_zh = ensure_paper_summary(
             analysis.summary_zh,
             title=paper.title,
             abstract=paper.abstract,
             direction_terms=all_ctx_terms or None,
+            term_aliases=all_ctx_aliases or None,
         )
         clean_method = sanitize_core_method(
             analysis.method,
             title=paper.title,
             abstract=paper.abstract,
             direction_terms=all_ctx_terms or None,
+            term_aliases=all_ctx_aliases or None,
         )
         summary_statement = (
             insert(PaperSummary)
@@ -1782,6 +1788,8 @@ class PipelineService:
                                 *best_direction.tasks,
                             ]
                         ),
+                        term_aliases=best_direction.term_aliases or None,
+                        paper_method=clean_method,
                     )
                 else:
                     score = 0
@@ -3408,7 +3416,7 @@ class PipelineService:
                             if workspace_progress:
                                 key = cache_fingerprint(
                                     [
-                                        "personal-paper-analysis-v2",
+                                        "personal-paper-analysis-v3",
                                         profile_version,
                                         constraints_version,
                                         self._settings.llm_provider,

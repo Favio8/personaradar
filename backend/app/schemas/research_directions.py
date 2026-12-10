@@ -47,6 +47,7 @@ class StructuredDirection(BaseModel):
     research_objects: list[str] = Field(default_factory=list, max_length=8)
     keywords_zh: list[str] = Field(default_factory=list, max_length=12)
     keywords_en: list[str] = Field(default_factory=list, max_length=12)
+    term_aliases: dict[str, list[str]] = Field(default_factory=dict)
     boundaries: str = Field(default="", max_length=600)
     representative_papers: list[PaperCitation] = Field(default_factory=list, max_length=5)
     matching_summary: str = Field(default="", max_length=600)

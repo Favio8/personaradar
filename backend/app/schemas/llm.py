@@ -48,6 +48,7 @@ class DirectionContext(BaseModel):
     methods: list[str] = Field(default_factory=list)
     tasks: list[str] = Field(default_factory=list)
     keywords: list[str] = Field(default_factory=list)
+    term_aliases: dict[str, list[str]] = Field(default_factory=dict)
     boundaries: str = ""
     matching_summary: str = ""
     excluded_topics: list[str] = Field(default_factory=list)

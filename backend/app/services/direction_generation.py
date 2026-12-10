@@ -50,7 +50,9 @@ SYSTEM_PROMPT = (
     "'三篇论文', '所给论文', or listing seed paper titles. Return JSON only with keys: "
     "normalized_name, normalized_name_en, overview, core_questions (array), methods (array), "
     "tasks (array), "
-    "research_objects (array), keywords_zh (array), keywords_en (array), boundaries, "
+    "research_objects (array), keywords_zh (array), keywords_en (array), "
+    "term_aliases (object mapping each Chinese term in keywords_zh to 1-3 concise English "
+    "academic equivalents), boundaries, "
     "representative_papers (array of {ref_id, title}), matching_summary, pending_items (array), "
     "conflicts (array), field_basis (object mapping field -> {source, ref_ids, note}). "
     "field_basis keys must be exact JSON property names such as keywords_zh, methods, "
@@ -229,6 +231,7 @@ def _validate_model_output(
     if len(structured.keywords_zh) > 12 or len(structured.keywords_en) > 12:
         raise ValueError("too many keywords")
     from app.services.recommendation_text import sanitize_direction_focus
+    from app.services.text_grounding import is_valid_english_alias
 
     seed_titles = [
         ref.title
@@ -242,8 +245,30 @@ def _validate_model_output(
         cleaned_summary = sanitize_direction_focus(
             structured.overview, seed_titles=seed_titles, max_chars=260
         )
+    cleaned_aliases: dict[str, list[str]] = {}
+    for zh_term, en_list in structured.term_aliases.items():
+        clean_zh = zh_term.strip()[:80]
+        if not clean_zh:
+            continue
+        valid_en = [
+            v.strip()[:64]
+            for v in en_list
+            if isinstance(v, str) and is_valid_english_alias(v, source_cjk_term=clean_zh)
+        ][:3]
+        if valid_en:
+            cleaned_aliases[clean_zh] = list(dict.fromkeys(valid_en))
+    if (
+        not cleaned_aliases
+        and structured.keywords_zh
+        and len(structured.keywords_zh) == len(structured.keywords_en)
+    ):
+        for zh, en in zip(structured.keywords_zh, structured.keywords_en, strict=False):
+            if is_valid_english_alias(en, source_cjk_term=zh):
+                cleaned_aliases[zh] = [en]
+    updates: dict[str, Any] = {"term_aliases": cleaned_aliases}
     if cleaned_summary:
-        structured = structured.model_copy(update={"matching_summary": cleaned_summary})
+        updates["matching_summary"] = cleaned_summary
+    structured = structured.model_copy(update=updates)
     return structured
 
 
@@ -380,6 +405,23 @@ def run_generation(
             # Publish only after every contract/provenance check succeeds. A
             # parsed but invalid candidate must not survive two failed retries.
             structured = _validate_model_output(session, direction, candidate.model_dump())
+            missing_alias_terms = [
+                kw
+                for kw in structured.keywords_zh
+                if kw not in structured.term_aliases
+            ]
+            if missing_alias_terms and hasattr(llm, "translate_direction_terms"):
+                try:
+                    extra_aliases = llm.translate_direction_terms(
+                        missing_alias_terms,
+                        direction_name=structured.normalized_name,
+                        direction_overview=structured.overview,
+                    )
+                    if extra_aliases:
+                        merged = {**structured.term_aliases, **extra_aliases}
+                        structured = structured.model_copy(update={"term_aliases": merged})
+                except Exception:  # noqa: BLE001 - best-effort bilingual enrichment
+                    pass
             break
         except Exception as exc:  # noqa: BLE001 - one automatic repair retry
             last_error = exc

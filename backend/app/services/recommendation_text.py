@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from app.services.text_grounding import (
     fallback_untranslated_summary,
     find_shared_overlap_concepts,
     find_ungrounded_terms_in_text,
     is_invalid_chinese_summary,
+    repair_duplicate_parallel_terms,
+    repair_polarity_flips,
+    sanitize_numeric_sentences,
+    strip_unsupported_assertions,
     verify_grounded_hits,
 )
 
@@ -80,6 +84,18 @@ def _split_sentences(text: str) -> list[str]:
     return [part.strip() for part in _SENTENCE_SPLIT_RE.split(clean) if part.strip()]
 
 
+def _norm_prose_key(text: str) -> str:
+    return re.sub(r"[\s。！？!?.,，；;：:、\"'“”‘’()（）]+", "", text or "").casefold()
+
+
+def _is_duplicate_of_summary(sentence: str, summary: str) -> bool:
+    s_key = _norm_prose_key(sentence)
+    sum_key = _norm_prose_key(summary)
+    if not s_key or not sum_key:
+        return False
+    return s_key == sum_key or (len(s_key) >= 12 and s_key in sum_key)
+
+
 def _is_leaky_sentence(sentence: str) -> bool:
     return bool(
         _LEAKY_PROFILE_RE.search(sentence)
@@ -121,7 +137,6 @@ def sanitize_direction_focus(
         lowered = sentence.casefold()
         if seed_tokens and any(token in lowered for token in seed_tokens):
             continue
-        # Strip references to named example/seed papers like "LightMem研究..." / "OBLIVION研究...".
         if re.search(r"[A-Za-z][A-Za-z0-9_-]{2,}\s*(?:研究|论文|探讨)", sentence):
             continue
         cleaned = _DIRECTION_PREFIX_STRIP_RE.sub("", sentence).strip()
@@ -136,18 +151,32 @@ def strip_ungrounded_sentences(
     title: str = "",
     abstract: str = "",
     direction_terms: Sequence[str] | None = None,
+    term_aliases: Mapping[str, Sequence[str]] | None = None,
 ) -> str:
-    """Drop sentences containing leaky profile prose or ungrounded direction terms."""
-    sentences = _split_sentences(text or "")
+    """Drop sentences with leaky prose, ungrounded direction terms, or misbound numbers."""
+    source_active = bool(title or abstract)
+    prepared = text or ""
+    if source_active and prepared:
+        prepared = repair_duplicate_parallel_terms(prepared, title=title, abstract=abstract)
+        prepared = strip_unsupported_assertions(prepared, title=title, abstract=abstract)
+        prepared = sanitize_numeric_sentences(
+            prepared, title=title, abstract=abstract, allow_verbatim_fallback=False
+        )
+        prepared = repair_polarity_flips(prepared, title=title, abstract=abstract)
+    sentences = _split_sentences(prepared)
     if not sentences:
         return ""
     kept: list[str] = []
-    check_terms = list(direction_terms or ()) if (title or abstract) and direction_terms else []
+    check_terms = list(direction_terms or ()) if source_active and direction_terms else []
     for sentence in sentences:
         if _is_leaky_sentence(sentence):
             continue
         if check_terms and find_ungrounded_terms_in_text(
-            sentence, title=title, abstract=abstract, direction_terms=check_terms
+            sentence,
+            title=title,
+            abstract=abstract,
+            direction_terms=check_terms,
+            term_aliases=term_aliases,
         ):
             continue
         kept.append(sentence)
@@ -161,13 +190,21 @@ def sanitize_core_method(
     title: str = "",
     abstract: str = "",
     direction_terms: Sequence[str] | None = None,
+    term_aliases: Mapping[str, Sequence[str]] | None = None,
 ) -> str:
-    """Remove match-label slugs, leaked direction/prompt echoes, and ungrounded terms."""
+    """Remove match-label slugs, leaked direction/prompt echoes, and ungrounded claims."""
     clean = " ".join((text or "").split()).strip()
     if not clean or not re.search(r"[\u3400-\u9fffA-Za-z0-9]", clean):
         return ""
     if _MATCH_LABEL_RE.fullmatch(clean):
         return ""
+    if title or abstract:
+        clean = repair_duplicate_parallel_terms(clean, title=title, abstract=abstract)
+        clean = strip_unsupported_assertions(clean, title=title, abstract=abstract)
+        clean = sanitize_numeric_sentences(
+            clean, title=title, abstract=abstract, allow_verbatim_fallback=False
+        )
+        clean = repair_polarity_flips(clean, title=title, abstract=abstract)
     if (
         _LEAKY_PROFILE_RE.search(clean)
         or _DIRECTION_OPENING_RE.search(clean)
@@ -175,12 +212,20 @@ def sanitize_core_method(
             direction_terms
             and (title or abstract)
             and find_ungrounded_terms_in_text(
-                clean, title=title, abstract=abstract, direction_terms=direction_terms
+                clean,
+                title=title,
+                abstract=abstract,
+                direction_terms=direction_terms,
+                term_aliases=term_aliases,
             )
         )
     ):
         clean = strip_ungrounded_sentences(
-            clean, title=title, abstract=abstract, direction_terms=direction_terms
+            clean,
+            title=title,
+            abstract=abstract,
+            direction_terms=direction_terms,
+            term_aliases=term_aliases,
         )
         if not clean or _MATCH_LABEL_RE.fullmatch(clean):
             return ""
@@ -190,17 +235,39 @@ def sanitize_core_method(
 def sanitize_paper_summary(
     summary: str | None,
     *,
-    max_chars: int = 360,
+    max_chars: int = 420,
     title: str = "",
     abstract: str = "",
     direction_terms: Sequence[str] | None = None,
+    term_aliases: Mapping[str, Sequence[str]] | None = None,
 ) -> str:
-    """Strip leaked direction/student/seed-paper prose, title echoes, and ungrounded terms."""
+    """Clean leaky prose, duplicate translations, unsupported assertions, and bad numbers."""
     if is_invalid_chinese_summary(summary, title=title, abstract=abstract):
         return ""
-    cleaned = strip_ungrounded_sentences(
-        summary, title=title, abstract=abstract, direction_terms=direction_terms
-    )
+    prepared = summary or ""
+    if title or abstract:
+        prepared = repair_duplicate_parallel_terms(prepared, title=title, abstract=abstract)
+        prepared = strip_unsupported_assertions(prepared, title=title, abstract=abstract)
+        prepared = sanitize_numeric_sentences(
+            prepared, title=title, abstract=abstract, allow_verbatim_fallback=True
+        )
+        prepared = repair_polarity_flips(prepared, title=title, abstract=abstract)
+    sentences = _split_sentences(prepared)
+    kept: list[str] = []
+    check_terms = list(direction_terms or ()) if (title or abstract) and direction_terms else []
+    for sentence in sentences:
+        if _is_leaky_sentence(sentence):
+            continue
+        if check_terms and find_ungrounded_terms_in_text(
+            sentence,
+            title=title,
+            abstract=abstract,
+            direction_terms=check_terms,
+            term_aliases=term_aliases,
+        ):
+            continue
+        kept.append(sentence)
+    cleaned = "".join(kept).strip()
     if not cleaned:
         return ""
     return truncate_at_sentence_boundary(cleaned, max_chars)
@@ -212,7 +279,8 @@ def ensure_paper_summary(
     title: str = "",
     abstract: str = "",
     direction_terms: Sequence[str] | None = None,
-    max_chars: int = 360,
+    term_aliases: Mapping[str, Sequence[str]] | None = None,
+    max_chars: int = 420,
 ) -> str:
     """Return a clean Chinese summary, or an honest untranslated abstract excerpt fallback."""
     cleaned = sanitize_paper_summary(
@@ -221,6 +289,7 @@ def ensure_paper_summary(
         title=title,
         abstract=abstract,
         direction_terms=direction_terms,
+        term_aliases=term_aliases,
     )
     if cleaned:
         return cleaned
@@ -236,6 +305,19 @@ def _ensure_terminal_punct(text: str) -> str:
     return f"{clean}。"
 
 
+def _format_evidence_clause(verified_quotes: Mapping[str, str] | None) -> str:
+    if not verified_quotes:
+        return ""
+    for quote in verified_quotes.values():
+        clean = " ".join((quote or "").split()).strip().strip('"“”')
+        if 8 <= len(clean) <= 130:
+            return f"（依据摘要：\"{clean}\"）"
+        if len(clean) > 130:
+            trimmed = truncate_at_sentence_boundary(clean, 120)
+            return f"（依据摘要：\"{trimmed}\"）"
+    return ""
+
+
 def compose_recommendation_reason(
     *,
     paper_summary: str,
@@ -248,46 +330,76 @@ def compose_recommendation_reason(
     title: str = "",
     abstract: str = "",
     direction_context_text: str = "",
+    term_aliases: Mapping[str, Sequence[str]] | None = None,
+    paper_method: str = "",
+    verified_quotes: Mapping[str, str] | None = None,
 ) -> str:
-    """Build a paper-first recommendation reason: what the paper does -> how it matches."""
+    """Build a concise, non-duplicating reason focused on direction fit and evidence."""
     label = (direction_name or "已确认方向").strip()
     grounding_active = bool((title or abstract) and direction_terms)
     raw_concepts = [c.strip() for c in (hit_concepts or []) if c and c.strip()]
     if grounding_active:
-        concepts, _ = verify_grounded_hits(raw_concepts, direction_terms or [], title, abstract)
+        concepts, _ = verify_grounded_hits(
+            raw_concepts,
+            direction_terms or [],
+            title,
+            abstract,
+            term_aliases=term_aliases,
+        )
         concepts = concepts[:4]
     else:
         concepts = filter_direction_concepts(raw_concepts, direction_terms)[:4]
 
     cleaned_summary = sanitize_paper_summary(
         paper_summary,
-        max_chars=220,
+        max_chars=260,
         title=title,
         abstract=abstract,
         direction_terms=direction_terms if grounding_active else None,
+        term_aliases=term_aliases,
+    )
+    cleaned_method = sanitize_core_method(
+        paper_method,
+        max_chars=80,
+        title=title,
+        abstract=abstract,
+        direction_terms=direction_terms if grounding_active else None,
+        term_aliases=term_aliases,
     )
     raw_detail = _LEADING_DIRECTION_PREFIX_RE.sub("", (match_detail or "").strip())
+    if title or abstract:
+        raw_detail = repair_duplicate_parallel_terms(raw_detail, title=title, abstract=abstract)
+        raw_detail = strip_unsupported_assertions(raw_detail, title=title, abstract=abstract)
+        raw_detail = sanitize_numeric_sentences(
+            raw_detail, title=title, abstract=abstract, allow_verbatim_fallback=False
+        )
     detail_sentences: list[str] = []
     for s in _split_sentences(raw_detail):
         if _is_leaky_sentence(s):
             continue
         if grounding_active and find_ungrounded_terms_in_text(
-            s, title=title, abstract=abstract, direction_terms=direction_terms or []
+            s,
+            title=title,
+            abstract=abstract,
+            direction_terms=direction_terms or [],
+            term_aliases=term_aliases,
         ):
+            continue
+        # Never repeat sentences already presented in summary_zh when grounding is active.
+        if grounding_active and cleaned_summary and _is_duplicate_of_summary(s, cleaned_summary):
             continue
         detail_sentences.append(re.sub(r"与\s*d\d+\s*方向", f"与你的『{label}』方向", s))
     cleaned_detail = _TRAILING_DANGLING_RE.sub("", "".join(detail_sentences).strip()).strip()
+    evidence_clause = _format_evidence_clause(verified_quotes)
 
-    # When grounding is active and 0 core direction terms matched, never claim "直接相关":
-    # state what the paper did (from profile-blind summary) and only verified overlaps.
+    # When grounding is active and 0 core direction terms matched:
+    # NEVER copy summary_zh verbatim; state only a brief distinct focus (if any) + verified overlap.
     if grounding_active and not concepts:
-        lead = truncate_at_sentence_boundary(
-            cleaned_summary or fallback_untranslated_summary(abstract, max_chars=180), 190
-        )
         overlaps = find_shared_overlap_concepts(
             title,
             abstract,
             direction_context_text or " ".join([label, *(direction_terms or [])]),
+            term_aliases=term_aliases,
         )
         if overlaps:
             fit_clause = (
@@ -296,7 +408,16 @@ def compose_recommendation_reason(
             )
         else:
             fit_clause = f"摘要未命中『{label}』方向的核心术语。"
-        body = f"{_ensure_terminal_punct(lead)}{fit_clause}" if lead else fit_clause
+        brief_lead = ""
+        if (
+            cleaned_method
+            and re.search(r"[\u3400-\u9fff]", cleaned_method)
+            and not _is_duplicate_of_summary(cleaned_method, cleaned_summary)
+        ):
+            brief_lead = f"该论文采用{cleaned_method}"
+        elif cleaned_detail and not _NON_PAPER_LEAD_RE.match(cleaned_detail):
+            brief_lead = truncate_at_sentence_boundary(cleaned_detail, 75)
+        body = f"{_ensure_terminal_punct(brief_lead)}{fit_clause}" if brief_lead else fit_clause
     else:
         detail_leads_with_paper = bool(
             cleaned_detail and not _NON_PAPER_LEAD_RE.match(cleaned_detail)
@@ -307,13 +428,20 @@ def compose_recommendation_reason(
                 concept_part = f"中的{'、'.join(concepts)}" if concepts else ""
                 body = (
                     f"{_ensure_terminal_punct(body)}"
-                    f"与你的『{label}』方向{concept_part}直接相关。"
+                    f"与你的『{label}』方向{concept_part}直接相关{evidence_clause}。"
                 )
         else:
-            lead = truncate_at_sentence_boundary(cleaned_summary, 180)
+            # Avoid duplicating summary_zh when grounding is active; keep lead concise.
+            if grounding_active:
+                has_distinct_method = bool(
+                    cleaned_method
+                    and not _is_duplicate_of_summary(cleaned_method, cleaned_summary)
+                )
+                lead = f"该论文采用{cleaned_method}" if has_distinct_method else ""
+            else:
+                lead = truncate_at_sentence_boundary(cleaned_summary, 180)
             fit_clause = ""
             if cleaned_detail:
-                # Remove redundant leading "与你的『...』" if we're adding our own direction frame.
                 trimmed = re.sub(
                     r"^[与和](?:你的)?[『「\"“]?[^』」\"”，。]*[』」\"”]?方向?",
                     "",
@@ -325,7 +453,10 @@ def compose_recommendation_reason(
                     fit_clause = f"与你的『{label}』方向相关：{trimmed}"
             if not fit_clause:
                 if concepts:
-                    fit_clause = f"与你的『{label}』方向中的{'、'.join(concepts)}直接相关。"
+                    fit_clause = (
+                        f"与你的『{label}』方向中的{'、'.join(concepts)}直接相关"
+                        f"{evidence_clause}。"
+                    )
                 else:
                     fit_clause = f"与你的『{label}』方向直接相关。"
             body = f"{_ensure_terminal_punct(lead)}{fit_clause}" if lead else fit_clause

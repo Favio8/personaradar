@@ -1147,13 +1147,35 @@ def confirmed_direction_contexts(
         if version is None:
             continue
         structured = version.structured if isinstance(version.structured, dict) else {}
+        keywords_zh = _str_list(structured.get("keywords_zh"))
+        keywords_en = _str_list(structured.get("keywords_en"))
         keywords: list[str] = []
-        for value in _str_list(structured.get("keywords_zh")) + _str_list(
-            structured.get("keywords_en")
-        ):
+        for value in keywords_zh + keywords_en:
             text = _clean_text(value, 80)
             if text and text not in keywords:
                 keywords.append(text)
+        raw_aliases = structured.get("term_aliases")
+        term_aliases: dict[str, list[str]] = {}
+        if isinstance(raw_aliases, dict):
+            for k, vals in raw_aliases.items():
+                key_text = _clean_text(k, 80)
+                if not key_text:
+                    continue
+                cleaned_vals = [
+                    _clean_text(v, 80)
+                    for v in (vals if isinstance(vals, list) else [vals])
+                    if _clean_text(v, 80)
+                ][:4]
+                if cleaned_vals:
+                    term_aliases[key_text] = cleaned_vals
+        # If no explicit term_aliases were persisted yet and keywords_zh/keywords_en are
+        # 1-to-1 aligned (same length), pair them deterministically as initial aliases.
+        if not term_aliases and keywords_zh and len(keywords_zh) == len(keywords_en):
+            for zh, en in zip(keywords_zh, keywords_en, strict=False):
+                zh_clean = _clean_text(zh, 80)
+                en_clean = _clean_text(en, 80)
+                if zh_clean and en_clean:
+                    term_aliases[zh_clean] = [en_clean]
         papers = version_refs(session, version.id)
         contexts.append(
             {
@@ -1174,6 +1196,7 @@ def confirmed_direction_contexts(
                 ],
                 "tasks": [_clean_text(item, 80) for item in _str_list(structured.get("tasks"))[:4]],
                 "keywords": keywords[: settings.rd_context_max_keywords],
+                "term_aliases": term_aliases,
                 "boundaries": _clean_text(structured.get("boundaries"), 200),
                 "matching_summary": _clean_text(structured.get("matching_summary"), 300),
                 "excluded_topics": [

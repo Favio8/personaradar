@@ -446,3 +446,274 @@ def test_punctuation_junk_summary_and_latex_abstract_quote_are_handled() -> None
         direction_terms=USER_DIRECTION_KEYWORDS,
     )
     assert cleaned == ["memory-augmented generation", "personalized memory"]
+
+
+# Real abstract from recommendation id=13 (0.2.42 scan).
+PREF_SCENE_TITLE = (
+    "Setting, Topic, Target, and Goal: Modeling Contextual Applicability for "
+    "Preference Memory Retrieval in LLM Agents"
+)
+PREF_SCENE_ABSTRACT = (
+    "Long-term memory enables large language model (LLM) agents to retain user preferences "
+    "and personalize assistance across interactions. However, a preference supported by "
+    "historical dialogue may remain valid while requiring different treatment as the "
+    "recipient, task, or goal changes. Preference retrieval therefore needs to account for "
+    "both historical evidence and the conditions under which a preference should guide the "
+    "current response. This study examines how explicitly representing these conditions can "
+    "improve contextual preference selection. We introduce a framework for contextual "
+    "preference applicability built around four dimensions: setting, topic, target, and goal. "
+    "The framework connects historical context mapping, current-context identification, and "
+    "preference-use planning through a shared representation. It specifies how preferences "
+    "can be applied, restricted, omitted, or resolved through clarification, providing an "
+    "explicit interface between memory retrieval and response generation. We evaluate "
+    "contextual preference selection on 756 CUPID instances using an adapted protocol, "
+    "comparing raw memory, evidence-based preference retrieval, scene-guided preference "
+    "retrieval, and raw memory augmented with current-context identification. Scene-guided "
+    "retrieval achieves the highest precision and F1 among the four configurations: 60.24% "
+    "and 56.78%, respectively, improving over raw memory by 20.62 and 7.59 percentage points. "
+    "It also achieves the lowest cross-context mismatch rate, 3.97%, in LLM-based diagnostics. "
+    "Current-context identification alone improves preference inference, while scene-guided "
+    "selection provides a stronger gain in precision and F1. These results demonstrate the "
+    "value of scene-guided preference selection for contextually relevant retrieval. The "
+    "accompanying reduction in recall identifies a central design trade-off between "
+    "contextual selectivity and preference coverage."
+)
+PREF_SCENE_BAD_SUMMARY = (
+    "该论文针对LLM agents中长程记忆与上下文感知的挑战，提出一个基于四维度"
+    "（设置、话题、目标、目标）的上下文偏好适用性框架，以显式建模历史证据与当前条件之间的关系。"
+    "研究通过756个CUPID实例的实验，将场景引导检索（scene-guided preference retrieval）的"
+    "精度提升至60.24%、F1提升至56.78%，较基线原始记忆分别提升约7.59个百分点和3.97%的"
+    "跨上下文匹配率最低。同时发现当前上下文识别单独也能提升偏好推断效果，"
+    "而场景引导选择在精度的综合提升上更为显著。"
+)
+
+# Real abstract from recommendation id=14 (0.2.42 scan).
+SPLIT_COMPUTING_TITLE = (
+    "End-Edge-Cloud Split Computing for LLMs, VLMs, VLAs, and Agentic AI: "
+    "Systems, Orchestration, Challenges, and Emerging Directions"
+)
+SPLIT_COMPUTING_ABSTRACT = (
+    "The emergence of large language models (LLMs), vision-language models (VLMs), "
+    "vision-language-action models (VLAs), and agentic AI is reshaping the design of "
+    "intelligent systems across the end-edge-cloud continuum. While conventional split "
+    "computing primarily distributes neural network computation across heterogeneous "
+    "resources, foundation model-based systems expand this design space to encompass "
+    "perception, reasoning, memory, planning, verification, and action execution. This "
+    "expansion introduces new interdependencies among model architectures, computational "
+    "resources, communication conditions, and application requirements, requiring joint "
+    "decisions about model partitioning, functional decomposition, and runtime orchestration. "
+    "In this survey, we develop a unified taxonomy of end-edge-cloud split computing and "
+    "examine the architectural and runtime mechanisms underlying collaborative LLM, VLM, "
+    "VLA, and agentic systems. We analyze their trade-offs across computational placement, "
+    "information representation, state management, communication, and execution coordination, "
+    "highlighting how these trade-offs evolve from language generation and multimodal "
+    "understanding to agentic reasoning and closed-loop embodied execution. Building on this "
+    "analysis, we identify fundamental systems challenges and emerging research opportunities "
+    "in adaptive decomposition and reasoning, semantic communication and distributed state, "
+    "temporally consistent embodied execution, cross-layer co-design and resilient "
+    "orchestration, and application-centric evaluation. This survey provides a systems "
+    "perspective on the transition from distributed model inference toward adaptive "
+    "hierarchical intelligence."
+)
+SPLIT_COMPUTING_BAD_SUMMARY = (
+    "该论文针对以 LLM、VLM、VLA 和 Agentic AI 为代表的大规模智能体系统，"
+    "首次从端-边-云分层计算视角出发，构建了一个统一的计算范式体系。"
+    "论文不仅梳理了这些模型在计算部署、信息表示、状态管理、通信和执行协调等方面的权衡演变，"
+    "还据此识别出自适应分解、跨层协同等关键系统挑战与前沿研究方向，"
+    "为理解从分布式模型推理向自适应分层智能的演进提供了系统性理论支撑。"
+)
+
+
+def test_id13_numeric_metric_binding_polarity_and_duplicate_term_translation() -> None:
+    """Problem 1 regression (id=13): catch misbound numbers, flipped polarity, and (目标、目标)."""
+    from app.services.recommendation_text import ensure_paper_summary
+    from app.services.text_grounding import (
+        find_duplicate_parallel_terms,
+        find_numeric_binding_issues,
+    )
+
+    issues = find_numeric_binding_issues(PREF_SCENE_BAD_SUMMARY, PREF_SCENE_ABSTRACT)
+    assert issues, "Expected numeric-metric binding / polarity failure on id=13 bad summary"
+
+    # Accurate Chinese numeric summary with correct polarity and paired deltas must pass.
+    good_summary = (
+        "在756个CUPID实例上的实验表明，场景引导检索取得60.24%的精确率和56.78%的F1，"
+        "较原始记忆分别提升20.62和7.59个百分点，且跨上下文不匹配率最低，为3.97%。"
+    )
+    assert find_numeric_binding_issues(good_summary, PREF_SCENE_ABSTRACT) == []
+
+    # Duplicate parallel term translation ("目标、目标") must be detected and repaired.
+    assert find_duplicate_parallel_terms(PREF_SCENE_BAD_SUMMARY)
+    cleaned = ensure_paper_summary(
+        PREF_SCENE_BAD_SUMMARY,
+        title=PREF_SCENE_TITLE,
+        abstract=PREF_SCENE_ABSTRACT,
+    )
+    assert "目标、目标" not in cleaned
+    assert "跨上下文匹配率" not in cleaned
+    assert "分别提升约7.59个百分点和3.97%" not in cleaned
+
+    # Even WITHOUT numbers, qualitative polarity flip ("跨场景匹配率") must be fixed.
+    qual_flip = "实验表明场景引导检索在跨场景匹配率上表现最优。"
+    assert find_numeric_binding_issues(qual_flip, PREF_SCENE_ABSTRACT)
+    repaired_qual = ensure_paper_summary(
+        qual_flip, title=PREF_SCENE_TITLE, abstract=PREF_SCENE_ABSTRACT
+    )
+    assert "不匹配率" in repaired_qual
+    assert "跨场景匹配率" not in repaired_qual
+
+
+def test_id14_strips_unsupported_novelty_puffery_and_deduplicates_reason() -> None:
+    """Problem 2 regression (id=14): strip ungrounded 首次/理论支撑 and stop copying summary."""
+    from app.services.recommendation_text import (
+        compose_recommendation_reason,
+        ensure_paper_summary,
+    )
+    from app.services.text_grounding import (
+        find_unsupported_assertions,
+        strip_unsupported_assertions,
+    )
+
+    assert find_unsupported_assertions(
+        SPLIT_COMPUTING_BAD_SUMMARY, SPLIT_COMPUTING_TITLE, SPLIT_COMPUTING_ABSTRACT
+    )
+    cleaned_summary = ensure_paper_summary(
+        SPLIT_COMPUTING_BAD_SUMMARY,
+        title=SPLIT_COMPUTING_TITLE,
+        abstract=SPLIT_COMPUTING_ABSTRACT,
+    )
+    assert "首次" not in cleaned_summary
+    assert "系统性理论支撑" not in cleaned_summary
+
+    # "First, we introduce..." enumeration in EMMA must NOT falsely justify "首次".
+    enum_abs = "First, we introduce an Affective Routing Gate Network. Second, we design a module."
+    assert "首次" not in strip_unsupported_assertions(
+        "论文首次提出情感路由门控网络。", "EMMA", enum_abs
+    )
+    # Genuine novelty phrasing in abstract ("for the first time" / "first framework") IS allowed.
+    novel_abs = "We present the first framework to unify end-edge-cloud split computing."
+    assert "首次" in strip_unsupported_assertions(
+        "论文首次提出统一端边云分层计算框架。", "Split", novel_abs
+    )
+
+    # Reason MUST NOT repeat the entire multi-sentence summary verbatim.
+    reason = compose_recommendation_reason(
+        paper_summary=cleaned_summary,
+        match_detail="",
+        direction_name=USER_DIRECTION_NAME,
+        hit_concepts=[],
+        direction_terms=USER_DIRECTION_KEYWORDS,
+        title=SPLIT_COMPUTING_TITLE,
+        abstract=SPLIT_COMPUTING_ABSTRACT,
+        direction_context_text=" ".join([USER_DIRECTION_NAME, *USER_DIRECTION_KEYWORDS]),
+    )
+    assert not reason.startswith(cleaned_summary)
+    assert "仅在" in reason and "交集" in reason
+
+
+def test_domain_agnostic_term_grounding_rejects_bogus_quotes_and_verifies_via_aliases() -> None:
+    """Problem 3 regression: unmapped CJK terms must NOT pass on unrelated >=6-char quotes."""
+    from app.services.text_grounding import (
+        extract_grounded_term_evidence,
+        find_shared_overlap_concepts,
+        is_term_grounded_in_paper,
+    )
+
+    # Without aliases, arbitrary 6-char English quote MUST NOT validate an unmapped CJK term.
+    assert not is_term_grounded_in_paper(
+        "分子性质预测",
+        RAG_TUTOR_TITLE,
+        RAG_TUTOR_ABSTRACT,
+        quote="Large Language Models (LLMs)",
+    )
+    assert not is_term_grounded_in_paper(
+        "医学影像分割",
+        EVACUATION_TITLE,
+        EVACUATION_ABSTRACT,
+        quote="wildfire scenarios",
+    )
+
+    # With English aliases (persisted on DirectionContext or translated offline), deterministic
+    # stem + same-sentence matching works cleanly across arbitrary domains.
+    aliases = {
+        "医学影像分割": ["medical image segmentation", "biomedical image segmentation"],
+        "器官分割": ["organ segmentation"],
+        "脉冲神经网络": ["spiking neural network", "SNN"],
+        "事件流去噪": ["event stream denoising", "event denoising"],
+        "分子性质预测": ["molecular property prediction"],
+        "图拉普拉斯": ["graph Laplacian"],
+        "可控文生图": ["controllable text-to-image", "text-to-image generation"],
+    }
+    med_title = "nnU-Net Revisited: Rigorous Validation in 3D Medical Image Segmentation"
+    med_abs = (
+        "Automated segmentation of organs and tumors in CT scans remains challenging. "
+        "We benchmark biomedical image segmentation architectures across ten datasets."
+    )
+    verified_med, unmapped_med = extract_grounded_term_evidence(
+        ["医学影像分割", "器官分割", "分子性质预测"],
+        med_title,
+        med_abs,
+        term_aliases=aliases,
+    )
+    assert "医学影像分割" in verified_med
+    assert "器官分割" in verified_med
+    assert "分子性质预测" not in verified_med
+    assert unmapped_med == []
+
+    # Morphological stemming: "molecular property prediction" -> "predicting molecular properties".
+    mol_title = "Equivariant Graph Transformers for Predicting Molecular Properties"
+    mol_abs = "We evaluate our 3D conformer encoder on predicting molecular properties across QM9."
+    verified_mol, _ = extract_grounded_term_evidence(
+        ["分子性质预测", "图拉普拉斯"],
+        mol_title,
+        mol_abs,
+        term_aliases=aliases,
+    )
+    assert "分子性质预测" in verified_mol
+    assert "图拉普拉斯" not in verified_mol
+
+    # Event stream denoising: "denoise asynchronous event streams" matches via stemming.
+    ev_title = "Neuromorphic Vision Processing with Spiking Neural Networks"
+    ev_abs = "We design an SNN architecture to denoise asynchronous event streams in low light."
+    verified_ev, _ = extract_grounded_term_evidence(
+        ["脉冲神经网络", "事件流去噪", "可控文生图"],
+        ev_title,
+        ev_abs,
+        term_aliases=aliases,
+    )
+    assert "脉冲神经网络" in verified_ev
+    assert "事件流去噪" in verified_ev
+    assert "可控文生图" not in verified_ev
+
+    # Domain-agnostic peripheral overlap works across domains without generic words.
+    overlaps = find_shared_overlap_concepts(
+        "Diffusion Transformers for Layout-Aware Image Synthesis",
+        "We introduce a conditional diffusion model with spatial layout guidance for synthesis.",
+        "可控文生图 扩散模型 条件图像生成",
+        term_aliases={
+            "扩散模型": ["diffusion model"],
+            "可控文生图": ["controllable text-to-image"],
+        },
+    )
+    assert overlaps
+    assert (
+        find_shared_overlap_concepts(
+            PARACETAMOL_TITLE,
+            PARACETAMOL_ABSTRACT,
+            "分子性质预测 药物发现",
+            term_aliases={
+                "分子性质预测": ["molecular property prediction"],
+                "药物发现": ["drug discovery"],
+            },
+        )
+        == []
+    )
+
+    # Alias validation rejects 2-letter stopwords/abbreviations ("OF", "NV") and generic umbrellas.
+    from app.services.text_grounding import is_valid_english_alias
+
+    assert not is_valid_english_alias("OF", source_cjk_term="光流估计")
+    assert not is_valid_english_alias("NV", source_cjk_term="神经形态视觉")
+    assert not is_valid_english_alias("deep learning", source_cjk_term="扩散模型")
+    assert is_valid_english_alias("optical flow estimation", source_cjk_term="光流估计")
+    assert is_valid_english_alias("SNN", source_cjk_term="脉冲神经网络")

@@ -33,11 +33,14 @@ from app.services.recommendation_text import (
 from app.services.text_grounding import (
     concise_direction_terms,
     dedupe_grounded_topic_fit,
+    find_duplicate_parallel_terms,
+    find_numeric_binding_issues,
     find_shared_overlap_concepts,
     find_ungrounded_terms_in_text,
+    find_unsupported_assertions,
     ground_direction_terms_in_paper,
     is_invalid_chinese_summary,
-    ungrounded_numbers,
+    is_term_checkable,
 )
 
 DECISION_POLICY_VERSION = "minicpm-decision-v5"
@@ -352,11 +355,15 @@ def _deterministic_text_critic(
     abstract: str,
     direction_terms: list[str],
     verified_observations: list[str],
+    term_aliases: dict[str, list[str]] | None = None,
 ) -> list[str]:
     """Deterministic anti-hallucination critic over user-facing text claims."""
     issues: list[str] = []
     if is_invalid_chinese_summary(decision.summary_zh, title=title, abstract=abstract):
         issues.append("中文摘要为空、未翻译或仅复述英文标题")
+    dup_terms = find_duplicate_parallel_terms(decision.summary_zh)
+    if dup_terms:
+        issues.append(f"摘要并列专有术语译名重复：{'、'.join(dup_terms[:3])}")
 
     if direction_terms and (title or abstract):
         field_texts = [
@@ -370,7 +377,11 @@ def _deterministic_text_critic(
             if not text:
                 continue
             bad = find_ungrounded_terms_in_text(
-                text, title=title, abstract=abstract, direction_terms=direction_terms
+                text,
+                title=title,
+                abstract=abstract,
+                direction_terms=direction_terms,
+                term_aliases=term_aliases,
             )
             if bad:
                 issues.append(f"{label}包含摘要未提及的方向术语：{'、'.join(bad[:4])}")
@@ -384,9 +395,13 @@ def _deterministic_text_critic(
     ):
         if not text:
             continue
-        bad_nums = ungrounded_numbers(text, evidence_corpus)
-        if bad_nums:
-            issues.append(f"{label}包含原文未出现的数值：{'、'.join(bad_nums[:4])}")
+        num_issues = find_numeric_binding_issues(text, evidence_corpus)
+        if num_issues:
+            issues.append(f"{label}{'；'.join(num_issues[:2])}")
+        if label != "关键结果":
+            claim_issues = find_unsupported_assertions(text, title=title, abstract=abstract)
+            if claim_issues:
+                issues.append(f"{label}包含{'、'.join(claim_issues[:2])}")
     return issues
 
 
@@ -430,15 +445,20 @@ def evaluate_paper_decision(
         if isinstance(item, dict)
     ]
     all_direction_terms: list[str] = []
+    all_term_aliases: dict[str, list[str]] = {}
     direction_ctx_parts: list[str] = []
     for entry in confirmed_directions or []:
-        all_direction_terms.extend(
-            concise_direction_terms(
-                list(entry.get("keywords") or []),
-                list(entry.get("methods") or []),
-                list(entry.get("tasks") or []),
-            )
+        terms_i = concise_direction_terms(
+            list(entry.get("keywords") or []),
+            list(entry.get("methods") or []),
+            list(entry.get("tasks") or []),
         )
+        all_direction_terms.extend(terms_i)
+        raw_aliases = entry.get("term_aliases")
+        if isinstance(raw_aliases, dict):
+            for k, vals in raw_aliases.items():
+                if isinstance(k, str) and isinstance(vals, list) and vals:
+                    all_term_aliases[k] = [str(v) for v in vals if isinstance(v, str)]
         direction_ctx_parts.extend(
             [
                 str(entry.get("name") or ""),
@@ -450,13 +470,39 @@ def evaluate_paper_decision(
             ]
         )
     all_direction_terms = list(dict.fromkeys(all_direction_terms))
+    source_has_cjk = bool(re.search(r"[\u3400-\u9fff]", f"{paper.title}\n{paper.abstract}"))
+    if all_direction_terms and not source_has_cjk:
+        missing_cjk = [
+            t
+            for t in all_direction_terms
+            if re.search(r"[\u3400-\u9fff]", t)
+            and not is_term_checkable(t, term_aliases=all_term_aliases)
+        ]
+        if missing_cjk and hasattr(llm, "translate_direction_terms"):
+            try:
+                translated = llm.translate_direction_terms(
+                    missing_cjk,
+                    direction_name=str((confirmed_directions or [{}])[0].get("name") or ""),
+                    direction_overview=" ".join(direction_ctx_parts)[:240],
+                )
+                if isinstance(translated, dict):
+                    all_term_aliases.update(translated)
+            except Exception:  # noqa: BLE001
+                pass
     grounded_dir_terms, _ungrounded_dir_terms = (
-        ground_direction_terms_in_paper(all_direction_terms, paper.title, paper.abstract)
+        ground_direction_terms_in_paper(
+            all_direction_terms, paper.title, paper.abstract, term_aliases=all_term_aliases
+        )
         if all_direction_terms
         else ([], [])
     )
     shared_overlaps = (
-        find_shared_overlap_concepts(paper.title, paper.abstract, " ".join(direction_ctx_parts))
+        find_shared_overlap_concepts(
+            paper.title,
+            paper.abstract,
+            " ".join(direction_ctx_parts),
+            term_aliases=all_term_aliases,
+        )
         if all_direction_terms and not grounded_dir_terms
         else []
     )
@@ -465,12 +511,14 @@ def evaluate_paper_decision(
         title=paper.title,
         abstract=paper.abstract,
         direction_terms=all_direction_terms or None,
+        term_aliases=all_term_aliases or None,
     )
     clean_method_in = sanitize_core_method(
         core_method,
         title=paper.title,
         abstract=paper.abstract,
         direction_terms=all_direction_terms or None,
+        term_aliases=all_term_aliases or None,
     )
     clean_key_results_in = [
         item
@@ -483,6 +531,7 @@ def evaluate_paper_decision(
                 title=paper.title,
                 abstract=paper.abstract,
                 direction_terms=all_direction_terms,
+                term_aliases=all_term_aliases,
             )
         )
     ]
@@ -492,9 +541,10 @@ def evaluate_paper_decision(
             title=paper.title,
             abstract=paper.abstract,
             direction_terms=all_direction_terms,
+            term_aliases=all_term_aliases,
         )
         if all_direction_terms
-        else reason
+        else strip_ungrounded_sentences(reason, title=paper.title, abstract=paper.abstract)
     )
     context = {
         "paper": {"title": paper.title, "abstract": paper.abstract},
@@ -601,12 +651,14 @@ def evaluate_paper_decision(
         title=paper.title,
         abstract=paper.abstract,
         direction_terms=all_direction_terms or None,
+        term_aliases=all_term_aliases or None,
     )
     base.summary_zh = ensure_paper_summary(
         clean_summary_in or base.summary_zh,
         title=paper.title,
         abstract=paper.abstract,
         direction_terms=all_direction_terms or None,
+        term_aliases=all_term_aliases or None,
     )
     if all_direction_terms:
         base.topic_fit = dedupe_grounded_topic_fit(
@@ -615,6 +667,7 @@ def evaluate_paper_decision(
             abstract=paper.abstract or "",
             direction_terms=all_direction_terms,
             limit=6,
+            term_aliases=all_term_aliases,
         )
         base.key_results = [
             item
@@ -625,21 +678,19 @@ def evaluate_paper_decision(
                 title=paper.title,
                 abstract=paper.abstract,
                 direction_terms=all_direction_terms,
+                term_aliases=all_term_aliases,
             )
-            and not ungrounded_numbers(item, corpus)
+            and not find_numeric_binding_issues(item, corpus)
         ][:8]
     if base.must_read_reason and clean_reason_in:
         base.must_read_reason = truncate_at_sentence_boundary(clean_reason_in, 420)
     elif base.must_read_reason:
-        scrubbed_mrr = (
-            strip_ungrounded_sentences(
-                base.must_read_reason,
-                title=paper.title,
-                abstract=paper.abstract,
-                direction_terms=all_direction_terms,
-            )
-            if all_direction_terms
-            else base.must_read_reason
+        scrubbed_mrr = strip_ungrounded_sentences(
+            base.must_read_reason,
+            title=paper.title,
+            abstract=paper.abstract,
+            direction_terms=all_direction_terms or None,
+            term_aliases=all_term_aliases or None,
         )
         base.must_read_reason = truncate_at_sentence_boundary(scrubbed_mrr, 420)
     tier: str = str(proposed or base.tier)
@@ -795,6 +846,7 @@ def evaluate_paper_decision(
             abstract=paper.abstract or "",
             direction_terms=all_direction_terms,
             verified_observations=[item.observed for item in base.evidence],
+            term_aliases=all_term_aliases or None,
         )
         if det_issues:
             return CriticResult(
