@@ -355,8 +355,8 @@ def regenerate_reading_note(
             str(t).strip() for t in (decision.get("topic_fit") or []) if str(t or "").strip()
         ]
 
-    llm = LlmService(settings)
     try:
+        llm = LlmService(settings)
         updated_snapshot = regenerate_deep_reading_note(
             llm,
             paper=paper,

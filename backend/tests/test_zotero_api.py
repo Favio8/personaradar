@@ -174,6 +174,7 @@ def test_regenerate_reading_note_endpoint(api, db, monkeypatch):
 
     monkeypatch.setattr(radar_route, "probe_ollama_readiness", lambda _s: None)
     monkeypatch.setattr(radar_route, "check_llm_config", lambda _s: None)
+    monkeypatch.setattr(radar_route, "LlmService", lambda _s: object())
     monkeypatch.setattr(radar_route, "direction_contexts_for_open_id", lambda _s, _o: [])
     monkeypatch.setattr(
         radar_route,
