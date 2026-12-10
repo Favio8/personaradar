@@ -43,7 +43,7 @@ def test_standalone_reader_scores_one_person_without_a_lab_or_confirmed_directio
     member.directions = [
         DirectionContext(direction_id=6, version_id=8, version_no=1, name="模型量化")
     ]
-    response["directions"] = {"d1": {"score": 88, "reason": "方法相关", "hit_concepts": ["量化"]}}
+    response["directions"] = {"模型量化": {"score": 88, "reason": "方法相关", "hit_concepts": ["量化"]}}
     hit = client.analyze_paper(candidate, [member]).matches[0].direction_hits[0]
     assert (hit.direction_id, hit.direction_version_id, hit.score) == (6, 8, 88)
 

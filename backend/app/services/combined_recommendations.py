@@ -12,6 +12,7 @@ from app.core.config import Settings
 from app.db.models import MemberProfile
 from app.schemas.llm import MatchAssessment, MemberContext
 from app.services.profile_learning import build_context_keywords
+from app.services.recommendation_text import truncate_at_sentence_boundary
 
 
 def fingerprint(context: MemberContext, *, personal: bool = False) -> str:
@@ -81,7 +82,9 @@ def combine(
         else "none"
     )
     if kind == "joint" and best:
-        reason = f"个人画像与方向『{best['name']}』均相关：{preason[:170]}；{best['reason'][:170]}"
+        left = truncate_at_sentence_boundary(preason, 170)
+        right = truncate_at_sentence_boundary(str(best["reason"]), 170)
+        reason = f"个人画像与方向『{best['name']}』均相关：{left}；{right}"
     elif kind == "lab" and best:
         reason = f"已加入方向『{best['name']}』相关：{best['reason']}"
     else:
@@ -94,7 +97,7 @@ def combine(
         "lab_hits": hits,
         "match_class": kind,
     }
-    return max(pscore, lscore), reason[:500], evidence
+    return max(pscore, lscore), truncate_at_sentence_boundary(reason, 500), evidence
 
 
 def priority(value: Any) -> int:
@@ -139,8 +142,10 @@ def delivery_result(
             valid.append(hit)
     best = max(valid, key=lambda h: int(h["score"]), default=None)
     if personal_ok and best:
-        personal_detail = str(evidence.get("personal_reason", ""))[:180]
-        lab_detail = str(best.get("reason", ""))[:180]
+        personal_detail = truncate_at_sentence_boundary(
+            str(evidence.get("personal_reason", "")), 180
+        )
+        lab_detail = truncate_at_sentence_boundary(str(best.get("reason", "")), 180)
         return (
             True,
             f"个人画像与方向『{best['name']}』均相关：{personal_detail}；{lab_detail}",
@@ -149,7 +154,9 @@ def delivery_result(
     if best:
         return (
             True,
-            f"已加入方向『{best['name']}』相关：{best.get('reason', '')}"[:500],
+            truncate_at_sentence_boundary(
+                f"已加入方向『{best['name']}』相关：{best.get('reason', '')}", 500
+            ),
             int(best["score"]),
         )
     return (

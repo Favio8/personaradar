@@ -70,15 +70,28 @@ def test_personal_reader_isolates_leaky_direction_summary_from_prompt() -> None:
             "limitations": "",
             "keywords": ["Context Bookmarking"],
             "directions": {
-                "d1": {
+                "面向大模型的知识库与记忆系统构建": {
                     "score": 88,
                     "reason": "提出 Context Bookmarking 实现可恢复压缩，与方向中的遗忘机制相关。",
-                    "hit_concepts": ["遗忘机制", "长上下文对话Agent"],
+                    "hit_concepts": [
+                        "遗忘机制",
+                        "长上下文对话Agent",
+                        "Patient Knowledge Graph (PKG) encoding longitudinal clinical",
+                    ],
                 }
             },
         }
 
-    with patch.object(service, "_json_completion", side_effect=fake_json_completion):
+    captured_schema: dict[str, object] = {}
+
+    def fake_json_completion_with_schema(
+        system: str, prompt: str, **kwargs: object
+    ) -> dict[str, object]:
+        if isinstance(kwargs.get("json_schema"), dict):
+            captured_schema.update(kwargs["json_schema"])
+        return fake_json_completion(system, prompt, **kwargs)
+
+    with patch.object(service, "_json_completion", side_effect=fake_json_completion_with_schema):
         parsed = service.analyze_paper(paper, [member])
 
     # Leaky seed-paper / student prose must NOT enter the prompt payload.
@@ -87,9 +100,28 @@ def test_personal_reader_isolates_leaky_direction_summary_from_prompt() -> None:
     assert "学生描述" not in captured["prompt"]
     assert "LightMem" not in captured["prompt"]
     assert "OBLIVION" not in captured["prompt"]
+    # Internal key "d1" must never be exposed in system prompt, user prompt, or schema.
+    assert "d1" not in captured["system"]
+    assert "d1" not in captured["prompt"]
+    assert "d1" not in json.dumps(captured_schema, ensure_ascii=False)
     # Candidate paper and reader profile are separated clearly.
     payload = json.loads(captured["prompt"])
     assert "candidate_paper" in payload and "reader_profile" in payload
+    # Direction focus must not seed "该方向聚焦/关注" opening prose into the model prompt.
+    dir_entry = payload["reader_profile"]["confirmed_directions"]["面向大模型的知识库与记忆系统构建"]
+    assert not dir_entry["focus"].startswith("该方向聚焦")
+    # Schema must constrain hit_concepts to direction terms and must not hard-cut reason at <=260.
+    dir_props = captured_schema["properties"]["directions"]["properties"][  # type: ignore[index]
+        "面向大模型的知识库与记忆系统构建"
+    ]["properties"]
+    assert dir_props["hit_concepts"]["items"].get("enum") == [
+        "轻量级记忆",
+        "遗忘机制",
+        "长上下文对话Agent",
+    ]
+    assert dir_props["reason"].get("maxLength", 999) > 260
+    # Upstream parser must strip non-direction paper phrases from hit_concepts.
+    assert parsed.matches[0].direction_hits[0].hit_concepts == ["遗忘机制", "长上下文对话Agent"]
     # Match label "direct_match" must be stripped from method.
     assert parsed.method == ""
 

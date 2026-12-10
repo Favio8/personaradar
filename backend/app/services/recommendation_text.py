@@ -16,6 +16,11 @@ _DIRECTION_OPENING_RE = re.compile(
     r"^(?:d\d+\s*方向|该方向|本方向|此方向|研究方向|你的研究方向)\s*(?:聚焦|关注|强调|主要|旨在|围绕|涵盖)",
     re.I,
 )
+_DIRECTION_PREFIX_STRIP_RE = re.compile(
+    r"^(?:d\d+\s*方向|该方向|本方向|此方向|研究方向|你的研究方向)\s*"
+    r"(?:聚焦(?:于)?|关注|强调|主要(?:研究|关注|聚焦)?|旨在|围绕|涵盖)\s*",
+    re.I,
+)
 # A model reply cut at a direction id leaves a CJK sentence ending in one or two Latin letters.
 _CUT_AT_ID_RE = re.compile(r"[\u4e00-\u9fff][A-Za-z]{1,2}[。.]?$")
 _LEADING_DIRECTION_PREFIX_RE = re.compile(r"^与你的[『「\"“][^』」\"”]+[』」\"”]相关[：:]\s*")
@@ -74,7 +79,9 @@ def _is_leaky_sentence(sentence: str) -> bool:
     )
 
 
-def _direction_concepts(concepts: list[str], direction_terms: list[str] | None) -> list[str]:
+def filter_direction_concepts(
+    concepts: list[str], direction_terms: list[str] | None
+) -> list[str]:
     """Keep only hits that name a term of the direction itself, never paper phrases."""
     if direction_terms is None:
         return concepts
@@ -108,7 +115,9 @@ def sanitize_direction_focus(
         # Strip references to named example/seed papers like "LightMem研究..." / "OBLIVION研究...".
         if re.search(r"[A-Za-z][A-Za-z0-9_-]{2,}\s*(?:研究|论文|探讨)", sentence):
             continue
-        kept.append(sentence)
+        cleaned = _DIRECTION_PREFIX_STRIP_RE.sub("", sentence).strip()
+        if cleaned:
+            kept.append(cleaned)
     return truncate_at_sentence_boundary("".join(kept), max_chars)
 
 
@@ -157,7 +166,7 @@ def compose_recommendation_reason(
 ) -> str:
     """Build a paper-first recommendation reason: what the paper does -> how it matches."""
     label = (direction_name or "已确认方向").strip()
-    concepts = _direction_concepts(
+    concepts = filter_direction_concepts(
         [c.strip() for c in (hit_concepts or []) if c and c.strip()], direction_terms
     )[:4]
 
