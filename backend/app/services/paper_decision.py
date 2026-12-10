@@ -339,6 +339,28 @@ def _clean_abstract_evidence(items: list[EvidenceItem], abstract: str) -> list[E
     return chosen[:3]
 
 
+def _strip_invalid_page_refs(text: str, page_count: int) -> str:
+    """Remove hallucinated page references like [P.99] or 第 99 页 beyond the PDF length."""
+
+    def _check_bracket(match: re.Match[str]) -> str:
+        start = int(match.group(1))
+        end = int(match.group(2)) if match.group(2) else start
+        if page_count <= 0 or start < 1 or end < start or end > page_count:
+            return ""
+        return match.group(0)
+
+    def _check_zh(match: re.Match[str]) -> str:
+        page_num = int(match.group(1))
+        if page_count <= 0 or page_num < 1 or page_num > page_count:
+            return ""
+        return match.group(0)
+
+    cleaned = re.sub(r"\[P\.(\d+)(?:-(\d+))?\]", _check_bracket, text)
+    cleaned = re.sub(r"[（(]\s*第\s*(\d+)\s*页\s*[）)]", _check_zh, cleaned)
+    cleaned = re.sub(r"第\s*(\d+)\s*页", _check_zh, cleaned)
+    return re.sub(r"\s{2,}", " ", cleaned).strip()
+
+
 def _sanitize_deep_note(
     raw: Any,
     *,
@@ -363,6 +385,7 @@ def _sanitize_deep_note(
         cjk_count = len(re.findall(r"[\u3400-\u9fff]", s))
         if cjk_count < 4:
             return ""
+        s = _strip_invalid_page_refs(s, page_count)
         s = repair_duplicate_parallel_terms(s, title=title, abstract=full_corpus)
         s = strip_unsupported_assertions(s, title=title, abstract=full_corpus)
         s = sanitize_numeric_sentences(
@@ -1188,3 +1211,133 @@ def evaluate_paper_decision(
         **({"table_comparisons": table_comparisons} if table_comparisons else {}),
         **({"deep_note": deep_note} if deep_note else {}),
     }
+
+
+def regenerate_deep_reading_note(
+    llm: LlmService,
+    *,
+    paper: Paper,
+    summary: Any | None,
+    snapshot: dict[str, Any],
+    segments: list[dict[str, Any]] | None = None,
+    pdf_bytes: bytes | None = None,
+    direction_name: str = "",
+    verified_direction_terms: list[str] | None = None,
+    all_direction_terms: list[str] | None = None,
+    all_term_aliases: dict[str, list[str]] | None = None,
+    allow_vision_refresh: bool = True,
+) -> dict[str, Any]:
+    """On-demand regenerate the 5-section clean reading note for an existing recommendation."""
+    from app.services.zotero_client import render_child_note_html
+
+    updated = dict(snapshot)
+    raw_decision = updated.get("decision")
+    decision = dict(raw_decision) if isinstance(raw_decision, dict) else {}
+
+    existing_comparisons = (
+        list(updated.get("table_comparisons") or [])
+        if isinstance(updated.get("table_comparisons"), list)
+        else []
+    )
+    existing_visual_items: list[EvidenceItem] = []
+    for raw_ev in decision.get("evidence") or []:
+        if not isinstance(raw_ev, dict):
+            continue
+        if raw_ev.get("source_id") == "abstract":
+            continue
+        try:
+            existing_visual_items.append(EvidenceItem.model_validate(raw_ev))
+        except Exception:  # noqa: BLE001
+            continue
+
+    table_comparisons = existing_comparisons
+    if not table_comparisons and existing_visual_items:
+        table_comparisons = format_table_comparisons(
+            existing_visual_items,
+            paper_title=paper.title,
+            paper_abstract=paper.abstract or "",
+        )
+    if not table_comparisons and pdf_bytes and allow_vision_refresh:
+        candidate_pages = list(
+            dict.fromkeys(
+                ev.page for ev in existing_visual_items if isinstance(ev.page, int) and ev.page >= 1
+            )
+        )[:2]
+        if not candidate_pages and segments:
+            table_re = re.compile(r"\bTable\s+\d+\b", re.I)
+            candidate_pages = [
+                int(seg["page"])
+                for seg in segments
+                if isinstance(seg.get("page"), int)
+                and seg["page"] >= 1
+                and table_re.search(str(seg.get("text") or ""))
+            ][:2]
+        if candidate_pages:
+            try:
+                refreshed_items, _, _ = inspect_visual_evidence(
+                    llm, paper, pdf_bytes, candidate_pages
+                )
+                if refreshed_items:
+                    existing_visual_items = refreshed_items
+                    table_comparisons = format_table_comparisons(
+                        refreshed_items,
+                        paper_title=paper.title,
+                        paper_abstract=paper.abstract or "",
+                    )
+            except Exception:  # noqa: BLE001 - vision refresh is best-effort
+                pass
+
+    sections: dict[str, Any] = (
+        extract_pdf_sections(segments)
+        if segments
+        else {
+            "introduction": "",
+            "method": "",
+            "experiments": "",
+            "limitations": "",
+            "figure_captions": [],
+            "page_count": 0,
+            "full_corpus": paper.abstract or "",
+        }
+    )
+    checked_results = [item.observed for item in existing_visual_items]
+    topic_fit = [str(t).strip() for t in decision.get("topic_fit", []) if str(t or "").strip()]
+    terms_for_note = list(verified_direction_terms or topic_fit)
+    raw_note = llm.synthesize_deep_reading_note(
+        title=paper.title,
+        abstract=paper.abstract or "",
+        pdf_sections=sections,
+        verified_comparisons=[
+            str(c.get("summary") or "") for c in table_comparisons if isinstance(c, dict)
+        ],
+        verified_observations=checked_results,
+        direction_name=direction_name or "当前研究方向",
+        verified_direction_terms=terms_for_note,
+    )
+    full_note_corpus = "\n".join(
+        [
+            paper.title,
+            paper.abstract or "",
+            str(sections.get("full_corpus") or ""),
+            *checked_results,
+        ]
+    )
+    deep_note = _sanitize_deep_note(
+        raw_note,
+        title=paper.title,
+        full_corpus=full_note_corpus,
+        direction_terms=list(all_direction_terms or []),
+        term_aliases=all_term_aliases or None,
+        figure_captions=list(sections.get("figure_captions") or []),
+        page_count=int(sections.get("page_count") or 0),
+    )
+    if table_comparisons:
+        updated["table_comparisons"] = table_comparisons
+    if deep_note:
+        updated["deep_note"] = deep_note
+    note_html, note_version = render_child_note_html(
+        paper, summary, updated, use_saved=False
+    )
+    updated["local_note_html"] = note_html
+    updated["note_version"] = note_version
+    return updated

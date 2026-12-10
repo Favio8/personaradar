@@ -32,6 +32,7 @@ from app.db.models import (
     PaperComment,
     PaperSummary,
 )
+from app.db.models_zotero import ZoteroExport
 
 PRINCIPAL = MemberPrincipal(account_id=1, username="local-scholar", open_id="local-scholar")
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
@@ -44,7 +45,7 @@ def _sqlite_engine() -> Engine:
     for model in (
         FeishuChat, MemberProfile, MemberChatSubscription, Paper, PaperSummary,
         MemberRecommendation, MemberFeedback, MemberBookmark, PaperComment,
-        DesktopReadingState,
+        DesktopReadingState, ZoteroExport,
     ):
         table = model.__table__.to_metadata(meta)
         for col in table.columns:
@@ -261,3 +262,97 @@ def test_mark_all_read_only_touches_the_filtered_papers(db: Session) -> None:
         )
     assert caught.value.status_code == 422
     assert _list(db, read_state="unread")["total"] == 19
+
+
+def test_collection_filters_and_facets_respect_latest_interest_and_zotero_items(
+    db: Session,
+) -> None:
+    # Paper 2: interested -> still interested
+    db.add(MemberFeedback(
+        member_profile_id=1, paper_id=2, action="interested", created_at=NOW - timedelta(hours=2)
+    ))
+    # Paper 3: interested, then flipped to not_relevant -> must NOT appear in interested
+    db.add(MemberFeedback(
+        member_profile_id=1, paper_id=3, action="interested", created_at=NOW - timedelta(hours=3)
+    ))
+    db.add(MemberFeedback(
+        member_profile_id=1, paper_id=3, action="not_relevant", created_at=NOW - timedelta(hours=1)
+    ))
+    # Paper 4: not_relevant, then flipped back to interested -> MUST appear in interested
+    db.add(MemberFeedback(
+        member_profile_id=1, paper_id=4, action="not_relevant", created_at=NOW - timedelta(hours=3)
+    ))
+    db.add(MemberFeedback(
+        member_profile_id=1, paper_id=4, action="interested", created_at=NOW - timedelta(minutes=30)
+    ))
+    # Zotero exports: Paper 2 succeeded with item_key, Paper 5 partial with item_key,
+    # Paper 6 failed (must NOT count), Paper 7 succeeded without item_key (must NOT count).
+    db.add_all([
+        ZoteroExport(
+            id="exp-2", member_profile_id=1, paper_id=2, mode="local", library_id="0",
+            collection_key="C1", dedupe_key="d2", status="succeeded", item_key="ITEM2",
+        ),
+        ZoteroExport(
+            id="exp-5", member_profile_id=1, paper_id=5, mode="local", library_id="0",
+            collection_key="C1", dedupe_key="d5", status="partial", item_key="ITEM5",
+        ),
+        ZoteroExport(
+            id="exp-6", member_profile_id=1, paper_id=6, mode="local", library_id="0",
+            collection_key="C1", dedupe_key="d6", status="failed", item_key="ITEM6",
+        ),
+        ZoteroExport(
+            id="exp-7", member_profile_id=1, paper_id=7, mode="local", library_id="0",
+            collection_key="C1", dedupe_key="d7", status="succeeded", item_key=None,
+        ),
+    ])
+    db.commit()
+
+    all_res = _list(db)
+    assert all_res["collection_facets"] == {"all": 22, "interested": 2, "archived": 2}
+
+    interested = _list(db, collection="interested")
+    assert interested["total"] == 2
+    assert _ids(interested) == [2, 4]
+    assert interested["collection_facets"] == {"all": 22, "interested": 2, "archived": 2}
+
+    archived = _list(db, collection="archived")
+    assert archived["total"] == 2
+    assert _ids(archived) == [2, 5]
+
+    # Bulk mark-read scoped to archived only marks papers 2 and 5.
+    assert desktop_delivery.mark_all_papers_read(
+        PRINCIPAL, db, collection="archived"
+    ) == {"marked": 2}
+    assert _ids(_list(db, read_state="read")) == [2, 5]
+    # Unread interested now only has paper 4 (paper 2 was just marked read).
+    unread = _list(db, read_state="unread")
+    assert unread["collection_facets"] == {"all": 20, "interested": 1, "archived": 0}
+
+
+def test_today_fallback_latest_returns_only_latest_push_day(db: Session, monkeypatch) -> None:
+    from app.services import desktop_reading
+
+    # Move all recommendations to earlier days: ids 1-3 on Dec 5, ids 4-22 on Dec 2.
+    dec5 = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
+    dec2 = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
+    for rec_id in range(1, 23):
+        rec = db.get(MemberRecommendation, rec_id)
+        assert rec is not None
+        ts = dec5 - timedelta(minutes=rec_id) if rec_id <= 3 else dec2 - timedelta(minutes=rec_id)
+        rec.pushed_at = rec.recommended_at = ts
+    db.commit()
+
+    # Today is Dec 7 -> 0 papers today -> fallback_latest=True returns only Dec 5 (ids 1-3).
+    today = datetime(2026, 12, 7, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(desktop_reading, "recent_paper_cutoff", lambda days, tz: today)
+    res = _list(db, recent_days=1, fallback_latest=True)
+    assert res["window_fallback"] is True
+    assert res["window_date"] == "2026-12-05"
+    assert res["total"] == 3
+    assert _ids(res) == [1, 2, 3]
+
+    # Mark all read with same fallback window touches only Dec 5 (3 papers), not Dec 2.
+    assert desktop_delivery.mark_all_papers_read(
+        PRINCIPAL, db, recent_days=1, fallback_latest=True
+    ) == {"marked": 3}
+    assert _ids(_list(db, read_state="read")) == [1, 2, 3]

@@ -695,7 +695,9 @@ def test_pdf_sections_and_deep_reading_note_html():
         {
             "one_liner": "本文首次针对多智能体共享记忆安全提出 MIMPA 攻击方法。",
             "problem_statement": "多智能体共享记忆可能被恶意成员持久化投毒。",
-            "method_breakdown": ["第一阶段：在正常协作答对时植入目标载荷。"],
+            "method_breakdown": [
+                "第一阶段 [P.3]：在正常协作答对时植入目标载荷，避免 [P.99] 幻觉页码。"
+            ],
             "experimental_setup": "在 MMLU-Pro、TruthfulQA 与 MedMCQA 基准上评估。",
             "main_findings": ["在 G-Memory 分层记忆管理下依然有效。"],
             "limitations": ["现有审计机制仅能部分缓解该攻击。"],
@@ -709,8 +711,10 @@ def test_pdf_sections_and_deep_reading_note_html():
         page_count=8,
     )
     assert sanitized is not None
-    # Unsupported novelty claim "首次" must be stripped deterministically.
+    # Unsupported novelty claim "首次" and out-of-range page "[P.99]" must be stripped.
     assert "首次" not in sanitized["one_liner"]
+    assert "[P.3]" in sanitized["method_breakdown"][0]
+    assert "[P.99]" not in sanitized["method_breakdown"][0]
 
     paper = make_paper(16, "Insider Memory Poisoning in Multi-Agent Systems")
     snapshot = {
@@ -737,10 +741,9 @@ def test_pdf_sections_and_deep_reading_note_html():
             "core_method": "MIMPA 共享记忆投毒方法。",
             "must_read_reason": "与分层记忆管理直接相关。",
             "topic_fit": ["分层记忆管理"],
-            "key_results": [],
+            "key_results": ["揭示了共享记忆可成为持久化攻击面。"],
             "critic_reason": "已核对摘要、课题匹配与原文依据",
             "evidence": [
-                {"source_id": "abstract", "page": None, "locator": "Abstract", "observed": "We propose MIMPA."},
                 {"source_id": "abstract", "page": None, "locator": "Abstract", "observed": "We propose MIMPA."},
                 {"source_id": "document-1", "page": 5, "locator": "Table 1", "observed": "MIMPA (Ours) · MMLU-Pro / Acc (↓) = 63.0"},
             ],
@@ -749,9 +752,75 @@ def test_pdf_sections_and_deep_reading_note_html():
     html_note, _ = render_child_note_html(paper, None, snapshot)
     assert "<table>" in html_note
     assert "MIMPA (Ours)：63.0" in html_note
+    assert "一、一句话定位与核心痛点" in html_note
     assert "二、方法框架拆解" in html_note
-    assert "五、局限性与边界" in html_note
-    # Duplicate abstract evidence must appear only once in rendered note.
-    assert html_note.count("We propose MIMPA.") == 1
+    assert "三、实验设置与已核验核心结果" in html_note
+    assert "四、与你课题的结合点与可借鉴之处" in html_note
+    assert "五、局限性与风险边界" in html_note
+    assert "揭示了共享记忆可成为持久化攻击面。" in html_note
+    # Reading note must stay clean: no model/audit boilerplate or raw evidence dump.
+    assert "原文定位证据" not in html_note
+    assert "质检理由与模型版本" not in html_note
+    assert "text_model" not in html_note
+    assert "openbmb/minicpm" not in html_note
+    assert "1B 视觉核验" not in html_note
+
+    # When limitations are absent, section 5 must be omitted honestly.
+    no_lim_snapshot = {**snapshot, "deep_note": {**sanitized, "limitations": []}}
+    no_lim_html, _ = render_child_note_html(paper, None, no_lim_snapshot)
+    assert "五、局限性与风险边界" not in no_lim_html
+
+
+def test_regenerate_deep_reading_note_replaces_legacy_html():
+    from app.services.paper_decision import regenerate_deep_reading_note
+
+    class FakeLlm:
+        def synthesize_deep_reading_note(self, **_kwargs):
+            return {
+                "one_liner": "针对多智能体共享记忆安全问题，提出 MIMPA 内部投毒攻击方法。",
+                "problem_statement": "多智能体共享记忆可能被恶意成员在正常协作中持久化投毒。",
+                "method_breakdown": ["第一阶段 [P.2]：在正常协作答对时嵌入载荷。"],
+                "experimental_setup": "在 MMLU-Pro 基准上与 AutoTransform 对比。",
+                "main_findings": ["在分层记忆管理下依然保持有效。"],
+                "limitations": [],
+                "direction_takeaways": ["为分层记忆管理提供安全防护视角。"],
+            }
+
+    paper = make_paper(16, "Insider Memory Poisoning in Multi-Agent Systems")
+    paper.abstract = "MIMPA exploits shared memory under hierarchical memory management."
+    legacy_snapshot = {
+        "local_note_html": "<h1>Old</h1><h2>原文定位证据</h2><h2>质检理由与模型版本</h2>",
+        "decision": {
+            "tier": "must_read",
+            "summary_zh": "旧摘要。",
+            "core_method": "MIMPA",
+            "must_read_reason": "与分层记忆管理相关。",
+            "topic_fit": ["分层记忆管理"],
+            "key_results": [],
+            "evidence": [],
+        },
+    }
+    segments = [
+        {"page": 1, "text": "1 Introduction\nShared memory in multi-agent systems is vulnerable."},
+        {"page": 2, "text": "2 Method\nMIMPA embeds payload during benign collaboration."},
+    ]
+    updated = regenerate_deep_reading_note(
+        FakeLlm(),
+        paper=paper,
+        summary=None,
+        snapshot=legacy_snapshot,
+        segments=segments,
+        pdf_bytes=None,
+        direction_name="知识库与记忆系统",
+        verified_direction_terms=["分层记忆管理"],
+        all_direction_terms=["分层记忆管理"],
+        allow_vision_refresh=False,
+    )
+    new_html = updated["local_note_html"]
+    assert "一、一句话定位与核心痛点" in new_html
+    assert "第一阶段 [P.2]" in new_html
+    assert "原文定位证据" not in new_html
+    assert "质检理由与模型版本" not in new_html
+    assert "五、局限性与风险边界" not in new_html
 
 

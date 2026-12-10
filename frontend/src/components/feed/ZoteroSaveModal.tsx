@@ -45,7 +45,10 @@ export default function ZoteroSaveModal({ target, onClose }: { target: ZoteroTar
       onClose()
     },
     onError: error => void message.error(error.message),
-    onSettled: () => client.invalidateQueries({ queryKey: ['zotero-exports'] }),
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: ['zotero-exports'] })
+      void client.invalidateQueries({ queryKey: ['portal-recommendations'] })
+    },
   })
 
   return <Modal title="存入 Zotero" open okText="保存到所选分类" cancelText="取消"

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { ReceiptView, RecommendationFeed, TierFilter } from './useRecommendationFeed'
+import type { CollectionFilter, ReceiptView, RecommendationFeed, TierFilter } from './useRecommendationFeed'
 
 export type FeedTab = 'papers' | 'history' | 'news'
 
@@ -22,8 +22,6 @@ export interface FeedChrome {
   schedule: ReactNode
   /** Research directions for the history filter. */
   directions: { direction_id: number; name: string }[]
-  /** Days the home feed covers; history starts after them. */
-  recentDays?: number
   /** The full classic news view, opened for date archives and topic rules. */
   newsManager: ReactNode
   goal: string
@@ -48,6 +46,19 @@ export interface ScanLine {
   goal?: string
 }
 
+/** Fixed 3-item collection bar (All / Interested / Archived); never hides empty tabs so the bar never jumps. */
+export function collectionOptions(
+  feed: Pick<RecommendationFeed, 'focused' | 'collectionFacets'>,
+): { value: CollectionFilter; label: string; count?: number }[] {
+  if (feed.focused) return []
+  const facets = feed.collectionFacets
+  return [
+    { value: 'all', label: '全部', count: facets?.all },
+    { value: 'interested', label: '感兴趣', count: facets?.interested },
+    { value: 'archived', label: '已归档', count: facets?.archived },
+  ]
+}
+
 export function tierOptions(feed: RecommendationFeed): { value: TierFilter; label: string; count: number; tone?: 'warn' }[] {
   const facets = feed.facets
   if (!facets || feed.focused) return []
@@ -59,6 +70,16 @@ export function tierOptions(feed: RecommendationFeed): { value: TierFilter; labe
     ...(facets.downgraded || active === 'downgraded'
       ? [{ value: 'downgraded' as const, label: '降级', count: facets.downgraded, tone: 'warn' as const }] : []),
   ]
+}
+
+/** Formats an ISO calendar date string (YYYY-MM-DD) for fallback notices. */
+export function formatIsoDayLabel(isoDate?: string | null): string {
+  if (!isoDate) return ''
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim())
+  if (!match) return isoDate
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+  if (Number.isNaN(date.getTime())) return isoDate
+  return date.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' })
 }
 
 /** Button label for the Zotero action; resumable retries and missing PDFs take precedence over saved status. */

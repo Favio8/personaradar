@@ -7,20 +7,24 @@ prevents a bulk action from touching papers the user cannot see.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, time, timedelta
 from typing import Any, Literal, cast
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import Boolean, ColumnElement, and_, case, func, or_, select
 from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.orm import InstrumentedAttribute, aliased
+from sqlalchemy.orm import InstrumentedAttribute, Session, aliased
 from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.functions import FunctionElement
 
-from app.db.models import MemberRecommendation, Paper, PaperSummary
+from app.db.models import MemberFeedback, MemberRecommendation, Paper, PaperSummary
+from app.db.models_zotero import ZoteroExport
 
 ReadState = Literal["all", "unread", "read"]
 TierFilter = Literal["all", "must_read", "visual", "downgraded"]
 TIER_FILTERS: tuple[TierFilter, ...] = ("must_read", "visual", "downgraded")
+CollectionFilter = Literal["all", "interested", "archived"]
+COLLECTION_FILTERS: tuple[CollectionFilter, ...] = ("interested", "archived")
 
 
 class FilterError(ValueError):
@@ -168,3 +172,112 @@ def tier_facet_columns() -> list[ColumnElement[int]]:
         assert condition is not None
         columns.append(func.coalesce(func.sum(case((condition, 1), else_=0)), 0))
     return columns
+
+
+def collection_condition(collection: CollectionFilter) -> ColumnElement[bool] | None:
+    """SQL predicate for the user-facing collection tabs (interested / archived)."""
+    if collection == "interested":
+        mf = aliased(MemberFeedback)
+        newer_dismiss = aliased(MemberFeedback)
+        return (
+            select(mf.id)
+            .where(
+                mf.member_profile_id == MemberRecommendation.member_profile_id,
+                mf.paper_id == MemberRecommendation.paper_id,
+                mf.action == "interested",
+                ~select(newer_dismiss.id)
+                .where(
+                    newer_dismiss.member_profile_id == mf.member_profile_id,
+                    newer_dismiss.paper_id == mf.paper_id,
+                    newer_dismiss.action == "not_relevant",
+                    or_(
+                        newer_dismiss.created_at > mf.created_at,
+                        and_(
+                            newer_dismiss.created_at == mf.created_at,
+                            newer_dismiss.id > mf.id,
+                        ),
+                    ),
+                )
+                .exists(),
+            )
+            .exists()
+        )
+    if collection == "archived":
+        ze = aliased(ZoteroExport)
+        return (
+            select(ze.id)
+            .where(
+                ze.member_profile_id == MemberRecommendation.member_profile_id,
+                ze.paper_id == MemberRecommendation.paper_id,
+                ze.status.in_(("succeeded", "partial")),
+                ze.item_key.is_not(None),
+                func.length(func.trim(ze.item_key)) > 0,
+            )
+            .exists()
+        )
+    return None
+
+
+def collection_facet_columns() -> list[ColumnElement[int]]:
+    """Aggregate columns: total, then one count per entry in ``COLLECTION_FILTERS``."""
+    columns: list[ColumnElement[int]] = [func.count()]
+    for collection in COLLECTION_FILTERS:
+        condition = collection_condition(collection)
+        assert condition is not None
+        columns.append(func.coalesce(func.sum(case((condition, 1), else_=0)), 0))
+    return columns
+
+
+def resolve_recent_window(
+    session: Session,
+    *,
+    desktop: bool,
+    timezone: str,
+    recent_days: int | None,
+    fallback_latest: bool,
+    scope_conditions: list[ColumnElement[bool]],
+    now: datetime | None = None,
+) -> tuple[datetime | None, datetime | None, bool, str | None]:
+    """Resolve the active time window for Today's Feed with single-day fallback.
+
+    Returns ``(window_start, window_end, used_fallback, window_date_iso)`` in UTC.
+    When ``fallback_latest`` is true and the primary window has zero recommendations,
+    falls back to the local calendar day of the most recent recommendation.
+    """
+    if not desktop or recent_days is None:
+        return None, None, False, None
+    from app.services.desktop_reading import recent_paper_cutoff
+
+    zone = ZoneInfo(timezone)
+    cutoff = (
+        recent_paper_cutoff(recent_days, timezone)
+        if now is None
+        else recent_paper_cutoff(recent_days, timezone, now=now)
+    )
+    cutoff_utc = cutoff.astimezone(UTC) if cutoff.tzinfo is not None else cutoff.replace(tzinfo=UTC)
+    if not fallback_latest:
+        return cutoff_utc, None, False, cutoff.astimezone(zone).date().isoformat()
+
+    delivery_date = delivery_date_expr(desktop)
+    has_recent = (
+        session.scalar(
+            select(MemberRecommendation.id)
+            .where(*scope_conditions, delivery_date >= cutoff_utc)
+            .limit(1)
+        )
+        is not None
+    )
+    if has_recent:
+        return cutoff_utc, None, False, cutoff.astimezone(zone).date().isoformat()
+
+    latest_dt = session.scalar(
+        select(func.max(delivery_date)).where(*scope_conditions)
+    )
+    if latest_dt is None:
+        return cutoff_utc, None, False, None
+    if latest_dt.tzinfo is None:
+        latest_dt = latest_dt.replace(tzinfo=UTC)
+    local_day = latest_dt.astimezone(zone).date()
+    day_start = datetime.combine(local_day, time.min, zone).astimezone(UTC)
+    day_end = datetime.combine(local_day + timedelta(days=1), time.min, zone).astimezone(UTC)
+    return day_start, day_end, True, local_day.isoformat()

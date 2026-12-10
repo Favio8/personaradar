@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PortalRecommendation, ZoteroExportReceipt } from '../../types'
-import { dayLabel, mastheadDate, tierOptions, zoteroActionText } from './feedModel'
+import { collectionOptions, dayLabel, formatIsoDayLabel, mastheadDate, tierOptions, zoteroActionText } from './feedModel'
 import { evidenceOf, receiptView, tierLabel, type RecommendationFeed } from './useRecommendationFeed'
 
 const receipt = (patch: Partial<ZoteroExportReceipt>): ZoteroExportReceipt => ({
@@ -71,6 +71,20 @@ describe('evidenceOf', () => {
   })
 })
 
+describe('collectionOptions', () => {
+  it('always keeps All / Interested / Archived visible even when counts are zero', () => {
+    const empty = collectionOptions({ focused: false, collectionFacets: { all: 0, interested: 0, archived: 0 } })
+    expect(empty.map(o => [o.value, o.label, o.count])).toEqual([
+      ['all', '全部', 0],
+      ['interested', '感兴趣', 0],
+      ['archived', '已归档', 0],
+    ])
+    const loading = collectionOptions({ focused: false, collectionFacets: undefined })
+    expect(loading.map(o => o.value)).toEqual(['all', 'interested', 'archived'])
+    expect(collectionOptions({ focused: true, collectionFacets: { all: 5, interested: 2, archived: 1 } })).toEqual([])
+  })
+})
+
 describe('tierOptions', () => {
   const feed = (tier: RecommendationFeed['tier'], facets: RecommendationFeed['facets']) =>
     ({ tier, facets, focused: false }) as RecommendationFeed
@@ -93,5 +107,9 @@ describe('dates', () => {
   it('writes the masthead date in Chinese numerals', () => {
     expect(mastheadDate(new Date(2026, 11, 9))).toBe('二〇二六年十二月九日 · 星期三')
     expect(mastheadDate(new Date(2026, 0, 23))).toBe('二〇二六年一月二十三日 · 星期五')
+  })
+  it('formats ISO calendar dates for fallback banners', () => {
+    expect(formatIsoDayLabel('2026-12-09')).toContain('12月9日')
+    expect(formatIsoDayLabel(null)).toBe('')
   })
 })

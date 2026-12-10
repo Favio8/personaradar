@@ -551,6 +551,7 @@ span.feed-locator { cursor: default; }
 .fc-seg + .fc-seg { padding-left: 0; border-left: 0; }
 .fc-chip[data-active] { border-color: color-mix(in srgb, var(--ink-vermilion) 40%, var(--ink-line)); color: var(--ink-vermilion); background: color-mix(in srgb, var(--ink-vermilion) 6%, var(--ink-surface)); }
 .fc-notes { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 8px 18px; font-size: 12px; color: var(--ink-muted); border-bottom: 1px solid var(--ink-line-soft); }
+.fc-fallback-note { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; line-height: 1.5; }
 .fc-more-filters { display: grid; gap: 12px; width: 280px; }
 .fc-more-filters label { display: grid; gap: 4px; font-size: 12px; color: var(--ink-muted); }
 .fc-more-filters .fc-switch { display: flex; align-items: center; gap: 8px; }

@@ -35,6 +35,7 @@ import {
   LikeOutlined,
   LinkOutlined,
   ReadOutlined,
+  ReloadOutlined,
 } from '@ant-design/icons'
 import type { Dayjs } from 'dayjs'
 import { api } from '../api'
@@ -60,6 +61,8 @@ import {
 import { noticeKey } from '../components/deliveryHelpers'
 import { buildZoteroExportInit, latestExportByPaper, loadZoteroCollections, zoteroCollectionTree, zoteroExportStatusMeta, zoteroReasonText } from '../components/zoteroDisplay'
 import { newRequestKey } from '../requestKey'
+import { formatIsoDayLabel } from '../components/feed/feedModel'
+import type { CollectionFilter } from '../components/feed/useRecommendationFeed'
 import type { PageResult, PaperComment, PortalMe, PortalRecommendation, ZoteroExportReceipt } from '../types'
 
 const channelOptions = [
@@ -104,7 +107,13 @@ const initialFilters: Filters = { chatId: '', q: '', range: null, page: 1, pageS
 
 type TierFilter = 'all' | 'must_read' | 'visual' | 'downgraded'
 type TierFacets = Record<TierFilter, number>
-type RecommendationPage = PageResult<PortalRecommendation> & { facets?: TierFacets }
+type CollectionFacets = Record<CollectionFilter, number>
+type RecommendationPage = PageResult<PortalRecommendation> & {
+  facets?: TierFacets
+  collection_facets?: CollectionFacets
+  window_fallback?: boolean
+  window_date?: string | null
+}
 
 function PaperCommentSection({
   paperId,
@@ -195,6 +204,7 @@ function PaperCommentSection({
 export default function PortalPapersPage({
   embedded = false,
   emptyHint,
+  todayOnly = false,
   recentDays,
   historyAfterDays,
   directions,
@@ -204,6 +214,7 @@ export default function PortalPapersPage({
 }: {
   embedded?: boolean
   emptyHint?: string
+  todayOnly?: boolean
   recentDays?: number
   /** Delivery history: hide the papers the home feed already shows for this many days. */
   historyAfterDays?: number
@@ -233,13 +244,13 @@ export default function PortalPapersPage({
   const [includeRecent, setIncludeRecent] = useState(false)
   const [commentPanels, setCommentPanels] = useState<Record<number, boolean>>({})
 
-  const [reading, setReading] = useState<{ title: string; url: string } | null>(null)
+  const [reading, setReading] = useState<{ recId: number; asset: 'note' | 'pdf'; title: string; url: string } | null>(null)
   const [auditItem, setAuditItem] = useState<PortalRecommendation | null>(null)
-  const [tierFilter, setTierState] = useState<TierFilter>('all')
+  const [collectionFilter, setCollectionState] = useState<CollectionFilter>('all')
   const [readState, setReadStateValue] = useState<'all' | 'unread' | 'read'>(defaultReadState)
   // Every server-side filter change returns to page 1 so the list never lands past its end.
-  const setTierFilter = (value: TierFilter) => {
-    setTierState(value)
+  const setCollectionFilter = (value: CollectionFilter) => {
+    setCollectionState(value)
     setFilters(previous => ({ ...previous, page: 1 }))
   }
   const setReadState = (value: 'all' | 'unread' | 'read') => {
@@ -282,7 +293,10 @@ export default function PortalPapersPage({
       setZoteroPaper(current => current?.id === receipt.paper_id ? null : current)
     },
     onError: error => message.error(error.message),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ['zotero-exports'] }),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['zotero-exports'] })
+      void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] })
+    },
   })
 
   const meQuery = useQuery({ queryKey: ['portal-me'], enabled: !embedded, queryFn: () => api<PortalMe>('/api/member/auth/me') })
@@ -292,18 +306,23 @@ export default function PortalPapersPage({
   const focused = Number.isSafeInteger(linkedRecommendation) && linkedRecommendation > 0
   // Filters that also scope "mark all as read", so the bulk action matches what is listed.
   const scope = new URLSearchParams()
-  if (!focused && recentDays) scope.set('recent_days', String(recentDays))
+  if (!focused && todayOnly) {
+    scope.set('recent_days', '1')
+    scope.set('fallback_latest', 'true')
+  } else if (!focused && recentDays) {
+    scope.set('recent_days', String(recentDays))
+  }
   if (!focused && historyAfterDays && !includeRecent) {
     scope.set('exclude_recent_days', String(historyAfterDays))
   }
   if (!focused && direction) scope.set('direction_id', String(direction))
   // A notification link targets one recommendation, so earlier search filters must not hide it.
   if (!focused && filters.q) scope.set('q', filters.q)
-  if (!focused && embedded && tierFilter !== 'all') scope.set('tier', tierFilter)
+  if (!focused && embedded && collectionFilter !== 'all') scope.set('collection', collectionFilter)
   if (!focused && filters.range?.[0]) scope.set('date_from', filters.range[0].startOf('day').toISOString())
   if (!focused && filters.range?.[1]) scope.set('date_to', filters.range[1].endOf('day').toISOString())
   const scopeQuery = scope.toString()
-  const hasScopedFilter = Boolean(filters.q || filters.range || direction || tierFilter !== 'all')
+  const hasScopedFilter = Boolean(filters.q || filters.range || direction || collectionFilter !== 'all')
   if (focused) params.set('recommendation_id', String(linkedRecommendation))
   scope.forEach((value, key) => params.set(key, value))
   if (!focused && embedded && readState !== 'all') params.set('read_state', readState)
@@ -377,10 +396,29 @@ export default function PortalPapersPage({
   })
   const older = olderExports.data
   const byPaper = { ...latestExportByPaper(older ?? []), ...latest }
+  const regenerateNote = useMutation({
+    mutationFn: (recId: number) =>
+      api<{ status: string; note_version?: string; has_deep_note?: boolean }>(
+        `/api/member/radar/readings/${recId}/note/regenerate`,
+        { method: 'POST' },
+      ),
+    onSuccess: (res, recId) => {
+      const base = resolveApiUrl(`/api/member/radar/readings/${recId}/note`)
+      setReading(current =>
+        current && current.recId === recId && current.asset === 'note'
+          ? { ...current, url: `${base}?_v=${Date.now()}` }
+          : current,
+      )
+      void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] })
+      void message.success(res.has_deep_note ? '已基于本地全文重新生成精读笔记' : '已重新生成精读笔记')
+    },
+    onError: (error: Error) => void message.error(error.message),
+  })
   const previous = useRef(new Set<string>())
   useEffect(() => {
     const receipts = [...(recent ?? []), ...(older ?? [])]
-    if (receipts.some(item => previous.current.has(item.export_id) && item.status === 'succeeded' && item.item_key && item.note_key)) {
+    if (receipts.some(item => previous.current.has(item.export_id) && ['succeeded', 'partial'].includes(item.status) && item.item_key)) {
+      void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] })
       void queryClient.invalidateQueries({ queryKey: ['radar-profile-events'] })
     }
     previous.current = new Set(receipts.filter(item => item.status !== 'succeeded').map(item => item.export_id))
@@ -547,30 +585,43 @@ export default function PortalPapersPage({
           />
         </Space>
       </Card>}
-      {embedded && !focused && listQuery.data?.facets && (() => {
-        // Counts come from the server and cover every page of the current filters.
-        const facets = listQuery.data.facets
-        const showAll = tierFilter !== 'all'
-        if (!showAll && facets.must_read === 0 && facets.visual === 0 && facets.downgraded === 0) return null
-        const pill = (value: TierFilter, label: string, tone?: 'warn') => (
-          <button type="button" className="ink-tier-pill" data-tone={tone}
-            aria-pressed={tierFilter === value} data-active={tierFilter === value || undefined}
-            onClick={() => setTierFilter(value)}>
-            {label} ({facets[value]})
+      {embedded && !focused && (() => {
+        const facets = listQuery.data?.collection_facets
+        const pill = (value: CollectionFilter, label: string) => (
+          <button type="button" className="ink-tier-pill"
+            aria-pressed={collectionFilter === value} data-active={collectionFilter === value || undefined}
+            onClick={() => setCollectionFilter(value)}>
+            {label}{facets ? ` (${facets[value]})` : ''}
           </button>
         )
         return (
-          <div className="ink-tier-filter-bar" role="group" aria-label="按核验分级筛选">
+          <div className="ink-tier-filter-bar" role="group" aria-label="按分类筛选">
             {pill('all', '全部')}
-            {pill('must_read', '精读')}
-            {(facets.visual > 0 || tierFilter === 'visual') && pill('visual', '含图表核验')}
-            {(facets.downgraded > 0 || tierFilter === 'downgraded') && pill('downgraded', '防幻觉降级', 'warn')}
+            {pill('interested', '感兴趣')}
+            {pill('archived', '已归档')}
           </div>
         )
       })()}
+      {embedded && !focused && listQuery.data?.window_fallback && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          title={`今天暂无新推送，已自动展示最近一次推送${listQuery.data.window_date ? `（${formatIsoDayLabel(listQuery.data.window_date)}）` : ''}。`}
+          action={onOpenHistory && <Button size="small" type="link" onClick={onOpenHistory}>查看推送历史</Button>}
+        />
+      )}
       {/* Readers live outside the list so a refetch that empties it does not close them. */}
-      <Drawer title={reading?.title} open={!!reading} onClose={() => setReading(null)} size="min(960px, 100vw)" zIndex={1010} destroyOnHidden>
-        {reading && <iframe className="radar-reading-frame" title={reading.title} src={reading.url} />}
+      <Drawer title={reading?.title} open={!!reading}
+        onClose={() => { if (!regenerateNote.isPending) setReading(null) }}
+        extra={reading?.asset === 'note' && (
+          <Button size="small" icon={<ReloadOutlined />} loading={regenerateNote.isPending}
+            onClick={() => regenerateNote.mutate(reading.recId)}>
+            {regenerateNote.isPending ? '正在重新生成…' : '重新生成笔记'}
+          </Button>
+        )}
+        size="min(960px, 100vw)" zIndex={1010} destroyOnHidden>
+        {reading && <iframe key={reading.url} className="radar-reading-frame" title={reading.title} src={reading.url} />}
       </Drawer>
       {auditItem?.decision && (
         <EvidenceAuditDrawer
@@ -584,6 +635,8 @@ export default function PortalPapersPage({
           onOpenPdf={page => {
             markRead(auditItem)
             setReading({
+              recId: auditItem.id,
+              asset: 'pdf',
               title: auditItem.paper.title,
               url: resolveApiUrl('/api/member/radar/readings/' + auditItem.id + '/pdf') + (page ? '#page=' + page : ''),
             })
@@ -591,6 +644,8 @@ export default function PortalPapersPage({
           onOpenNote={() => {
             markRead(auditItem)
             setReading({
+              recId: auditItem.id,
+              asset: 'note',
               title: auditItem.paper.title,
               url: resolveApiUrl('/api/member/radar/readings/' + auditItem.id + '/note'),
             })
@@ -603,23 +658,27 @@ export default function PortalPapersPage({
         <Alert type="error" showIcon message="加载论文列表失败" description={(listQuery.error as Error).message} />
       ) : (() => {
         const visibleItems = listQuery.data.items
-        const hasActiveFilter = !focused && Boolean(filters.q || filters.range || direction || filters.channel || filters.status || tierFilter !== 'all')
+        const hasActiveFilter = !focused && Boolean(filters.q || filters.range || direction || filters.channel || filters.status || collectionFilter !== 'all')
         if (visibleItems.length === 0) {
           const unreadEmpty = embedded && readState === 'unread' && !hasActiveFilter
           return (
             <Card><Empty description={unreadEmpty
-              ? '近期推荐论文已全部阅读完毕，可切换到「已读」回看，更早的论文在「推送历史」。'
+              ? '当前未读论文已全部阅读完毕，可切换到「全部」或「已读」回看。'
+              : collectionFilter === 'interested'
+              ? '暂无标记为「感兴趣」的论文。点击「喜欢」即可收入此处。'
+              : collectionFilter === 'archived'
+              ? '暂无已归档到 Zotero 的论文。点击「存入 Zotero」即可归档。'
               : hasActiveFilter ? '当前筛选条件下没有推荐记录'
-              : historyAfterDays && !includeRecent ? `最近 ${historyAfterDays} 天的推送在「论文推荐」中，这里暂时没有更早的记录。`
+              : historyAfterDays && !includeRecent ? `最近 ${historyAfterDays} 天的推送在「今日推送」中，这里暂时没有更早的记录。`
               : embedded ? emptyHint ?? '还没有论文推荐。填写研究目标即可开始扫描。' : '没有符合条件的推荐记录'}>
               <Space wrap>
-                {unreadEmpty && <Button size="small" onClick={() => setReadState('read')}>查看已读</Button>}
+                {unreadEmpty && <Button size="small" onClick={() => setReadState('all')}>查看全部</Button>}
                 {historyAfterDays && !includeRecent ? <Button size="small" onClick={() => setIncludeRecent(true)}>包含最近 {historyAfterDays} 天</Button> : null}
                 {unreadEmpty && onOpenHistory && <Button size="small" type="primary" onClick={onOpenHistory}>查看推送历史</Button>}
-                {tierFilter !== 'all' && <Button size="small" onClick={() => setTierFilter('all')}>查看全部推荐</Button>}
+                {collectionFilter !== 'all' && <Button size="small" onClick={() => setCollectionFilter('all')}>查看全部推荐</Button>}
                 {listQuery.data.page > 1 && listQuery.data.total > 0 && <Button size="small"
                   onClick={() => setFilters(previous => ({ ...previous, page: 1 }))}>回到第一页</Button>}
-                {embedded && emptyHint && tierFilter === 'all' && !unreadEmpty && <Link to="/search">前往主题检索</Link>}
+                {embedded && emptyHint && collectionFilter === 'all' && !unreadEmpty && <Link to="/search">前往主题检索</Link>}
               </Space>
             </Empty></Card>
           )
@@ -637,7 +696,7 @@ export default function PortalPapersPage({
               const pdfUrl = safeHttpUrl(item.paper.pdf_url)
               const openReading = (asset: 'note' | 'pdf', page?: number | null) => {
                 markRead(item)
-                setReading({ title: item.paper.title,
+                setReading({ recId: item.id, asset, title: item.paper.title,
                   url: resolveApiUrl('/api/member/radar/readings/' + item.id + '/' + asset) + (page ? '#page=' + page : '') })
               }
               const receipt = byPaper[paperId]

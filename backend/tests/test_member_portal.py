@@ -168,6 +168,9 @@ def test_recommendations_empty_without_profiles() -> None:
     assert response.json() == {
         "items": [], "total": 0, "page": 1, "page_size": 20,
         "facets": {"all": 0, "must_read": 0, "visual": 0, "downgraded": 0},
+        "collection_facets": {"all": 0, "interested": 0, "archived": 0},
+        "window_fallback": False,
+        "window_date": None,
     }
 
 

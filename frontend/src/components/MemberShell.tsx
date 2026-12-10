@@ -26,7 +26,6 @@ import {
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { isManagedWorkspace } from '../desktopBridge'
-import { deliveryKey, type DeliveryStatus } from './deliveryHelpers'
 import { useAppearance } from './appearance'
 import InkSealMark from './BrandMark'
 import { useModelReadiness } from './modelReadiness'
@@ -39,12 +38,9 @@ import './SingleUserShell.css'
 /** Sidebar for the compact feed layouts: today, history and news, then the research tools. */
 function CompactNav({ feedTab, home }: { feedTab: string | null; home: boolean }) {
   const managed = isManagedWorkspace()
-  const prefs = useQuery({ queryKey: deliveryKey, enabled: managed,
-    queryFn: () => api<DeliveryStatus>('/api/member/radar/delivery'), retry: false, refetchInterval: 30_000 })
-  const days = prefs.data?.preferences?.paper_history_days ?? 7
   const papers = useQuery({
-    queryKey: ['portal-recommendations', 'badge', days], enabled: managed && !prefs.isPending,
-    queryFn: () => api<{ total: number }>(`/api/member/recommendations?status=pushed&read_state=unread${days ? `&recent_days=${days}` : ''}&page=1&page_size=1`),
+    queryKey: ['portal-recommendations', 'badge', 'today'], enabled: managed,
+    queryFn: () => api<{ total: number }>('/api/member/recommendations?status=pushed&read_state=unread&recent_days=1&fallback_latest=true&page=1&page_size=1'),
     refetchInterval: 60_000,
   })
   const news = useQuery({

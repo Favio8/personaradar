@@ -68,9 +68,13 @@ from app.services.news_feeds import (
 from app.services.news_rss import NewsRssError, NewsRssService
 from app.services.radar_scan import lock_workspace_scans
 from app.services.recommendation_filters import (
+    CollectionFilter,
     FilterError,
     TierFilter,
+    collection_condition,
+    delivery_date_expr,
     recommendation_conditions,
+    resolve_recent_window,
     tier_condition,
 )
 from app.services.research_directions import direction_contexts_for_open_id
@@ -489,7 +493,7 @@ def startup_preview(principal: Local, session: Db) -> dict[str, object]:
         raise HTTPException(404)
     items = cast(list[dict[str, Any]], list_recommendations(
         principal, session, q=None, status="pushed", recommendation_id=None,
-        recent_days=read_delivery(settings).paper_history_days or None,
+        recent_days=1, fallback_latest=True,
         direction_id=None, page=1, page_size=6,
     )["items"])
     news = cast(list[dict[str, Any]], list_subscription_news(principal, session)["items"])
@@ -737,25 +741,47 @@ def mark_all_papers_read(
     session: Db,
     recent_days: Annotated[int | None, Query(ge=1, le=30)] = None,
     exclude_recent_days: Annotated[int | None, Query(ge=1, le=30)] = None,
+    fallback_latest: bool = False,
     q: Annotated[str | None, Query(max_length=200)] = None,
     direction_id: Annotated[int | None, Query(ge=1)] = None,
     tier: TierFilter = "all",
+    collection: CollectionFilter = "all",
     date_from: datetime | None = None,
     date_to: datetime | None = None,
 ) -> dict[str, int]:
     """Mark every unread pushed paper that matches the visible list filters."""
     now = datetime.now(UTC)
-    conditions = [
+    profile = profile_for_open_id(session, principal.open_id)
+    if profile is None:
+        return {"marked": 0}
+    scope_conditions = [
         MemberRecommendation.status == "pushed",
-        MemberProfile.open_id == principal.open_id,
+        MemberRecommendation.member_profile_id == profile.id,
     ]
+    conditions = list(scope_conditions)
+    effective_recent_days = recent_days
+    if recent_days is not None and fallback_latest:
+        delivery_date = delivery_date_expr(True)
+        window_start, window_end, _, _ = resolve_recent_window(
+            session,
+            desktop=True,
+            timezone=get_settings().schedule_timezone,
+            recent_days=recent_days,
+            fallback_latest=True,
+            scope_conditions=scope_conditions,
+        )
+        if window_start is not None:
+            conditions.append(delivery_date >= window_start)
+        if window_end is not None:
+            conditions.append(delivery_date < window_end)
+        effective_recent_days = None
     try:
         conditions.extend(
             recommendation_conditions(
                 desktop=True,
                 timezone=get_settings().schedule_timezone,
                 q=q,
-                recent_days=recent_days,
+                recent_days=effective_recent_days,
                 exclude_recent_days=exclude_recent_days,
                 read_state="unread",
                 direction_id=direction_id,
@@ -768,10 +794,12 @@ def mark_all_papers_read(
     selected_tier = tier_condition(tier)
     if selected_tier is not None:
         conditions.append(selected_tier)
+    selected_collection = collection_condition(collection)
+    if selected_collection is not None:
+        conditions.append(selected_collection)
     rec_ids = list(
         session.scalars(
             select(MemberRecommendation.id)
-            .join(MemberProfile, MemberProfile.id == MemberRecommendation.member_profile_id)
             .join(Paper, Paper.id == MemberRecommendation.paper_id)
             .where(*conditions)
         )

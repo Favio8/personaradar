@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import dayjs from 'dayjs'
-import { App, Drawer } from 'antd'
+import { App, Button, Drawer } from 'antd'
+import { ReloadOutlined } from '@ant-design/icons'
 import { api } from '../../api'
 import { isManagedWorkspace, resolveApiUrl } from '../../desktopBridge'
 import { finishStartupPreview } from '../../startupPreview'
@@ -24,8 +25,14 @@ import ZoteroSaveModal, { type ZoteroTarget } from './ZoteroSaveModal'
 
 export type ReadState = 'unread' | 'all' | 'read'
 export type TierFilter = 'all' | 'must_read' | 'visual' | 'downgraded'
+export type CollectionFilter = 'all' | 'interested' | 'archived'
 export type FeedbackAction = 'interested' | 'not_relevant'
-type FeedPage = PageResult<PortalRecommendation> & { facets?: Record<TierFilter, number> }
+type FeedPage = PageResult<PortalRecommendation> & {
+  facets?: Record<TierFilter, number>
+  collection_facets?: Record<CollectionFilter, number>
+  window_fallback?: boolean
+  window_date?: string | null
+}
 
 const PAGE_STEP = 20
 /** The recommendations endpoint caps page_size at 100; older items live in the delivery history. */
@@ -33,9 +40,9 @@ const PAGE_LIMIT = 100
 export const FEEDBACK_LABELS: Record<FeedbackAction, string> = { interested: '喜欢', not_relevant: '不感兴趣' }
 
 export interface FeedOptions {
+  /** Today's Feed: scope to today, automatically falling back to the latest push day if today is empty. */
+  todayOnly?: boolean
   recentDays?: number
-  /** Delivery history: hide the papers the home feed already shows for this many days. */
-  historyAfterDays?: number
   initialFeed?: boolean
   defaultReadState?: ReadState
   /** Off while another tab is shown, so the list and receipt polling do not run unseen. */
@@ -125,7 +132,7 @@ export function authorsOf(paper: PortalRecommendation['paper'], limit = 6): stri
  * Data and actions for the paper recommendation tab, shared by the compact layouts.
  * Query keys and endpoints match the classic cards so caches and invalidations stay in sync.
  */
-export function useRecommendationFeed({ recentDays, historyAfterDays, initialFeed, defaultReadState = 'all', enabled = true }: FeedOptions) {
+export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defaultReadState = 'all', enabled = true }: FeedOptions) {
   const { message } = App.useApp()
   const client = useQueryClient()
   const [searchParams] = useSearchParams()
@@ -133,32 +140,26 @@ export function useRecommendationFeed({ recentDays, historyAfterDays, initialFee
   const focused = Number.isSafeInteger(linked) && linked > 0
   const [readState, setReadStateValue] = useState<ReadState>(defaultReadState)
   const [tier, setTierValue] = useState<TierFilter>('all')
+  const [collection, setCollectionValue] = useState<CollectionFilter>('all')
   const [query, setQueryValue] = useState('')
   const [direction, setDirectionValue] = useState<number>()
-  const [includeRecent, setIncludeRecentValue] = useState(false)
   const [range, setRangeValue] = useState<[string, string] | null>(null)
   const [pageSize, setPageSize] = useState(PAGE_STEP)
-  const [reading, setReading] = useState<{ title: string; url: string } | null>(null)
+  const [reading, setReading] = useState<{ recId: number; asset: 'note' | 'pdf'; title: string; url: string } | null>(null)
   const [abstractItem, setAbstractItem] = useState<PortalRecommendation | null>(null)
   const [auditItem, setAuditItem] = useState<PortalRecommendation | null>(null)
   const [zoteroTarget, setZoteroTarget] = useState<ZoteroTarget | null>(null)
 
   const [page, setPage] = useState(1)
-  // The home feed covers the recent window; when that window holds no pushes at all, it shows the latest
-  // pushes instead, so the page never opens blank. Every filter and bulk action then applies to that list.
-  const probeKey = recentDays ? new URLSearchParams({ status: 'pushed', recent_days: String(recentDays), page: '1', page_size: '1' }).toString() : ''
-  const probe = useQuery({
-    queryKey: ['portal-recommendations', 'probe', probeKey],
-    queryFn: () => api<FeedPage>(`/api/member/recommendations?${probeKey}`),
-    enabled: enabled && Boolean(recentDays) && !focused,
-  })
-  const fallback = Boolean(recentDays && probe.data && probe.data.total === 0)
-  const windowDays = fallback ? undefined : recentDays
 
   // Filters that also scope "mark all as read", so the bulk action matches what is listed.
   const scope = new URLSearchParams()
-  if (!focused && windowDays) scope.set('recent_days', String(windowDays))
-  if (!focused && historyAfterDays && !includeRecent) scope.set('exclude_recent_days', String(historyAfterDays))
+  if (!focused && todayOnly) {
+    scope.set('recent_days', '1')
+    scope.set('fallback_latest', 'true')
+  } else if (!focused && recentDays) {
+    scope.set('recent_days', String(recentDays))
+  }
   if (!focused && direction) scope.set('direction_id', String(direction))
   if (!focused && range) {
     scope.set('date_from', dayjs(range[0]).startOf('day').toISOString())
@@ -166,6 +167,7 @@ export function useRecommendationFeed({ recentDays, historyAfterDays, initialFee
   }
   if (!focused && query) scope.set('q', query)
   if (!focused && tier !== 'all') scope.set('tier', tier)
+  if (!focused && collection !== 'all') scope.set('collection', collection)
   const scopeQuery = scope.toString()
   const params = new URLSearchParams()
   if (focused) params.set('recommendation_id', String(linked))
@@ -180,10 +182,11 @@ export function useRecommendationFeed({ recentDays, historyAfterDays, initialFee
     queryKey: ['portal-recommendations', listKey],
     queryFn: () => api<FeedPage>(`/api/member/recommendations?${listKey}`),
     placeholderData: keepPreviousData,
-    // Wait for the window probe so the first request already uses the right scope.
-    enabled: enabled && (!recentDays || focused || probe.isFetched),
+    enabled,
   })
-  const hasScopedFilter = Boolean(query || tier !== 'all' || direction || range)
+  const fallback = Boolean(!focused && list.data?.window_fallback)
+  const fallbackDate = list.data?.window_date ?? null
+  const hasScopedFilter = Boolean(query || tier !== 'all' || collection !== 'all' || direction || range)
   useEffect(() => {
     if (initialFeed && !list.isPending) finishStartupPreview()
   }, [initialFeed, list.isPending])
@@ -256,10 +259,29 @@ export function useRecommendationFeed({ recentDays, historyAfterDays, initialFee
   })
   const older = olderExports.data
   const byPaper = { ...latestExportByPaper(older ?? []), ...latest }
+  const regenerateNote = useMutation({
+    mutationFn: (recId: number) =>
+      api<{ status: string; note_version?: string; has_deep_note?: boolean; table_comparisons_count?: number }>(
+        `/api/member/radar/readings/${recId}/note/regenerate`,
+        { method: 'POST' },
+      ),
+    onSuccess: (res, recId) => {
+      const base = resolveApiUrl(`/api/member/radar/readings/${recId}/note`)
+      setReading(current =>
+        current && current.recId === recId && current.asset === 'note'
+          ? { ...current, url: `${base}?_v=${Date.now()}` }
+          : current,
+      )
+      void client.invalidateQueries({ queryKey: ['portal-recommendations'] })
+      void message.success(res.has_deep_note ? '已基于本地全文重新生成精读笔记' : '已重新生成精读笔记')
+    },
+    onError: (error: Error) => void message.error(error.message),
+  })
   const pendingExports = useRef(new Set<string>())
   useEffect(() => {
     const receipts = [...(recent ?? []), ...(older ?? [])]
-    if (receipts.some(item => pendingExports.current.has(item.export_id) && item.status === 'succeeded' && item.item_key && item.note_key)) {
+    if (receipts.some(item => pendingExports.current.has(item.export_id) && ['succeeded', 'partial'].includes(item.status) && item.item_key)) {
+      void client.invalidateQueries({ queryKey: ['portal-recommendations'] })
       void client.invalidateQueries({ queryKey: ['radar-profile-events'] })
     }
     pendingExports.current = new Set(receipts.filter(item => item.status !== 'succeeded').map(item => item.export_id))
@@ -277,20 +299,28 @@ export function useRecommendationFeed({ recentDays, historyAfterDays, initialFee
       title={abstractItem.paper.title} original={abstractItem.paper.abstract}
       sourceUrl={abstractItem.paper.url} onClose={() => setAbstractItem(null)} />}
     {zoteroTarget && <ZoteroSaveModal key={zoteroTarget.paperId} target={zoteroTarget} onClose={() => setZoteroTarget(null)} />}
-    <Drawer title={reading?.title} open={!!reading} onClose={() => setReading(null)} size="min(960px, 100vw)" zIndex={1010} destroyOnHidden>
-      {reading && <iframe className="radar-reading-frame" title={reading.title} src={reading.url} />}
+    <Drawer title={reading?.title} open={!!reading}
+      onClose={() => { if (!regenerateNote.isPending) setReading(null) }}
+      extra={reading?.asset === 'note' && (
+        <Button size="small" icon={<ReloadOutlined />} loading={regenerateNote.isPending}
+          onClick={() => regenerateNote.mutate(reading.recId)}>
+          {regenerateNote.isPending ? '正在重新生成…' : '重新生成笔记'}
+        </Button>
+      )}
+      size="min(960px, 100vw)" zIndex={1010} destroyOnHidden>
+      {reading && <iframe key={reading.url} className="radar-reading-frame" title={reading.title} src={reading.url} />}
     </Drawer>
     {auditItem?.decision && <EvidenceAuditDrawer key={auditItem.id} open recId={auditItem.id}
       paperTitle={auditItem.paper.title} snapshot={auditItem.decision} embedded
       onClose={() => setAuditItem(null)}
-      onOpenPdf={page => setReading({ title: auditItem.paper.title,
+      onOpenPdf={page => setReading({ recId: auditItem.id, asset: 'pdf', title: auditItem.paper.title,
         url: resolveApiUrl(`/api/member/radar/readings/${auditItem.id}/pdf`) + (page ? `#page=${page}` : '') })}
-      onOpenNote={() => setReading({ title: auditItem.paper.title,
+      onOpenNote={() => setReading({ recId: auditItem.id, asset: 'note', title: auditItem.paper.title,
         url: resolveApiUrl(`/api/member/radar/readings/${auditItem.id}/note`) })} />}
   </>
 
   return {
-    list, items, total, focused, facets: list.data?.facets,
+    list, items, total, focused, facets: list.data?.facets, collectionFacets: list.data?.collection_facets,
     hasMore: !focused && page === 1 && items.length < total && pageSize < PAGE_LIMIT,
     // Past 100 rows the list pages instead of growing; the endpoint caps page_size at 100.
     paged: !focused && (page > 1 || (pageSize >= PAGE_LIMIT && total > PAGE_LIMIT)),
@@ -300,12 +330,12 @@ export function useRecommendationFeed({ recentDays, historyAfterDays, initialFee
     loadMore: () => setPageSize(size => Math.min(PAGE_LIMIT, size + PAGE_STEP)),
     readState, setReadState: (value: ReadState) => { setReadStateValue(value); resetPage() },
     tier, setTier: (value: TierFilter) => { setTierValue(value); resetPage() },
+    collection, setCollection: (value: CollectionFilter) => { setCollectionValue(value); resetPage() },
     query, setQuery: (value: string) => { setQueryValue(value.trim()); resetPage() },
-    hasScopedFilter, fallback,
+    hasScopedFilter, fallback, fallbackDate,
     direction, setDirection: (value?: number) => { setDirectionValue(value); resetPage() },
-    includeRecent, setIncludeRecent: (value: boolean) => { setIncludeRecentValue(value); resetPage() },
     range, setRange: (value: [string, string] | null) => { setRangeValue(value); resetPage() },
-    markAllRead, readingState, feedback,
+    markAllRead, readingState, feedback, regenerateNote,
     receiptFor: (item: PortalRecommendation) => receiptView(byPaper[item.paper.id]),
     overlayOpen: Boolean(reading || abstractItem || auditItem || zoteroTarget),
     markRead,
@@ -317,7 +347,7 @@ export function useRecommendationFeed({ recentDays, historyAfterDays, initialFee
     },
     openReading: (item: PortalRecommendation, asset: 'note' | 'pdf', page?: number | null) => {
       markRead(item)
-      setReading({ title: item.paper.title,
+      setReading({ recId: item.id, asset, title: item.paper.title,
         url: resolveApiUrl(`/api/member/radar/readings/${item.id}/${asset}`) + (page ? `#page=${page}` : '') })
     },
     openAbstract: (item: PortalRecommendation) => { markRead(item); setAbstractItem(item) },

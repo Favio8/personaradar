@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { Alert, Button, DatePicker, Drawer, Dropdown, Empty, Input, Modal, Popover, Select, Spin, Switch } from 'antd'
+import { Alert, Button, DatePicker, Drawer, Dropdown, Empty, Input, Modal, Popover, Select, Spin } from 'antd'
 import {
   CheckCircleOutlined,
   CloseOutlined,
@@ -26,7 +26,7 @@ import { deduplicateReasonAgainstSummary, isSameProse, visualAuditEmptyReason } 
 import { safeHttpUrl } from '../safeUrl'
 import { StoryBody, type Story } from '../SubscriptionNews'
 import { EvidenceCrop, Pager, PaperDetails, ReceiptNote } from './feedParts'
-import { dayLabel, formatShortTime, hasOpenOverlay, isTypingTarget, tierOptions, zoteroActionText, type FeedChrome, type FeedTab } from './feedModel'
+import { collectionOptions, dayLabel, formatIsoDayLabel, formatShortTime, hasOpenOverlay, isTypingTarget, zoteroActionText, type FeedChrome, type FeedTab } from './feedModel'
 import { NEWS_VIEWS, useNewsFeed, type NewsFeed } from './useNewsFeed'
 import {
   authorsOf,
@@ -255,18 +255,16 @@ function CommandButton({ chrome, onOpen, placeholder }: { chrome: FeedChrome; on
 }
 
 function HistoryFilters({ feed, chrome }: { feed: RecommendationFeed; chrome: FeedChrome }) {
-  const active = Number(Boolean(feed.direction)) + Number(Boolean(feed.range)) + Number(feed.includeRecent)
+  const active = Number(Boolean(feed.direction)) + Number(Boolean(feed.range))
   const content = <div className="fc-more-filters">
     {chrome.directions.length > 0 && <label><span>研究方向</span>
       <Select allowClear size="small" placeholder="全部研究方向" value={feed.direction} style={{ width: '100%' }}
         options={chrome.directions.map(item => ({ label: item.name, value: item.direction_id }))}
         onChange={value => feed.setDirection(value)} /></label>}
-    <label><span>推荐日期</span>
-      <DatePicker.RangePicker size="small" aria-label="推荐日期"
+    <label><span>推送日期</span>
+      <DatePicker.RangePicker size="small" aria-label="推送日期"
         value={feed.range ? [dayjs(feed.range[0]), dayjs(feed.range[1])] : null}
         onChange={value => feed.setRange(value?.[0] && value[1] ? [value[0].format('YYYY-MM-DD'), value[1].format('YYYY-MM-DD')] : null)} /></label>
-    {chrome.recentDays ? <label className="fc-switch"><Switch size="small" checked={feed.includeRecent}
-      onChange={checked => feed.setIncludeRecent(checked)} /><span>包含最近 {chrome.recentDays} 天</span></label> : null}
   </div>
   return <Popover trigger="click" placement="bottomLeft" content={content} title="筛选推送历史">
     <button type="button" className="fc-chip" data-active={active > 0 || undefined}><FilterOutlined /> 筛选{active ? ` ${active}` : ''}</button>
@@ -286,18 +284,16 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
     z: () => selected && feed.openZotero(selected),
     n: selected && evidenceOf(selected).mustRead ? () => feed.openReading(selected, 'note') : undefined,
   })
-  const tiers = tierOptions(feed)
+  const collections = collectionOptions(feed)
   const unreadEmpty = chrome.managed && feed.readState === 'unread' && !feed.hasScopedFilter
   const showMarkAll = chrome.managed && !feed.focused && items.some(item => !item.read_at && 'read_at' in item)
   const links = selected ? feed.links(selected) : null
-  const historySubtitle = chrome.recentDays
-    ? (feed.includeRecent ? `含最近 ${chrome.recentDays} 天` : `早于 ${chrome.recentDays} 天`)
-    : '全部推送'
+  const fallbackDay = formatIsoDayLabel(feed.fallbackDate)
   return <div className="fc-app">
     <section className="fc-list" aria-label="推荐列表">
       <header className="fc-lh">
         <div className="fc-lh-top"><h2>{mode === 'today' ? '今日推送' : '推送历史'}</h2>
-          <span>{mode === 'today' ? today() : historySubtitle}</span></div>
+          <span>{mode === 'today' ? today() : '全部推送'}</span></div>
         {mode === 'today' && <ScanLineRow chrome={chrome} />}
         {mode === 'today' && chrome.scanLine?.running && <div className="fc-progress" role="progressbar" aria-label="扫描进度"
           aria-valuenow={chrome.scanLine.progress} data-indeterminate={chrome.scanLine.progress === undefined || undefined}
@@ -305,9 +301,11 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
         <CommandButton chrome={chrome} onOpen={openPalette} placeholder="检索论文，或告诉雷达本次研究目标…" />
       </header>
       <div className="fc-filters">
-        {tiers.length > 0 && <div className="fc-seg" role="group" aria-label="按核验分级筛选">
-          {tiers.map(option => <button key={option.value} type="button" data-tone={option.tone}
-            aria-pressed={feed.tier === option.value} title={`${option.count} 篇`} onClick={() => feed.setTier(option.value)}>
+        {collections.length > 0 && <div className="fc-seg" role="group" aria-label="按分类筛选">
+          {collections.map(option => <button key={option.value} type="button"
+            aria-pressed={feed.collection === option.value}
+            title={option.count != null ? `${option.count} 篇` : undefined}
+            onClick={() => feed.setCollection(option.value)}>
             {option.label}</button>)}
         </div>}
         <span className="fc-spacer" />
@@ -318,7 +316,10 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
       {(feed.focused || feed.query || feed.fallback) && <div className="fc-notes">
         {feed.focused && chrome.clearRecommendation && <button type="button" className="fc-chip" data-active
           onClick={chrome.clearRecommendation}>正在查看指定推荐 · 查看全部推荐</button>}
-        {feed.fallback && <span>近 {chrome.recentDays} 天没有新推荐，显示最近的推送。</span>}
+        {feed.fallback && <span className="fc-fallback-note">
+          今天暂无新推送，已自动展示最近一次推送{fallbackDay ? `（${fallbackDay}）` : ''}。
+          {chrome.onOpenHistory && <button type="button" className="fc-textbtn" onClick={chrome.onOpenHistory}>查看推送历史</button>}
+        </span>}
         {feed.query && <button type="button" className="fc-chip" onClick={() => feed.setQuery('')}
           aria-label={`清除搜索 ${feed.query}`}>搜索：{feed.query} <CloseOutlined /></button>}
       </div>}
@@ -329,26 +330,24 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
             ? '没有找到这条推荐记录。'
             : feed.page > 1 && feed.total > 0 ? '当前页没有更多论文了。'
             : unreadEmpty
-            ? '没有未读论文了。关闭「仅未读」可回看全部推送。'
+            ? '没有未读论文了。关闭「未读」可回看全部推送。'
+            : feed.collection === 'interested'
+            ? '暂无标记为「感兴趣」的论文。在论文底部点「喜欢」即可收入此处。'
+            : feed.collection === 'archived'
+            ? '暂无已归档到 Zotero 的论文。点击「存入 Zotero」即可归档。'
             : feed.hasScopedFilter ? '当前筛选条件下没有推荐记录'
-            : mode === 'history' ? (chrome.recentDays
-              ? `最近 ${chrome.recentDays} 天的推送在「今日推送」中，这里暂时没有更早的记录。`
-              : '暂时没有推送历史记录。')
+            : mode === 'history' ? '暂时没有推送历史记录。'
             : chrome.emptyHint ?? '还没有论文推荐。填写研究目标即可开始扫描。'}>
             {feed.focused && chrome.clearRecommendation && <Button size="small" onClick={chrome.clearRecommendation}>查看全部推荐</Button>}
             {feed.page > 1 && feed.total > 0 && <Button size="small" onClick={() => feed.goToPage(1)}>回到第一页</Button>}
             {unreadEmpty && <Button size="small" onClick={() => feed.setReadState('all')}>查看全部</Button>}
-            {feed.hasScopedFilter && <Button size="small" onClick={() => { feed.setTier('all'); feed.setQuery(''); feed.setDirection(); feed.setRange(null) }}>清除筛选</Button>}
-            {mode === 'history' && Boolean(chrome.recentDays) && !feed.includeRecent && <Button size="small" onClick={() => feed.setIncludeRecent(true)}>包含最近 {chrome.recentDays} 天</Button>}
+            {feed.hasScopedFilter && <Button size="small" onClick={() => { feed.setCollection('all'); feed.setQuery(''); feed.setDirection(); feed.setRange(null) }}>清除筛选</Button>}
             {mode === 'today' && !feed.focused && !unreadEmpty && !feed.hasScopedFilter && <Link to="/search">前往主题检索</Link>}
           </Empty></div>
           : <ul className="fc-rows" role="listbox" aria-label="推荐论文">
-            {/* Today's list is one run, as in the design; history groups by delivery day. */}
-            {mode === 'today' ? items.map(item => <PaperRow key={item.id} item={item} selected={item.id === selected?.id} managed={chrome.managed} feed={feed}
-              onSelect={() => select(item, true)} onMove={move} />)
-            : <DayGroups items={items} dateOf={item => item.recommended_at} render={item =>
+            <DayGroups items={items} dateOf={item => item.pushed_at ?? item.recommended_at} render={item =>
               <PaperRow item={item} selected={item.id === selected?.id} managed={chrome.managed} feed={feed}
-                onSelect={() => select(item, true)} onMove={move} />} />}
+                onSelect={() => select(item, true)} onMove={move} />} />
           </ul>}
         {(items.length > 0 || feed.paged) && <div className="fc-list-foot">
           <span className="feed-muted">共 {feed.total} 篇</span>
@@ -584,9 +583,9 @@ function CommandPalette({ open, onClose, chrome, feed, news }: {
 
 /** Layout A: compact list and a reading pane for today's papers, the delivery history and the news. */
 export default function ClarityFeed({ chrome, feedOptions }: { chrome: FeedChrome; feedOptions: FeedOptions }) {
-  const today = useRecommendationFeed({ ...feedOptions, enabled: chrome.tab === 'papers' })
+  const today = useRecommendationFeed({ ...feedOptions, todayOnly: chrome.managed, enabled: chrome.tab === 'papers' })
   const history = useRecommendationFeed({
-    defaultReadState: 'all', historyAfterDays: chrome.recentDays ?? 7, enabled: chrome.managed && chrome.tab === 'history',
+    defaultReadState: 'all', enabled: chrome.managed && chrome.tab === 'history',
   })
   const news = useNewsFeed({ enabled: chrome.managed && chrome.tab === 'news' })
   const feed = chrome.tab === 'history' ? history : today

@@ -135,8 +135,10 @@ def test_metadata_and_escaped_note(paper):
     note, version = render_child_note_html(
         paper, None, {"decision": decision, "text_model": injected}
     )
-    assert "<script>" not in note and note.count("&lt;script&gt;") == 10
-    assert "来源 doc" in note and "页码 2" in note
+    assert "<script>" not in note and note.count("&lt;script&gt;") == 6
+    assert "原文定位证据" not in note and "质检理由与模型版本" not in note
+    assert "text_model" not in note and "来源 doc" not in note
+    assert "一、一句话定位与核心痛点" in note
     assert version == hashlib.sha256(note.encode()).hexdigest()[:16]
 
 

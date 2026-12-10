@@ -157,6 +157,46 @@ def test_reading_note_belongs_to_pushed_recommendation(api, db):
     assert api.get(f"{url}{pending.id}/note").status_code == 404
 
 
+def test_regenerate_reading_note_endpoint(api, db, monkeypatch):
+    from app.api.routes import radar as radar_route
+
+    mine = recommendation()
+    mine.combined_evidence = {
+        "decision_snapshot": {
+            "decision": {"tier": "must_read", "summary_zh": "旧摘要", "topic_fit": ["记忆管理"]},
+            "local_note_html": "<h1>Old</h1><h2>质检理由与模型版本</h2>",
+        }
+    }
+    digest = recommendation(paper=2)
+    digest.combined_evidence = {"decision_snapshot": {"decision": {"tier": "daily_digest"}}}
+    db.add_all([mine, digest])
+    db.commit()
+
+    monkeypatch.setattr(radar_route, "probe_ollama_readiness", lambda _s: None)
+    monkeypatch.setattr(radar_route, "check_llm_config", lambda _s: None)
+    monkeypatch.setattr(radar_route, "direction_contexts_for_open_id", lambda _s, _o: [])
+    monkeypatch.setattr(
+        radar_route,
+        "regenerate_deep_reading_note",
+        lambda _llm, **_kw: {
+            "decision": {"tier": "must_read"},
+            "deep_note": {"one_liner": "新定位"},
+            "local_note_html": "<h1>Refreshed</h1><h2>一、一句话定位与核心痛点</h2>",
+            "note_version": "abcdef1234567890",
+        },
+    )
+
+    resp = api.post(f"/api/member/radar/readings/{mine.id}/note/regenerate")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ok"
+    assert resp.json()["has_deep_note"] is True
+    note_resp = api.get(f"/api/member/radar/readings/{mine.id}/note")
+    assert note_resp.status_code == 200
+    assert "一、一句话定位与核心痛点" in note_resp.text
+    assert "质检理由与模型版本" not in note_resp.text
+    assert api.post(f"/api/member/radar/readings/{digest.id}/note/regenerate").status_code == 404
+
+
 def test_automatic_destination_is_scoped_to_selected_library(api, settings):
     result = api.put(BASE + "/settings", json={"default_collection_key": "B",
                                                "auto_export_must_read": True})

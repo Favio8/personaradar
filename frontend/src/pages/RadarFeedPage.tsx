@@ -4,7 +4,7 @@ import { CheckOutlined, DownOutlined, RadarChartOutlined, UpOutlined } from '@an
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import DeliveryInbox from '../components/DeliveryInbox'
 import { deliveryKey, deliveryTime, type DeliveryStatus } from '../components/deliveryHelpers'
-import { Alert, Button, Drawer, Input, List, Space, Spin, Tabs, Tag } from 'antd'
+import { Alert, Button, Drawer, Input, List, Space, Tabs, Tag } from 'antd'
 import { api } from '../api'
 import { PageTitle } from '../components/Common'
 import { DisclosureChevron } from '../components/DisclosureChevron'
@@ -371,7 +371,6 @@ export default function RadarFeedPage() {
 
   if (layout !== 'classic') {
     const latest = scan.data
-    const recentDays = managed ? prefs.data?.preferences?.paper_history_days ?? 7 : undefined
     const attention = Boolean(latest && (active(latest.status) || terminalFailure(latest.status)))
     const paperPhase = latest?.phases.papers
     const chrome: FeedChrome = {
@@ -410,7 +409,6 @@ export default function RadarFeedPage() {
         {params.has('recommendation') && <Button type="link" onClick={() => setParams({})}>查看全部推荐</Button>}
       </div>,
       directions: prefs.data?.directions ?? [],
-      recentDays,
       newsManager: managed ? <SubscriptionNews /> : <PortalNewsPage embedded />,
       goal, setGoal, presets: GOAL_PRESETS,
       runScan: () => { if (!blockedReason && !start.isPending) start.mutate() },
@@ -420,22 +418,19 @@ export default function RadarFeedPage() {
         latest.phases.papers.candidates
           ? `本轮检查了 ${latest.phases.papers.candidates} 篇候选，暂无新的合格推荐。可调整目标或按关键词检索。`
           : '本轮没有取得候选论文。可扩大检索范围，或稍后重试来源。'
-      ) : managed && !!recentDays ? '近期暂无新的论文推荐，可查看推送历史。' : undefined,
+      ) : managed ? '今天暂无新的论文推送，可查看推送历史。' : undefined,
       onOpenHistory: managed ? () => setParams({ tab: 'history' }) : undefined,
       clearRecommendation: () => setParams({}),
     }
     const feedOptions = {
-      recentDays,
-      initialFeed: managed && tab === 'papers' && !prefs.isPending,
+      todayOnly: managed,
+      initialFeed: managed && tab === 'papers',
       defaultReadState: 'all' as const,
     }
-    // Wait for delivery preferences so the first list request already uses the reader's history window.
-    const ready = !managed || !prefs.isPending
     const Layout = layout === 'edition' ? EditionFeed : ClarityFeed
     return <div className="radar-feed radar-feed-modern" data-layout={layout} data-tab={tab}>
       {historyDrawer}
-      {ready ? <Layout key={recentDays ?? 'all'} chrome={chrome} feedOptions={feedOptions} />
-        : <div className="fc-state"><Spin /></div>}
+      <Layout chrome={chrome} feedOptions={feedOptions} />
     </div>
   }
 
@@ -477,19 +472,18 @@ export default function RadarFeedPage() {
       {!historyOpen && scanAction.error && <Alert type="error" title={scanAction.error.message} />}
       {scan.data && <ScanTaskBar key={scan.data.id} scan={scan.data} actions={actionsFor(scan.data)} />}</>}
       <Tabs activeKey={tab} onChange={key => setParams(key === 'papers' ? {} : { tab: key })} items={[
-        { key: 'papers', label: '论文推荐', children: <PortalPapersPage embedded
-          initialFeed={managed && tab === 'papers' && !prefs.isPending}
-          defaultReadState={managed ? 'unread' : 'all'}
+        { key: 'papers', label: '今日推送', children: <PortalPapersPage embedded
+          initialFeed={managed && tab === 'papers'}
+          defaultReadState="all"
           onOpenHistory={managed ? () => setParams({ tab: 'history' }) : undefined}
-          recentDays={managed ? prefs.data?.preferences?.paper_history_days ?? 7 : undefined} emptyHint={
+          todayOnly={managed} emptyHint={
           scan.data?.phases.papers.published === 0 ? (
             scan.data.phases.papers.candidates
               ? `本轮检查了 ${scan.data.phases.papers.candidates} 篇候选，暂无新的合格推荐。可调整目标或按关键词检索。`
               : '本轮没有取得候选论文。可扩大检索范围，或稍后重试来源。'
-          ) : managed && !!(prefs.data?.preferences?.paper_history_days ?? 7) ? '近期暂无新的论文推荐，可查看推送历史。' : undefined
+          ) : managed ? '今天暂无新的论文推送，可查看推送历史。' : undefined
         } /> },
-        ...(managed ? [{ key: 'history', label: '推送历史', children: <PortalPapersPage embedded defaultReadState="all" directions={prefs.data?.directions ?? []}
-          historyAfterDays={prefs.data?.preferences?.paper_history_days ?? 7} /> }] : []),
+        ...(managed ? [{ key: 'history', label: '推送历史', children: <PortalPapersPage embedded defaultReadState="all" directions={prefs.data?.directions ?? []} /> }] : []),
         { key: 'news', label: '研究资讯', children: managed ? <SubscriptionNews /> : <PortalNewsPage embedded /> },
       ]} />
     </div>

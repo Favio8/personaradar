@@ -66,11 +66,16 @@ from app.services.news_feeds import (
 )
 from app.services.profile_learning import record_admin_update
 from app.services.recommendation_filters import (
+    COLLECTION_FILTERS,
     TIER_FILTERS,
+    CollectionFilter,
     FilterError,
     TierFilter,
+    collection_condition,
+    collection_facet_columns,
     delivery_date_expr,
     recommendation_conditions,
+    resolve_recent_window,
     tier_condition,
     tier_facet_columns,
 )
@@ -775,43 +780,70 @@ def list_recommendations(
     recommendation_id: int | None = Query(default=None, ge=1),
     recent_days: int | None = Query(default=None, ge=1, le=30),
     exclude_recent_days: Annotated[int | None, Query(ge=1, le=30)] = None,
+    fallback_latest: bool = False,
     read_state: Literal["all", "unread", "read"] = "all",
     direction_id: int | None = Query(default=None, ge=1),
     tier: TierFilter = "all",
+    collection: CollectionFilter = "all",
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> dict[str, object]:
     empty_facets = {"all": 0, **{name: 0 for name in TIER_FILTERS}}
+    empty_collection_facets = {"all": 0, **{name: 0 for name in COLLECTION_FILTERS}}
     profiles = _own_profiles(session, principal.open_id)
     profile_ids = [profile.id for profile in profiles]
     if not profile_ids:
         return {
-            "items": [], "total": 0, "page": page, "page_size": page_size,
+            "items": [],
+            "total": 0,
+            "page": page,
+            "page_size": page_size,
             "facets": empty_facets,
+            "collection_facets": empty_collection_facets,
+            "window_fallback": False,
+            "window_date": None,
         }
 
-    conditions: list[ColumnElement[bool]] = [
+    scope_conditions: list[ColumnElement[bool]] = [
         MemberRecommendation.member_profile_id.in_(profile_ids)
     ]
     if chat_id:
-        conditions.append(MemberRecommendation.chat_id == chat_id)
+        scope_conditions.append(MemberRecommendation.chat_id == chat_id)
     if channel:
-        conditions.append(MemberRecommendation.channel == channel)
+        scope_conditions.append(MemberRecommendation.channel == channel)
     if status:
-        conditions.append(MemberRecommendation.status == status)
+        scope_conditions.append(MemberRecommendation.status == status)
+    conditions: list[ColumnElement[bool]] = list(scope_conditions)
     if recommendation_id is not None:
         conditions.append(MemberRecommendation.id == recommendation_id)
     desktop = get_settings().desktop_managed and get_settings().single_user_mode
     delivery_date = delivery_date_expr(desktop)
+    window_fallback = False
+    window_date: str | None = None
+    effective_recent_days = recent_days
+    if desktop and recent_days is not None and fallback_latest and recommendation_id is None:
+        window_start, window_end, window_fallback, window_date = resolve_recent_window(
+            session,
+            desktop=desktop,
+            timezone=get_settings().schedule_timezone,
+            recent_days=recent_days,
+            fallback_latest=True,
+            scope_conditions=scope_conditions,
+        )
+        if window_start is not None:
+            conditions.append(delivery_date >= window_start)
+        if window_end is not None:
+            conditions.append(delivery_date < window_end)
+        effective_recent_days = None
     try:
         conditions.extend(
             recommendation_conditions(
                 desktop=desktop,
                 timezone=get_settings().schedule_timezone,
                 q=q,
-                recent_days=recent_days,
+                recent_days=effective_recent_days,
                 exclude_recent_days=exclude_recent_days,
                 read_state=read_state,
                 direction_id=direction_id,
@@ -823,22 +855,56 @@ def list_recommendations(
     except FilterError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    # Facet counts share every filter except the tier, so the tier pills show
+    # Facet counts share every filter except tier and collection, so tab badges show
     # how many matches exist across all pages rather than on the current page.
+    tier_cols = tier_facet_columns()
+    coll_cols = collection_facet_columns()[1:]
     counted = session.execute(
-        select(*tier_facet_columns())
+        select(*tier_cols, *coll_cols)
         .select_from(MemberRecommendation)
         .join(Paper, Paper.id == MemberRecommendation.paper_id)
         .where(*conditions)
     ).one()
-    facets = {"all": int(counted[0] or 0)}
+    all_count = int(counted[0] or 0)
+    tier_offset = 1 + len(TIER_FILTERS)
+    tier_values = tuple(counted[1:tier_offset])
+    facets = {"all": all_count}
     facets.update(
-        {name: int(value or 0) for name, value in zip(TIER_FILTERS, counted[1:], strict=True)}
+        {
+            name: int(tier_values[idx] or 0) if idx < len(tier_values) else 0
+            for idx, name in enumerate(TIER_FILTERS)
+        }
+    )
+    coll_values = tuple(counted[tier_offset:])
+    collection_facets = {"all": all_count}
+    collection_facets.update(
+        {
+            name: int(coll_values[idx] or 0) if idx < len(coll_values) else 0
+            for idx, name in enumerate(COLLECTION_FILTERS)
+        }
     )
     selected_tier = tier_condition(tier) if recommendation_id is None else None
+    selected_collection = collection_condition(collection) if recommendation_id is None else None
     if selected_tier is not None:
         conditions.append(selected_tier)
-    total = facets[tier] if selected_tier is not None else facets["all"]
+    if selected_collection is not None:
+        conditions.append(selected_collection)
+    if selected_tier is not None and selected_collection is not None:
+        total = int(
+            session.scalar(
+                select(func.count())
+                .select_from(MemberRecommendation)
+                .join(Paper, Paper.id == MemberRecommendation.paper_id)
+                .where(*conditions)
+            )
+            or 0
+        )
+    elif selected_tier is not None:
+        total = facets[tier]
+    elif selected_collection is not None:
+        total = collection_facets[collection]
+    else:
+        total = all_count
 
     base = (
         select(MemberRecommendation, Paper, PaperSummary, FeishuChat.chat_name)
@@ -941,8 +1007,14 @@ def list_recommendations(
         for rec, paper, summary, chat_name in rows
     ]
     return {
-        "items": items, "total": total, "page": page, "page_size": page_size,
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
         "facets": facets,
+        "collection_facets": collection_facets,
+        "window_fallback": window_fallback,
+        "window_date": window_date,
     }
 
 

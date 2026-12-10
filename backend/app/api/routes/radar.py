@@ -19,6 +19,7 @@ from app.db.models import (
     MemberProfile,
     MemberRecommendation,
     Paper,
+    PaperSummary,
     ProfileEvent,
 )
 from app.db.models_paper_insights import PaperDocument
@@ -34,12 +35,19 @@ from app.services.daily_scan import DailyScanInput, preferences_payload, save_pr
 from app.services.jobs import mark_job_cancel_requested, mark_job_failed
 from app.services.llm_service import (
     LlmConfigurationError,
+    LlmService,
     LlmUnavailableError,
     check_llm_config,
     probe_ollama_readiness,
 )
 from app.services.member_chats import profile_for_open_id
-from app.services.paper_documents import read_document, render_page_png
+from app.services.paper_decision import regenerate_deep_reading_note
+from app.services.paper_documents import (
+    FulltextUnavailable,
+    parse_document,
+    read_document,
+    render_page_png,
+)
 from app.services.pdf_table_evidence import TABLE_LABEL_RE, table_crop
 from app.services.profile_learning import empty_profile_data
 from app.services.radar_scan import (
@@ -55,6 +63,8 @@ from app.services.radar_scan import (
     scan_profile_ready,
     scan_status,
 )
+from app.services.research_directions import direction_contexts_for_open_id
+from app.services.text_grounding import concise_direction_terms, ground_direction_terms_in_paper
 from app.services.zotero_client import render_child_note_html
 from app.workers.radar_tasks import run_paper_abstract_translation, run_workspace_scan
 
@@ -260,6 +270,122 @@ def reading_asset(
             except (FileNotFoundError, ValueError, OSError):
                 pass
     raise HTTPException(404, "该本地阅读材料暂不可用")
+
+
+@router.post("/readings/{rec_id}/note/regenerate")
+def regenerate_reading_note(
+    rec_id: int,
+    principal: Member,
+    session: Db,
+) -> dict[str, object]:
+    """On-demand regenerate the clean 5-section deep reading note for a must-read paper."""
+    rec, paper, snapshot = _reading_row(session, principal, rec_id)
+    decision = snapshot.get("decision")
+    if not isinstance(decision, dict) or decision.get("tier") != "must_read":
+        raise HTTPException(404, "仅精读论文支持重新生成阅读笔记")
+
+    settings = get_settings()
+    try:
+        if settings.llm_provider == "ollama":
+            probe_ollama_readiness(settings)
+        else:
+            check_llm_config(settings)
+    except (LlmConfigurationError, LlmUnavailableError) as exc:
+        if settings.desktop_managed:
+            raise HTTPException(
+                503, "请在「设置 → 连接」确认本地模型已就绪，然后重试重新生成笔记。"
+            ) from exc
+        raise HTTPException(503, str(exc)) from exc
+
+    document = _resolve_reading_document(session, paper, snapshot)
+    pdf_bytes: bytes | None = None
+    segments: list[dict[str, object]] = []
+    if document is not None:
+        if isinstance(document.segments, list):
+            segments = [dict(seg) for seg in document.segments if isinstance(seg, dict)]
+        try:
+            pdf_bytes = read_document(document.storage_key, settings)
+            if not segments and pdf_bytes:
+                text_settings = settings.model_copy(update={"paper_review_vision_enabled": True})
+                try:
+                    parsed = parse_document(
+                        pdf_bytes, "application/pdf", paper.url, text_settings
+                    )
+                    segments = [dict(seg) for seg in parsed.segments]
+                except FulltextUnavailable:
+                    pass
+        except (FileNotFoundError, ValueError, OSError):
+            pdf_bytes = None
+
+    summary = session.scalar(select(PaperSummary).where(PaperSummary.paper_id == paper.id))
+    confirmed = direction_contexts_for_open_id(session, principal.open_id)
+    all_terms: list[str] = []
+    all_aliases: dict[str, list[str]] = {}
+    direction_name = ""
+    if rec.direction_evidence and isinstance(rec.direction_evidence[0], dict):
+        direction_name = str(rec.direction_evidence[0].get("direction_name") or "")
+    for entry in confirmed:
+        if not direction_name and entry.get("name"):
+            direction_name = str(entry["name"])
+        concepts = entry.get("concepts")
+        methods = entry.get("methods")
+        tasks = entry.get("tasks")
+        all_terms.extend(
+            concise_direction_terms(
+                list(concepts) if isinstance(concepts, list) else [],
+                list(methods) if isinstance(methods, list) else [],
+                list(tasks) if isinstance(tasks, list) else [],
+            )
+        )
+        raw_aliases = entry.get("term_aliases")
+        if isinstance(raw_aliases, dict):
+            for k, vals in raw_aliases.items():
+                if isinstance(k, str) and isinstance(vals, list):
+                    all_aliases[k] = [str(v) for v in vals if isinstance(v, str)]
+    all_terms = list(dict.fromkeys(all_terms))
+    grounded_terms, _ = (
+        ground_direction_terms_in_paper(
+            all_terms, paper.title, paper.abstract or "", term_aliases=all_aliases or None
+        )
+        if all_terms
+        else ([], [])
+    )
+    if not grounded_terms:
+        grounded_terms = [
+            str(t).strip() for t in (decision.get("topic_fit") or []) if str(t or "").strip()
+        ]
+
+    llm = LlmService(settings)
+    try:
+        updated_snapshot = regenerate_deep_reading_note(
+            llm,
+            paper=paper,
+            summary=summary,
+            snapshot=snapshot,
+            segments=segments,
+            pdf_bytes=pdf_bytes,
+            direction_name=direction_name,
+            verified_direction_terms=grounded_terms,
+            all_direction_terms=all_terms,
+            all_term_aliases=all_aliases or None,
+            allow_vision_refresh=settings.llm_provider == "ollama"
+            and bool(settings.minicpm_vision_model),
+        )
+    except (LlmConfigurationError, LlmUnavailableError) as exc:
+        raise HTTPException(503, f"重新生成笔记失败：{exc}") from exc
+
+    rec.combined_evidence = {
+        **(rec.combined_evidence or {}),
+        "decision_snapshot": updated_snapshot,
+    }
+    session.commit()
+    comparisons = updated_snapshot.get("table_comparisons")
+    return {
+        "status": "ok",
+        "note_version": updated_snapshot.get("note_version"),
+        "has_deep_note": bool(updated_snapshot.get("deep_note")),
+        "table_comparisons_count": len(comparisons) if isinstance(comparisons, list) else 0,
+    }
 
 
 @router.post("/run-now", status_code=202)

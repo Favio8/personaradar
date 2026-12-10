@@ -259,6 +259,8 @@ def test_desktop_paper_read_state_filtering_and_mark_all_read_against_real_table
     engine = create_engine("sqlite://")
     engine.dialect.colspecs = {**engine.dialect.colspecs, ARRAY: JSON, JSONB: JSON}
     meta = MetaData()
+    from app.db.models_zotero import ZoteroExport
+
     for model in (
         FeishuChat,
         MemberProfile,
@@ -270,6 +272,7 @@ def test_desktop_paper_read_state_filtering_and_mark_all_read_against_real_table
         MemberBookmark,
         PaperComment,
         DesktopReadingState,
+        ZoteroExport,
     ):
         table = model.__table__.to_metadata(meta)
         for col in table.columns:
