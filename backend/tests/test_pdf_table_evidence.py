@@ -101,3 +101,100 @@ def test_focused_crop_requires_a_unique_visible_target():
     assert 125 < bottom < 145 and 140 < 250 - top < 160
     assert focused_table_crop(_pdf(True), 1, "2", focus) is None
     assert focused_table_crop(_pdf(False), 1, "2", "Table 2, EN-DE") is None
+
+
+def _custom_pdf(commands: bytes, *, width: int = 500, height: int = 300) -> bytes:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=width, height=height)
+    key = NameObject
+    page[key("/Resources")] = DictionaryObject({key("/Font"): DictionaryObject({
+        key("/F1"): DictionaryObject({
+            key("/Type"): key("/Font"), key("/Subtype"): key("/Type1"),
+            key("/BaseFont"): key("/Helvetica"),
+        }),
+    })})
+    content = DecodedStreamObject()
+    content.set_data(commands)
+    page.replace_contents(content)
+    stream = io.BytesIO()
+    writer.write(stream)
+    return stream.getvalue()
+
+
+def test_punctuation_free_and_roman_numeral_table_captions_are_detected_and_corroborated() -> None:
+    from app.services.pdf_table_evidence import page_table_crops
+
+    # Embodied-Harness style: "Table 1 Success rates..." with no colon/period after "1".
+    no_punct_pdf = _custom_pdf(
+        b"BT /F1 10 Tf "
+        b"1 0 0 1 40 260 Tm (Table 1 Success rates on RoboTwin) Tj "
+        b"1 0 0 1 80 230 Tm (Method) Tj 1 0 0 1 240 230 Tm (SR) Tj "
+        b"1 0 0 1 80 212 Tm (Baseline) Tj 1 0 0 1 240 212 Tm (53.2) Tj "
+        b"1 0 0 1 80 194 Tm (Ours) Tj 1 0 0 1 240 194 Tm (82.4) Tj ET"
+    )
+    crops = page_table_crops(no_punct_pdf, 1)
+    assert [label for label, _ in crops] == ["1"]
+    item = EvidenceItem(
+        source_id="document-1", page=1, locator="Table 1", observed="Ours · SR = 82.4",
+    )
+    assert [r.observed for r in corroborate_table_cells(no_punct_pdf, [item])] == [
+        "Ours · SR = 82.4"
+    ]
+
+    # IEEE style: "TABLE I" alone on a line.
+    roman_pdf = _custom_pdf(
+        b"BT /F1 10 Tf "
+        b"1 0 0 1 200 260 Tm (TABLE I) Tj "
+        b"1 0 0 1 120 246 Tm (OVERALL PERFORMANCE ON SIMSUM) Tj "
+        b"1 0 0 1 60 220 Tm (Method) Tj 1 0 0 1 200 220 Tm (Inf.) Tj 1 0 0 1 270 220 Tm (Pneu.) Tj "
+        b"1 0 0 1 60 202 Tm (Ours) Tj 1 0 0 1 200 202 Tm (86.10) Tj 1 0 0 1 270 202 Tm (99.10) Tj ET"
+    )
+    roman_crops = page_table_crops(roman_pdf, 1)
+    assert [label.upper() for label, _ in roman_crops] == ["I"]
+    roman_item = EvidenceItem(
+        source_id="document-1", page=1, locator="Table I", observed="Ours · Inf. = 86.10",
+    )
+    assert [r.observed for r in corroborate_table_cells(roman_pdf, [roman_item])] == [
+        "Ours · Inf. = 86.10"
+    ]
+
+
+def test_caption_below_table_crops_the_table_above_not_body_prose_below() -> None:
+    # Recoverable Context Compression style: table at top (y=200..260), caption below (y=170),
+    # body prose with numbers (2026, 830) further down (y=80..120).
+    below_pdf = _custom_pdf(
+        b"BT /F1 10 Tf "
+        b"1 0 0 1 80 260 Tm (Method) Tj 1 0 0 1 240 260 Tm (Verified) Tj 1 0 0 1 320 260 Tm (BC-Plus) Tj "
+        b"1 0 0 1 80 242 Tm (Context-Folding) Tj 1 0 0 1 240 242 Tm (71.4) Tj 1 0 0 1 320 242 Tm (69.5) Tj "
+        b"1 0 0 1 80 232 Tm (Context Bookmarking) Tj 1 0 0 1 240 232 Tm (72.6) Tj 1 0 0 1 320 232 Tm (73.4) Tj "
+        b"1 0 0 1 40 200 Tm (Table 2: Resolve rates on two benchmarks.) Tj "
+        b"1 0 0 1 40 120 Tm (BrowseComp-Plus) Tj 1 0 0 1 160 120 Tm (2026) Tj 1 0 0 1 220 120 Tm (830) Tj ET"
+    )
+    crop = table_crop(below_pdf, 1, "2")
+    assert crop is not None
+    _left, bottom, _right, top = crop
+    # Crop must cover the table above y=200..260 (bottom >= 185), NOT body prose at y=120!
+    assert bottom >= 180
+    assert 300 - top >= 255
+    # Descender from tight-spaced "Context-Folding" above must not corrupt "Context Bookmarking".
+    item = EvidenceItem(
+        source_id="document-1", page=1, locator="Table 2",
+        observed="Context Bookmarking · Verified = 72.6",
+    )
+    assert [r.observed for r in corroborate_table_cells(below_pdf, [item])] == [
+        "Context Bookmarking · Verified = 72.6"
+    ]
+
+
+def test_salient_table_cell_targets_respects_visibility_and_never_leaks_masked_rows() -> None:
+    from app.services.pdf_table_evidence import salient_table_cell_targets
+
+    visible_targets = salient_table_cell_targets(_pdf(False), 1)
+    assert visible_targets
+    crop, (locator, row_name, metric) = visible_targets[0]
+    assert locator == "Table 2"
+    assert row_name in {"Transformer base", "Transformer big"}
+    assert "BLEU" in metric or "EN-DE" in metric or "EN-FR" in metric
+    assert all(coord >= 0 for coord in crop)
+    # Masked PDF hides all data rows -> zero targets may be returned!
+    assert salient_table_cell_targets(_pdf(True), 1) == []

@@ -1,4 +1,3 @@
-import re
 import threading
 from collections import OrderedDict
 from datetime import UTC, datetime
@@ -41,7 +40,7 @@ from app.services.llm_service import (
 )
 from app.services.member_chats import profile_for_open_id
 from app.services.paper_documents import read_document, render_page_png
-from app.services.pdf_table_evidence import table_crop
+from app.services.pdf_table_evidence import TABLE_LABEL_RE, table_crop
 from app.services.profile_learning import empty_profile_data
 from app.services.radar_scan import (
     QUEUE_TIMEOUT,
@@ -110,7 +109,7 @@ def translate_abstract(rec_id: int, principal: Member, session: Db) -> dict[str,
     return translation_payload(paper, job, datetime.now(UTC))
 
 
-_EVIDENCE_TABLE_RE = re.compile(r"^\s*(?:table\s*|表\s*)([\d]+[a-z]?)(?=\W|$)", re.I)
+_EVIDENCE_TABLE_RE = TABLE_LABEL_RE
 
 
 def _reading_row(

@@ -19,6 +19,7 @@ from app.services.pdf_table_evidence import (
     focused_table_crop,
     matches_table_target,
     page_table_crops,
+    salient_table_cell_targets,
     table_crop,
 )
 from app.services.profile_learning import build_context_keywords
@@ -92,6 +93,66 @@ def inspect_visual_evidence(
             image_kwargs["min_side"] = 96
         images = paper_documents.page_images(pdf_bytes, selected, **image_kwargs)
     else:
+        # When no specific table was requested, locate salient visible data cells on
+        # detected table pages so small local VLMs can blindly transcribe single high-res
+        # cell crops (never seeing the expected value), then corroborate against PDF text.
+        cell_plan: list[tuple[int, tuple[float, float, float, float], tuple[str, str, str]]] = []
+        for page in selected:
+            for cell_crop, cell_target in salient_table_cell_targets(
+                pdf_bytes, page, paper_title=paper.title, max_targets=2
+            ):
+                cell_plan.append((page, cell_crop, cell_target))
+        if cell_plan:
+            confirmed_cells: list[EvidenceItem] = []
+            model: str | None = None
+            confirmed_pages: set[int] = set()
+            # Try the highest-priority cell on each page first, then backups (max 4 calls).
+            ordered_plan: list[
+                tuple[int, tuple[float, float, float, float], tuple[str, str, str]]
+            ] = []
+            for rank in (0, 1):
+                for page in selected:
+                    per_page = [entry for entry in cell_plan if entry[0] == page]
+                    if rank < len(per_page):
+                        ordered_plan.append(per_page[rank])
+            attempts = 0
+            for page, cell_crop, cell_target in ordered_plan:
+                if page in confirmed_pages or attempts >= 4 or len(confirmed_cells) >= 2:
+                    continue
+                rendered = paper_documents.page_images(
+                    pdf_bytes, [page], max_side=480, crop=cell_crop, min_side=96
+                )
+                if not rendered:
+                    continue
+                attempts += 1
+                raw_reply = VisualInspection.model_validate(
+                    llm.inspect_paper_visuals(
+                        paper_title=paper.title,
+                        source_id=source_id,
+                        pages=[page],
+                        images=rendered,
+                        target=cell_target,
+                    )
+                )
+                model = llm.last_call_metadata.get("model") or llm.model_in_use(vision=True)
+                page_items = [
+                    item
+                    for item in raw_reply.evidence
+                    if item.source_id == source_id and item.page == page
+                ]
+                if page_items and raw_reply.sufficient:
+                    verified = corroborate_table_cells(pdf_bytes, page_items)
+                    if verified:
+                        confirmed_cells.extend(verified)
+                        confirmed_pages.add(page)
+            return (
+                confirmed_cells,
+                "已核对表格行、列与数值"
+                if confirmed_cells
+                else "可见表格中缺少可确认的行、列或对应读数",
+                model,
+            )
+
         detected = {
             page: page_table_crops(pdf_bytes, page) for page in selected
         }
