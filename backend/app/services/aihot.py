@@ -97,11 +97,6 @@ def content_hash(title: str, summary: str, url: str, original_url: str | None) -
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def is_aihot_https(url: str) -> bool:
-    parsed = urlparse((url or "").strip())
-    return parsed.scheme == "https" and (parsed.hostname or "").lower() == AIHOT_HOST
-
-
 def category_slug_from_feed_url(url: str) -> str | None:
     parsed = urlparse((url or "").strip())
     if (

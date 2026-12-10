@@ -387,11 +387,6 @@ def infer_kind_from_filename(filename: str | None) -> str:
     return KIND_PAPER
 
 
-def infer_kind(url: str | None, doi: str | None, arxiv_id: str | None) -> str:
-    """Backward-compatible wrapper used by older call sites/tests."""
-    return infer_kind_from_values("", url, doi, arxiv_id, None)
-
-
 def find_duplicate(
     session: Session,
     direction_id: int,

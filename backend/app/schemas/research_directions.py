@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -126,13 +125,3 @@ class DirectionConfirmRequest(BaseModel):
     expected_revision: int = Field(ge=1)
     acknowledge_conflicts: bool = False
 
-
-class DirectionTaskResponse(BaseModel):
-    task_id: str
-    direction_id: int
-    status: str
-    phase: str
-    error_code: str | None = None
-    error_message: str | None = None
-    result_revision: int | None = None
-    updated_at: datetime | None = None

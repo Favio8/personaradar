@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -881,10 +880,6 @@ def followed_author_names(
         }
         for entity in rows
     ]
-
-
-def follow_hits_for_log(hits: list[dict[str, Any]]) -> str:
-    return json.dumps(hits, ensure_ascii=False)
 
 
 PAPER_SOURCES: tuple[str, ...] = ("arxiv", "semantic_scholar", "pubmed", "openalex")

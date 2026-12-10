@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -150,9 +149,3 @@ def cleanup_expired(session: Session, *, settings: Settings | None = None, limit
             continue
     session.flush()
     return deleted
-
-
-def remove_storage_root_for_tests(settings: Settings) -> None:
-    root = _storage_root(settings)
-    if root.exists():
-        shutil.rmtree(root, ignore_errors=True)

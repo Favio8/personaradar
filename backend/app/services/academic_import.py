@@ -67,11 +67,6 @@ def _decode(content: bytes) -> str:
     raise AcademicImportError("无法识别文件编码，请使用 UTF-8 或 GB18030")
 
 
-def _looks_like_cnki(filename: str | None) -> bool:
-    value = (filename or "").lower()
-    return "cnki" in value or "知网" in value
-
-
 def _clean(value: object) -> str:
     text = str(value or "")
     text = re.sub(r"<[^>]+>", " ", text)

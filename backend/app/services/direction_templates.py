@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
 from typing import Any
 
 from app.schemas.llm import ARXIV_CATEGORY_WHITELIST
@@ -170,8 +169,3 @@ def source_flag(config: object, name: str) -> bool | None:
         return None
     return bool(sources[name])
 
-
-def empty_direction_config() -> dict[str, Any]:
-    return deepcopy(
-        {"keywords": [], "arxiv_categories": [], "sources": {}, "tracks": []}
-    )

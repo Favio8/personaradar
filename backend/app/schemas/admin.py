@@ -33,10 +33,6 @@ class BulkCleanupRequest(BaseModel):
     before: datetime
 
 
-class RetryJobRequest(BaseModel):
-    confirmation: bool = True
-
-
 class CancelJobRequest(BaseModel):
     force: bool = False
 

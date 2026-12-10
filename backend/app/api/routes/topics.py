@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session
 from app.api.security import AdminPrincipal, MemberPrincipal, require_admin, require_member
 from app.core.config import get_settings
 from app.db.models import (
-    KbEntry,
     TopicDelivery,
     TopicDiscussion,
     TopicReport,
@@ -36,21 +35,6 @@ from app.workers.topic_tasks import enqueue_topic
 
 Db = Annotated[Session, Depends(get_db)]
 logger = logging.getLogger(__name__)
-
-
-def _kb_entry_data(row: KbEntry) -> dict[str, Any]:
-    return {
-        "id": row.id,
-        "category": row.category,
-        "question": row.question,
-        "short_answer": row.short_answer,
-        "answer_md": row.answer_md,
-        "citations": list(row.citations or []),
-        "confidence": row.confidence,
-        "status": row.status,
-        "version": row.version,
-        "created_at": row.created_at,
-    }
 
 
 def build_router(*, member: bool, personal_workspace: bool = False) -> APIRouter:

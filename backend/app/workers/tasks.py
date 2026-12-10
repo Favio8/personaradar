@@ -1054,39 +1054,6 @@ def schedule_push() -> dict[str, str]:
     return task_ids
 
 
-def _scheduled_job(
-    session: Session,
-    kind: str,
-    chat_id: str,
-    scheduled_for: datetime,
-) -> tuple[JobRun, bool]:
-    existing = session.scalar(
-        select(JobRun).where(
-            JobRun.chat_id == chat_id,
-            JobRun.kind == kind,
-            JobRun.scheduled_for == scheduled_for,
-        )
-    )
-    if existing is not None:
-        return existing, False
-    job = create_job(session, kind, chat_id, scheduled_for=scheduled_for)
-    try:
-        session.commit()
-    except IntegrityError:
-        session.rollback()
-        existing = session.scalar(
-            select(JobRun).where(
-                JobRun.chat_id == chat_id,
-                JobRun.kind == kind,
-                JobRun.scheduled_for == scheduled_for,
-            )
-        )
-        if existing is None:
-            raise
-        return existing, False
-    return job, True
-
-
 def _daily_job(
     session: Session,
     chat: FeishuChat,

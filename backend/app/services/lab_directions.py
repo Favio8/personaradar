@@ -746,6 +746,3 @@ def detail(
         payload["events"] = event_items(session, direction.id)
     return payload
 
-
-def direction_for_admin(session: Session, direction_id: int) -> LabDirection:
-    return load_direction(session, direction_id)

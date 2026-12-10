@@ -133,10 +133,6 @@ export function revealDesktopUpdate() {
   return invokeDesktop<void>('desktop_reveal_update')
 }
 
-export function openDesktopUpdate(tag: string) {
-  return invokeDesktop<void>('desktop_open_update', { tag })
-}
-
 export function openReleasePage() {
   return invokeDesktop<void>('desktop_open_release_page')
 }

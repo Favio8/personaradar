@@ -14,7 +14,6 @@ from app.db.models_lab_directions import (
     AI_FAILED,
     AI_PENDING,
     AI_RUNNING,
-    AI_SKIPPED,
     PROCESSING_READY,
     LabDirectionMaterial,
 )
@@ -131,8 +130,3 @@ def run_enrichment(session: Session, material_id: int) -> dict[str, object]:
     session.commit()
     return {"ok": True, "material_id": material.id, "ai_status": material.ai_status}
 
-
-def mark_skipped(session: Session, material: LabDirectionMaterial, reason: str) -> None:
-    material.ai_status = AI_SKIPPED
-    material.ai_meta = {**(material.ai_meta or {}), "skipped_reason": reason}
-    session.flush()
