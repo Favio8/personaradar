@@ -2,6 +2,18 @@
 
 All notable changes to **PersonaRadar** are documented in this file.
 
+## [0.2.47] - 2026-12-11
+
+### 新增与改进
+- 「设置 → 连接」新增「论文获取来源与 API Key」配置面板（`#paper-sources`）：支持在本地工作台与 Windows 独立版中自主填写、替换、显式清除并逐项「测试连接」Semantic Scholar API Key、OpenAlex API Key、PubMed (NCBI) API Key 与 Crossref / OA 礼貌邮箱（`mailto`），密钥以原子私有文件保存且绝不回显明文，扫描与联网检索即时生效。
+- 单用户与桌面版放开联网检索论文源开关，可在设置页直接启用或停用 Semantic Scholar、OpenAlex 与 PubMed；扫描出现限流或鉴权失败时，失败标签旁直接提供「配置来源密钥」跳转入口。
+- PubMed 来源全面接入 NCBI `api_key`、`tool` 与 `email` 参数（限速由 3 次/秒提升至 10 次/秒），新增 429/5xx 退避重试，并在所有错误与日志中强制脱敏 `api_key` 查询参数。
+
+### 修复
+- 加固所有密钥输入校验：统一去除 `SecretStr` 首尾空白并拦截内部空格、换行及非 ASCII 字符；修复损坏的本地设置 JSON 非字符串字段可能导致配置加载异常的问题。
+- 修复 OA 全文解析查询 OpenAlex / Crossref 时未携带已配置 API Key 与 `mailto` 的问题，并在 `fetch_bytes` 跨站重定向时自动剥离 `Authorization` 头防凭据泄漏；修复 OpenAlex 联网检索缓存未区分匿名与密钥模式的问题。
+- 细化扫描失败归因：准确区分 Semantic Scholar / PubMed / OpenAlex「已配密钥失效（400/401/403）」与「未配密钥限流（429）」，并清除 Crossref / OpenAlex `mailto` 中的换行防止请求头注入。
+
 ## [0.2.46] - 2026-12-10
 
 ### 修复
