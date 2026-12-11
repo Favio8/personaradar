@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import shutil
+import struct
 import subprocess
 import urllib.request
 import zipfile
@@ -135,6 +136,54 @@ def build_desktop():
     return ROOT / "desktop/src-tauri/target/release/personaradar-desktop.exe"
 
 
+def pe_imported_dlls(executable: Path) -> set[str]:
+    """Return lowercased DLL names from a PE executable's import directory."""
+    data = executable.read_bytes()
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return set()
+    pe_offset = struct.unpack_from("<I", data, 0x3C)[0]
+    if data[pe_offset : pe_offset + 4] != b"PE\0\0":
+        return set()
+    num_sections = struct.unpack_from("<H", data, pe_offset + 6)[0]
+    opt_size = struct.unpack_from("<H", data, pe_offset + 20)[0]
+    opt_offset = pe_offset + 24
+    magic = struct.unpack_from("<H", data, opt_offset)[0]
+    import_dir_offset = opt_offset + (120 if magic == 0x20B else 104)
+    import_rva, _import_size = struct.unpack_from("<II", data, import_dir_offset)
+    if not import_rva:
+        return set()
+    sections = []
+    sec_offset = opt_offset + opt_size
+    for index in range(num_sections):
+        entry = sec_offset + index * 40
+        vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", data, entry + 8)
+        sections.append((vaddr, max(vsize, rsize), rptr))
+
+    def rva_to_offset(rva: int) -> int | None:
+        for vaddr, span, rptr in sections:
+            if vaddr <= rva < vaddr + span:
+                return rptr + (rva - vaddr)
+        return None
+
+    cursor = rva_to_offset(import_rva)
+    if cursor is None:
+        return set()
+    dlls: set[str] = set()
+    while cursor + 20 <= len(data):
+        orig_first, timestamp, forwarder, name_rva, first_thunk = struct.unpack_from(
+            "<IIIII", data, cursor
+        )
+        if not any((orig_first, timestamp, forwarder, name_rva, first_thunk)):
+            break
+        name_off = rva_to_offset(name_rva)
+        if name_off is not None:
+            end = data.find(b"\0", name_off)
+            if end != -1:
+                dlls.add(data[name_off:end].decode("ascii", errors="ignore").lower())
+        cursor += 20
+    return dlls
+
+
 def installer(payload, executable):
     version = json.loads((HERE / "tauri.release.json").read_text())["version"]
     output = ROOT / "dist/windows" / f"PersonaRadar-{version}-Windows-x64-Setup.exe"
@@ -155,21 +204,27 @@ def installer(payload, executable):
                 break
     if not nsis:
         raise SystemExit("Install NSIS 3 on the build machine or add makensis.exe to PATH.")
-    subprocess.run(
-        [
-            nsis,
-            "/V2",
-            "/INPUTCHARSET",
-            "UTF8",
-            f"/DAPP_VERSION={version}",
-            f"/DOUTPUT={output}",
-            f"/DWEBVIEW={webview}",
-            f"/DPAYLOAD={payload}",
-            f"/DDESKTOP_EXE={executable}",
-            HERE / "installer.nsi",
-        ],
-        check=True,
-    )
+    nsis_args = [
+        nsis,
+        "/V2",
+        "/INPUTCHARSET",
+        "UTF8",
+        f"/DAPP_VERSION={version}",
+        f"/DOUTPUT={output}",
+        f"/DWEBVIEW={webview}",
+        f"/DPAYLOAD={payload}",
+        f"/DDESKTOP_EXE={executable}",
+    ]
+    if "webview2loader.dll" in pe_imported_dlls(executable):
+        loader_dll = executable.with_name("WebView2Loader.dll")
+        if not loader_dll.is_file():
+            raise SystemExit(
+                f"{executable.name} dynamically imports WebView2Loader.dll, "
+                f"but {loader_dll} was not found."
+            )
+        nsis_args.append(f"/DWEBVIEW2_LOADER={loader_dll}")
+    nsis_args.append(HERE / "installer.nsi")
+    subprocess.run(nsis_args, check=True)
     (output.parent / "SHA256SUMS.txt").write_text(
         digest(output) + "  " + output.name + "\n", encoding="ascii"
     )

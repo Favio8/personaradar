@@ -170,6 +170,9 @@ Section "工作台"
   Goto failed
   SetOutPath "$INSTDIR\app.new"
   File /oname=PersonaRadar.exe "${DESKTOP_EXE}"
+  !ifdef WEBVIEW2_LOADER
+    File /oname=WebView2Loader.dll "${WEBVIEW2_LOADER}"
+  !endif
   SetOutPath "$INSTDIR"
   IfFileExists "$INSTDIR\app.new\runtime\supervisor.py" +2 failed
   Goto failed
