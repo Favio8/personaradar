@@ -81,3 +81,73 @@ def test_fetch_recent_maps_categories() -> None:
         )
     term = mock_get.call_args.kwargs["params"]["term"]
     assert "medical imaging" in term
+
+
+def test_pubmed_sends_api_key_email_and_redacts_secret_on_error(monkeypatch) -> None:
+    import httpx
+    import pytest
+
+    from app.services.pipeline import classify_source_failure
+
+    source = PubMedSource(api_key="  ncbi-secret-999  ", email="researcher@uni.edu")
+    assert source.api_key == "ncbi-secret-999"
+    monkeypatch.setattr("app.services.sources.pubmed.time.sleep", lambda _s: None)
+
+    search_response = MagicMock()
+    search_response.status_code = 200
+    search_response.text = ""
+    search_response.raise_for_status = MagicMock()
+    search_response.json.return_value = {"esearchresult": {"idlist": ["123456"]}}
+    fetch_response = MagicMock()
+    fetch_response.status_code = 200
+    fetch_response.text = SAMPLE_XML
+    fetch_response.raise_for_status = MagicMock()
+
+    with patch(
+        "app.services.sources.pubmed.httpx.get",
+        side_effect=[search_response, fetch_response],
+    ) as mock_get:
+        papers = source.search("medical imaging", max_results=2)
+    assert len(papers) == 1
+    for call in mock_get.call_args_list:
+        assert call.kwargs["params"]["api_key"] == "ncbi-secret-999"
+        assert call.kwargs["params"]["email"] == "researcher@uni.edu"
+        assert call.kwargs["params"]["tool"] == "PersonaRadar"
+
+    # Invalid API key (HTTP 400) must raise without leaking the secret in URL/message.
+    bad_req = httpx.Request(
+        "GET",
+        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&api_key=ncbi-secret-999",
+    )
+    bad_resp = httpx.Response(400, text='{"error": "API key invalid"}', request=bad_req)
+    with (
+        patch("app.services.sources.pubmed.httpx.get", return_value=bad_resp),
+        pytest.raises(httpx.HTTPStatusError) as exc_info,
+    ):
+        source.search("pet imaging", max_results=2)
+    assert "ncbi-secret-999" not in str(exc_info.value)
+    assert "ncbi-secret-999" not in str(exc_info.value.request.url)
+
+    classified = classify_source_failure("pubmed", exc_info.value, has_api_key=True)
+    assert classified["code"] == "auth_required"
+    assert "PubMed" in classified["message"]
+
+
+def test_pubmed_retries_on_429(monkeypatch) -> None:
+    import httpx
+
+    source = PubMedSource()
+    sleeps: list[float] = []
+    monkeypatch.setattr("app.services.sources.pubmed.time.sleep", sleeps.append)
+    monkeypatch.setattr(source, "_throttle", lambda: None)
+
+    req = httpx.Request("GET", "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi")
+    responses = [
+        httpx.Response(429, request=req),
+        httpx.Response(200, json={"esearchresult": {"idlist": []}}, request=req),
+    ]
+    with patch("app.services.sources.pubmed.httpx.get", side_effect=responses) as mock_get:
+        assert source.search("transformer", max_results=3) == []
+    assert mock_get.call_count == 2
+    assert len(sleeps) == 1
+

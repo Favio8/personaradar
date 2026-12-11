@@ -589,7 +589,7 @@ def test_goal_plan_s2_429_falls_back_to_arxiv_and_crossref_with_pubmed_hits() ->
     assert arxiv.search.call_args_list[1].kwargs.get("relaxed") is True
     assert discovery.fallback_reason == (
         "Semantic Scholar 公共限流（HTTP 429，未配置 API Key 时共享额度易触发，"
-        "可稍后重试或配置 API Key），已改查 arXiv 和 Crossref"
+        "可稍后重试或在「设置 → 连接」配置 API Key），已改查 arXiv 和 Crossref"
     )
     assert discovery.source_failure_details["semantic_scholar"]["code"] == "rate_limited"
     assert "HTTP 429" in discovery.source_failure_details["semantic_scholar"]["message"]

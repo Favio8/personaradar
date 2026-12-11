@@ -1,15 +1,45 @@
 from __future__ import annotations
 
 import logging
+import random
+import re
 import time
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
 from app.services.sources.base import PaperCandidate, PaperSource
 
 logger = logging.getLogger(__name__)
+
+_RETRYABLE_STATUSES = {429, 502, 503, 504}
+_API_KEY_PARAM_RE = re.compile(r"(api_key=)[^&\s]+", re.IGNORECASE)
+
+
+def _redact_url_api_key(url: str) -> str:
+    if "api_key=" not in url.casefold():
+        return url
+    parts = urlsplit(url)
+    query = [
+        (k, "***" if k.casefold() == "api_key" else v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+    ]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+
+def _redact_secret(text: str, api_key: str) -> str:
+    sanitized = _API_KEY_PARAM_RE.sub(r"\1***", text)
+    if api_key:
+        sanitized = sanitized.replace(api_key, "***")
+    return sanitized
+
+
+def _sanitized_request(request: httpx.Request | None) -> httpx.Request:
+    if request is None:
+        return httpx.Request("GET", "https://eutils.ncbi.nlm.nih.gov/entrez/eutils")
+    return httpx.Request(request.method, _redact_url_api_key(str(request.url)))
 
 
 class PubMedSource(PaperSource):
@@ -23,10 +53,20 @@ class PubMedSource(PaperSource):
         "q-bio.GN": "genomics",
     }
 
-    def __init__(self, timeout: float = 15.0) -> None:
+    def __init__(self, api_key: str = "", email: str = "", timeout: float = 15.0) -> None:
         self.base_url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
+        self.api_key = (api_key or "").strip()
+        self.email = re.sub(r"[\r\n]+", "", (email or "").strip())
         self.timeout = timeout
         self._last_request = 0.0
+
+    def _auth_params(self) -> dict[str, str]:
+        params: dict[str, str] = {"tool": "PersonaRadar"}
+        if self.email:
+            params["email"] = self.email
+        if self.api_key:
+            params["api_key"] = self.api_key
+        return params
 
     def search(self, query: str, max_results: int = 10) -> list[PaperCandidate]:
         ids = self._esearch(query, max_results)
@@ -57,9 +97,68 @@ class PubMedSource(PaperSource):
         full_query = f"({query}) AND {date_filter}"
         return self.search(full_query, max_results=max_results)
 
+    def _get_with_retry(
+        self, url: str, *, params: dict[str, str | int], attempts: int = 3
+    ) -> httpx.Response:
+        last_exc: Exception | None = None
+        for attempt in range(attempts):
+            self._throttle()
+            try:
+                response = httpx.get(url, params=params, timeout=self.timeout)
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                sanitized_exc = type(exc)(_redact_secret(str(exc), self.api_key))
+                last_exc = sanitized_exc
+                if attempt + 1 >= attempts:
+                    raise sanitized_exc from None
+                delay = min(10.0, (2**attempt) * 1.2 + random.uniform(0.1, 0.5))
+                time.sleep(delay)
+                continue
+            status = getattr(response, "status_code", None)
+            if isinstance(status, int) and status in _RETRYABLE_STATUSES and attempt + 1 < attempts:
+                delay = min(10.0, (2**attempt) * 1.2 + random.uniform(0.1, 0.5))
+                logger.warning(
+                    "PubMed HTTP %s (attempt %d/%d, api_key=%s); retrying in %.1fs",
+                    status,
+                    attempt + 1,
+                    attempts,
+                    "configured" if self.api_key else "none",
+                    delay,
+                )
+                time.sleep(delay)
+                continue
+            return response
+        assert last_exc is not None
+        raise last_exc
+
+    def _raise_if_error(self, response: httpx.Response) -> None:
+        status = getattr(response, "status_code", None)
+        body_text = getattr(response, "text", "")
+        if (
+            isinstance(status, int)
+            and status == 400
+            and self.api_key
+            and isinstance(body_text, str)
+            and "api key" in body_text.casefold()
+        ):
+            req = _sanitized_request(getattr(response, "request", None))
+            raise httpx.HTTPStatusError(
+                "PubMed HTTP 400: API key invalid",
+                request=req,
+                response=httpx.Response(400, request=req),
+            )
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            req = _sanitized_request(exc.request)
+            code = exc.response.status_code
+            raise httpx.HTTPStatusError(
+                _redact_secret(f"PubMed HTTP {code}", self.api_key),
+                request=req,
+                response=httpx.Response(code, request=req),
+            ) from None
+
     def _esearch(self, query: str, max_results: int) -> list[str]:
-        self._throttle()
-        response = httpx.get(
+        response = self._get_with_retry(
             f"{self.base_url}/esearch.fcgi",
             params={
                 "db": "pubmed",
@@ -67,11 +166,20 @@ class PubMedSource(PaperSource):
                 "retmax": max_results,
                 "retmode": "json",
                 "sort": "date",
+                **self._auth_params(),
             },
-            timeout=self.timeout,
         )
-        response.raise_for_status()
+        self._raise_if_error(response)
         payload = response.json()
+        if isinstance(payload, dict):
+            top_error = str(payload.get("error") or payload.get("ERROR") or "")
+            if top_error and "api key" in top_error.casefold():
+                req = _sanitized_request(getattr(response, "request", None))
+                raise httpx.HTTPStatusError(
+                    "PubMed HTTP 400: API key invalid",
+                    request=req,
+                    response=httpx.Response(400, request=req),
+                )
         result = payload.get("esearchresult") if isinstance(payload, dict) else None
         if not isinstance(result, dict):
             return []
@@ -81,19 +189,23 @@ class PubMedSource(PaperSource):
         return [str(item) for item in ids if item]
 
     def _efetch(self, ids: list[str]) -> list[PaperCandidate]:
-        self._throttle()
-        response = httpx.get(
+        response = self._get_with_retry(
             f"{self.base_url}/efetch.fcgi",
-            params={"db": "pubmed", "id": ",".join(ids), "retmode": "xml"},
-            timeout=self.timeout,
+            params={
+                "db": "pubmed",
+                "id": ",".join(ids),
+                "retmode": "xml",
+                **self._auth_params(),
+            },
         )
-        response.raise_for_status()
+        self._raise_if_error(response)
         return self._parse_xml(response.text)
 
     def _throttle(self) -> None:
+        min_interval = 0.12 if self.api_key else 0.35
         elapsed = time.monotonic() - self._last_request
-        if elapsed < 0.35:
-            time.sleep(0.35 - elapsed)
+        if elapsed < min_interval:
+            time.sleep(min_interval - elapsed)
         self._last_request = time.monotonic()
 
     def _parse_xml(self, text: str) -> list[PaperCandidate]:

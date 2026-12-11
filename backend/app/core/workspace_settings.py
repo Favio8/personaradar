@@ -14,7 +14,7 @@ from app.core.config import Settings
 
 logger = logging.getLogger(__name__)
 
-Section = Literal["model", "zotero"]
+Section = Literal["model", "zotero", "paper_sources"]
 FIELDS: dict[Section, tuple[str, ...]] = {
     "model": (
         "llm_provider",
@@ -26,8 +26,20 @@ FIELDS: dict[Section, tuple[str, ...]] = {
         "openai_api_key",
     ),
     "zotero": ("zotero_mode", "zotero_library_id", "zotero_api_key"),
+    "paper_sources": (
+        "semantic_scholar_api_key",
+        "openalex_api_key",
+        "pubmed_api_key",
+        "crossref_mailto",
+    ),
 }
-SECRETS = {"openai_api_key", "zotero_api_key"}
+SECRETS = {
+    "openai_api_key",
+    "zotero_api_key",
+    "semantic_scholar_api_key",
+    "openalex_api_key",
+    "pubmed_api_key",
+}
 
 
 def with_workspace_overrides(base: Settings) -> Settings:
@@ -47,8 +59,15 @@ def with_workspace_overrides(base: Settings) -> Settings:
             logger.warning("Ignoring malformed workspace preference %s", path.name)
             continue
         for name in names:
-            if name in values:
-                updates[name] = SecretStr(values[name]) if name in SECRETS else values[name]
+            if name not in values:
+                continue
+            raw = values[name]
+            if not isinstance(raw, str):
+                logger.warning(
+                    "Ignoring non-string workspace preference %s.%s", section, name
+                )
+                continue
+            updates[name] = SecretStr(raw) if name in SECRETS else raw
     return base.model_copy(update=updates) if updates else base
 
 

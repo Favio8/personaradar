@@ -107,8 +107,12 @@ def _profile_bundle(session: Session, principal: MemberPrincipal) -> dict[str, o
                 "arxiv": True,
                 "semantic_scholar": True,
                 "pubmed": False,
+                "openalex": True,
                 "customized": False,
-                "editable": get_settings().member_source_prefs_enabled,
+                "editable": get_settings().source_prefs_available,
+                "openalex_available": (
+                    get_settings().single_user_mode or get_settings().paper_discovery_enabled
+                ),
             },
         }
     chats = chats_for_profile(session, profile.id)
@@ -165,8 +169,8 @@ def _profile_bundle(session: Session, principal: MemberPrincipal) -> dict[str, o
         "paper_sources": {
             **source_payload["items"],
             "customized": source_payload["customized"],
-            "editable": settings.member_source_prefs_enabled,
-            "openalex_available": settings.paper_discovery_enabled,
+            "editable": settings.source_prefs_available,
+            "openalex_available": settings.single_user_mode or settings.paper_discovery_enabled,
         },
     }
 
@@ -483,7 +487,7 @@ def get_follow_matches(
 
 
 def _require_source_prefs_enabled() -> None:
-    if not get_settings().member_source_prefs_enabled:
+    if not get_settings().source_prefs_available:
         raise HTTPException(status_code=403, detail="论文源开关功能尚未开启")
 
 

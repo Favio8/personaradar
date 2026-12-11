@@ -103,6 +103,7 @@ class Settings(BaseSettings):
     discovery_zero_hit_rescue_limit: int = Field(default=6, ge=0, le=20)
     discovery_analyze_max_members: int = Field(default=8, ge=1, le=20)
     semantic_scholar_api_key: SecretStr = SecretStr("")
+    pubmed_api_key: SecretStr = SecretStr("")
     topic_tavily_api_key: SecretStr = SecretStr("")
     topic_search_mode: Literal["free", "legacy", "gptr", "tencent"] = "tencent"
     topic_tencent_api_key: SecretStr = SecretStr("")
@@ -348,6 +349,10 @@ class Settings(BaseSettings):
     @property
     def member_search_available(self) -> bool:
         return self.single_user_mode or self.member_paper_search_enabled
+
+    @property
+    def source_prefs_available(self) -> bool:
+        return self.single_user_mode or self.member_source_prefs_enabled
 
     @property
     def fallback_configured(self) -> bool:

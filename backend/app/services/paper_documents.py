@@ -210,7 +210,8 @@ def _discover_oa_pdf_urls(
     if not doi or deadline - time.monotonic() < 2.0:
         return [], False
     encoded = quote(doi, safe="")
-    mailto = quote(_oa_mailto(settings), safe="@.")
+    oa_mailto = _oa_mailto(settings)
+    mailto = quote(oa_mailto, safe="@.")
     endpoints = (
         ("openalex", f"https://api.openalex.org/works/https://doi.org/{encoded}"),
         ("unpaywall", f"https://api.unpaywall.org/v2/{encoded}?email={mailto}"),
@@ -292,6 +293,23 @@ def _discover_oa_pdf_urls(
     return found[:6], (confirmed_closed and not found)
 
 
+def _host_request_headers(url: str, settings: Settings) -> dict[str, str]:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").casefold()
+    scheme = parts.scheme.casefold()
+    mailto = _oa_mailto(settings)
+    polite_ua = f"ResearchRadar/1.0 (mailto:{mailto})"
+    if scheme == "https" and host == "api.openalex.org":
+        key = settings.openalex_api_key.get_secret_value().strip()
+        return {
+            "User-Agent": polite_ua,
+            **({"Authorization": f"Bearer {key}"} if key else {}),
+        }
+    if host in {"api.crossref.org", "api.unpaywall.org", "pmc.ncbi.nlm.nih.gov"}:
+        return {"User-Agent": polite_ua}
+    return {}
+
+
 def fetch_bytes(url: str, settings: Settings, deadline: float) -> tuple[bytes, str, str]:
     limit = settings.topic_knowledge_max_file_mb * 1024 * 1024
     proxy = settings.topic_search_proxy or None
@@ -307,13 +325,15 @@ def fetch_bytes(url: str, settings: Settings, deadline: float) -> tuple[bytes, s
             if remaining <= 0:
                 raise FulltextUnavailable("fetch_limit", "全文超出获取预算")
             assert_public_http_url(url, resolve=True, proxy_url=proxy, trust_env=trust_env)
+            headers = {
+                "User-Agent": "ResearchRadar/1.0",
+                "Accept": "application/pdf, text/html;q=0.9, */*;q=0.5",
+                **_host_request_headers(url, settings),
+            }
             with client.stream(
                 "GET",
                 url,
-                headers={
-                    "User-Agent": "ResearchRadar/1.0",
-                    "Accept": "application/pdf, text/html;q=0.9, */*;q=0.5",
-                },
+                headers=headers,
                 timeout=min(20.0, max(1.0, remaining)),
             ) as response:
                 assert_public_peer(response, proxy_url=proxy, trust_env=trust_env)

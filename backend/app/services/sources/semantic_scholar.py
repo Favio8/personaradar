@@ -41,9 +41,10 @@ class SemanticScholarSource(PaperSource):
     source_type = "semantic_scholar"
 
     def __init__(self, api_key: str = "", timeout: float = 15.0) -> None:
-        self.api_key = api_key
+        clean_key = (api_key or "").strip()
+        self.api_key = clean_key
         self.base_url = "https://api.semanticscholar.org/graph/v1"
-        self.headers = {"x-api-key": api_key} if api_key else {}
+        self.headers = {"x-api-key": clean_key} if clean_key else {}
         self.timeout = timeout
         self._last_request = 0.0
 

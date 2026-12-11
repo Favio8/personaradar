@@ -227,7 +227,10 @@ def search_provider(
     ]
     queries = [boolean_query]
     semantic = SemanticScholarSource(settings.semantic_scholar_api_key.get_secret_value())
-    pubmed = PubMedSource()
+    pubmed = PubMedSource(
+        api_key=settings.pubmed_api_key.get_secret_value(),
+        email=settings.crossref_mailto,
+    )
     if source == "semantic_scholar":
         # This endpoint accepts plain text, with no Boolean syntax.
         queries = [" ".join(primary_terms)] if mode == "all" else list(dict.fromkeys(primary_terms))
@@ -272,9 +275,18 @@ def search_provider(
             return {"papers": [candidate_payload(value) for value in values]}
 
         try:
+            cache_key: dict[str, Any] = {
+                "provider": "member-search:" + source,
+                "query": query,
+                "year": year,
+            }
+            if source == "openalex":
+                cache_key["mode"] = (
+                    "keyed" if settings.openalex_api_key.get_secret_value().strip() else "anonymous"
+                )
             data = cached_query(
                 session,
-                {"provider": "member-search:" + source, "query": query, "year": year},
+                cache_key,
                 fetch,
                 hours=settings.paper_search_cache_hours,
             )

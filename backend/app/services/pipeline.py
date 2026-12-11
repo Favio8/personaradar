@@ -166,21 +166,64 @@ def classify_source_failure(
         match = re.search(r"HTTP\s+(\d{3})", str(exc))
         if match:
             status = int(match.group(1))
+    exc_text = str(exc).casefold()
+    if status == 400 and source == "pubmed" and has_api_key and "api key" in exc_text:
+        return {
+            "code": "auth_required",
+            "message": (
+                "已配置的 PubMed (NCBI) API Key 无效（HTTP 400），"
+                "请在「设置 → 连接」核对或清除密钥"
+            ),
+        }
     if status == 429:
         if source == "semantic_scholar" and not has_api_key:
             return {
                 "code": "rate_limited",
                 "message": (
                     "公共限流（HTTP 429，未配置 API Key 时共享额度易触发，"
-                    "可稍后重试或配置 API Key）"
+                    "可稍后重试或在「设置 → 连接」配置 API Key）"
+                ),
+            }
+        if source == "pubmed" and not has_api_key:
+            return {
+                "code": "rate_limited",
+                "message": (
+                    "公共限流（HTTP 429，未配置 NCBI API Key 时限速 3 次/秒，"
+                    "可稍后重试或在「设置 → 连接」配置 API Key）"
                 ),
             }
         return {"code": "rate_limited", "message": "请求触发限流（HTTP 429），可稍后重试"}
     if status in (401, 403):
-        if source == "semantic_scholar" and not has_api_key:
+        if source == "semantic_scholar":
+            if has_api_key:
+                return {
+                    "code": "auth_required",
+                    "message": (
+                        f"已配置的 Semantic Scholar API Key 无效或无权限（HTTP {status}），"
+                        "请在「设置 → 连接」核对或清除密钥"
+                    ),
+                }
             return {
                 "code": "auth_required",
-                "message": f"访问受限（HTTP {status}），可能需要配置 Semantic Scholar API Key",
+                "message": (
+                    f"访问受限（HTTP {status}），可在「设置 → 连接」配置 Semantic Scholar API Key"
+                ),
+            }
+        if source == "pubmed" and has_api_key:
+            return {
+                "code": "auth_required",
+                "message": (
+                    f"已配置的 PubMed (NCBI) API Key 无效或受限（HTTP {status}），"
+                    "请在「设置 → 连接」核对或清除密钥"
+                ),
+            }
+        if source == "openalex" and has_api_key:
+            return {
+                "code": "auth_required",
+                "message": (
+                    f"已配置的 OpenAlex API Key 无效或未激活（HTTP {status}），"
+                    "请在「设置 → 连接」核对或清除密钥"
+                ),
             }
         return {
             "code": "forbidden",
@@ -576,6 +619,21 @@ class PipelineService:
         except Exception as exc:
             logger.warning("Failed to initialize Crossref source: %s", exc)
 
+    def _build_pubmed_source(self) -> PubMedSource:
+        return PubMedSource(
+            api_key=self._settings.pubmed_api_key.get_secret_value(),
+            email=self._settings.crossref_mailto,
+        )
+
+    def _source_has_api_key(self, source: str) -> bool:
+        if source == "semantic_scholar":
+            return bool(self._settings.semantic_scholar_api_key.get_secret_value().strip())
+        if source == "pubmed":
+            return bool(self._settings.pubmed_api_key.get_secret_value().strip())
+        if source == "openalex":
+            return bool(self._settings.openalex_api_key.get_secret_value().strip())
+        return False
+
     def _resolve_extra_sources(
         self,
         contexts: list[MemberContext],
@@ -594,12 +652,12 @@ class PipelineService:
             enabled.append("semantic_scholar")
         pubmed_flag = source_flag(direction_config, "pubmed")
         if pubmed_flag is True:
-            self._sources.setdefault("pubmed", PubMedSource())
+            self._sources.setdefault("pubmed", self._build_pubmed_source())
             enabled.append("pubmed")
         elif pubmed_flag is False:
             pass
         elif any(is_medical_context(context) for context in contexts):
-            self._sources.setdefault("pubmed", PubMedSource())
+            self._sources.setdefault("pubmed", self._build_pubmed_source())
             enabled.append("pubmed")
         return enabled
 
@@ -654,7 +712,7 @@ class PipelineService:
             )
         if "pubmed" in resolved:
             # Explicit pubmed:true or medical contexts may enable PubMed.
-            self._sources.setdefault("pubmed", PubMedSource())
+            self._sources.setdefault("pubmed", self._build_pubmed_source())
             pubmed_cap = min(
                 max_results,
                 max(10, self._settings.discovery_per_member_quota * 2),
@@ -953,7 +1011,7 @@ class PipelineService:
     def _goal_source(self, name: str) -> PaperSource:
         if name not in self._sources:
             if name == "pubmed":
-                self._sources[name] = PubMedSource()
+                self._sources[name] = self._build_pubmed_source()
             elif name == "semantic_scholar":
                 self._sources[name] = SemanticScholarSource(
                     api_key=self._settings.semantic_scholar_api_key.get_secret_value()
@@ -1010,11 +1068,9 @@ class PipelineService:
                 return self._goal_source(source).search_window(query, cutoff, max_results=limit)
             except (httpx.HTTPError, OSError, RuntimeError, TimeoutError, ValueError) as exc:
                 failed.append(source)
-                has_key = bool(
-                    source == "semantic_scholar"
-                    and self._settings.semantic_scholar_api_key.get_secret_value().strip()
+                detail = classify_source_failure(
+                    source, exc, has_api_key=self._source_has_api_key(source)
                 )
-                detail = classify_source_failure(source, exc, has_api_key=has_key)
                 failure_details[source] = detail
                 errors.append(f"{source}: {type(exc).__name__}")
                 step.update(failed=True, outcome="failed", failure_reason=detail["message"])
@@ -1217,18 +1273,21 @@ class PipelineService:
                     hits.extend(batch)
                     source_hits += len(batch)
                 except (httpx.HTTPError, OSError, RuntimeError, TimeoutError, ValueError) as exc:
-                    errors.append(f"{name}: {exc}")
+                    safe_err = re.sub(r"(api_key=)[^&\s]+", r"\1***", str(exc), flags=re.I)
+                    errors.append(f"{name}: {safe_err}")
                     failed_sources.add(name)
-                    has_key = bool(
-                        name == "semantic_scholar"
-                        and self._settings.semantic_scholar_api_key.get_secret_value().strip()
-                    )
+                    has_key = self._source_has_api_key(name)
                     failure_details[name] = classify_source_failure(
                         name, exc, has_api_key=has_key
                     )
                     # Rate limits and authorization failures apply to the entire source.
-                    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (
-                        401, 403, 429
+                    if isinstance(exc, httpx.HTTPStatusError) and (
+                        exc.response.status_code in (401, 403, 429)
+                        or (
+                            name == "pubmed"
+                            and exc.response.status_code == 400
+                            and "api key" in str(exc).casefold()
+                        )
                     ):
                         break
             if (

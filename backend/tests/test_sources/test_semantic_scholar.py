@@ -137,3 +137,20 @@ def test_classify_source_failure_explains_rate_limit_without_api_key() -> None:
     timeout_info = classify_source_failure("arxiv", httpx.ReadTimeout("timed out"))
     assert timeout_info["code"] == "timeout"
     assert "超时" in timeout_info["message"]
+
+    # Configured Semantic Scholar key returning 403 must point to invalid/expired key.
+    exc_403 = httpx.HTTPStatusError("403", request=req, response=httpx.Response(403, request=req))
+    bad_key_info = classify_source_failure("semantic_scholar", exc_403, has_api_key=True)
+    assert bad_key_info["code"] == "auth_required"
+    assert "无效" in bad_key_info["message"] and "设置" in bad_key_info["message"]
+
+
+def test_whitespace_only_api_key_is_ignored() -> None:
+    blank = SemanticScholarSource(api_key="   \n  ")
+    assert blank.api_key == ""
+    assert blank.headers == {}
+
+    trimmed = SemanticScholarSource(api_key="  clean-key  ")
+    assert trimmed.api_key == "clean-key"
+    assert trimmed.headers == {"x-api-key": "clean-key"}
+

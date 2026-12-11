@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -134,11 +135,15 @@ class OpenAlexSource(PaperSource):
                     daily_limit,
                     utc=True,
                 )
+                mailto = re.sub(r"[\r\n()]+", "", (self.settings.crossref_mailto or "").strip())
+                user_agent = (
+                    f"ResearchRadar/1.0 (mailto:{mailto})" if mailto else "ResearchRadar/1.0"
+                )
                 response = httpx.get(
                     "https://api.openalex.org/works",
                     params={**params, **({"cursor": cursor} if key else {"page": 1})},
                     headers={
-                        "User-Agent": "ResearchRadar/1.0",
+                        "User-Agent": user_agent,
                         **({"Authorization": "Bearer " + key} if key else {}),
                     },
                     timeout=20,

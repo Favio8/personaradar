@@ -99,3 +99,213 @@ def test_zotero_local_api_disabled():
     ):
         ZoteroClient(Settings(zotero_mode="local"), http_client=http).list_collections()
     assert err.value.code == "local_api_disabled"
+
+
+def test_paper_source_credentials_persist_redact_clear_and_reach_worker(
+    workspace, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("SEMANTIC_SCHOLAR_API_KEY", "env-s2-key")
+    get_settings.cache_clear()
+
+    saved = workspace.put(
+        BASE + "/paper-sources",
+        json={
+            "semantic_scholar_api_key": "  s2-secret-123  ",
+            "openalex_api_key": "oa-secret-456",
+            "pubmed_api_key": "pm-secret-789",
+            "crossref_mailto": "  researcher@university.edu  ",
+        },
+    )
+    assert saved.status_code == 200
+    for secret in ("s2-secret-123", "oa-secret-456", "pm-secret-789", "env-s2-key"):
+        assert secret not in saved.text
+    body = saved.json()
+    assert body["semantic_scholar_key_set"] is True
+    assert body["openalex_key_set"] is True
+    assert body["pubmed_key_set"] is True
+    assert body["crossref_mailto"] == "researcher@university.edu"
+
+    # Worker picks up the saved paper source keys immediately.
+    worker = Mock()
+    monkeypatch.setattr("app.services.radar_scan.execute_scan", worker)
+    radar_tasks.run_workspace_scan.run("scan")
+    config = worker.call_args.args[1]
+    assert config.semantic_scholar_api_key.get_secret_value() == "s2-secret-123"
+    assert config.openalex_api_key.get_secret_value() == "oa-secret-456"
+    assert config.pubmed_api_key.get_secret_value() == "pm-secret-789"
+    assert config.crossref_mailto == "researcher@university.edu"
+
+    # Updating only crossref_mailto preserves all previously saved API keys.
+    mailto_only = workspace.put(
+        BASE + "/paper-sources",
+        json={"crossref_mailto": "lab@institute.org"},
+    )
+    assert mailto_only.status_code == 200
+    assert mailto_only.json()["semantic_scholar_key_set"] is True
+    assert mailto_only.json()["openalex_key_set"] is True
+    assert mailto_only.json()["pubmed_key_set"] is True
+    assert get_settings().semantic_scholar_api_key.get_secret_value() == "s2-secret-123"
+    assert get_settings().crossref_mailto == "lab@institute.org"
+
+    # Explicit clear overrides even an environment variable key.
+    cleared = workspace.put(
+        BASE + "/paper-sources",
+        json={
+            "clear_semantic_scholar_api_key": True,
+            "clear_pubmed_api_key": True,
+            "crossref_mailto": "",
+        },
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["semantic_scholar_key_set"] is False
+    assert cleared.json()["openalex_key_set"] is True
+    assert cleared.json()["pubmed_key_set"] is False
+    assert cleared.json()["crossref_mailto"] == ""
+    assert get_settings().semantic_scholar_api_key.get_secret_value() == ""
+    assert get_settings().openalex_api_key.get_secret_value() == "oa-secret-456"
+    assert get_settings().pubmed_api_key.get_secret_value() == ""
+
+    # Corrupted non-string JSON values are ignored safely without crashing.
+    (tmp_path / "paper_sources.json").write_text(
+        '{"semantic_scholar_api_key": null, "openalex_api_key": 123, '
+        '"crossref_mailto": "ok@uni.edu"}',
+        encoding="utf-8",
+    )
+    recovered = get_settings()
+    assert recovered.crossref_mailto == "ok@uni.edu"
+    assert recovered.semantic_scholar_api_key.get_secret_value() == "env-s2-key"
+
+
+def test_paper_source_validation_rejects_bad_inputs_without_echoing_secrets(workspace):
+    # Simultaneous new key and clear flag
+    both = workspace.put(
+        BASE + "/paper-sources",
+        json={
+            "semantic_scholar_api_key": "secret-conflict-val",
+            "clear_semantic_scholar_api_key": True,
+        },
+    )
+    assert both.status_code == 422
+    assert "secret-conflict-val" not in both.text
+
+    # Internal space / non-ASCII / newline rejected without echoing
+    bad_space = workspace.put(
+        BASE + "/paper-sources",
+        json={"openalex_api_key": "Bearer bad-space-secret"},
+    )
+    assert bad_space.status_code == 422
+    assert "bad-space-secret" not in bad_space.text
+
+    bad_non_ascii = workspace.put(
+        BASE + "/paper-sources",
+        json={"pubmed_api_key": "密钥-non-ascii"},
+    )
+    assert bad_non_ascii.status_code == 422
+    assert "non-ascii" not in bad_non_ascii.text
+
+    bad_email = workspace.put(
+        BASE + "/paper-sources",
+        json={"crossref_mailto": "not-an-email"},
+    )
+    assert bad_email.status_code == 422
+
+
+def test_paper_source_probe_tests_draft_saved_cleared_and_errors(workspace, monkeypatch):
+    seen_requests: list[tuple[str, dict[str, str], dict[str, object]]] = []
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def get(self, url: str, params=None, headers=None):
+            seen_requests.append((url, dict(headers or {}), dict(params or {})))
+            req = httpx.Request("GET", url)
+            if "semanticscholar.org" in url:
+                key = (headers or {}).get("x-api-key")
+                if key == "bad-s2-key":
+                    return httpx.Response(403, request=req)
+                if key == "rate-limited":
+                    return httpx.Response(429, request=req)
+                return httpx.Response(
+                    200, json={"paperId": "p1", "title": "Attention"}, request=req
+                )
+            if "openalex.org" in url:
+                auth = (headers or {}).get("Authorization", "")
+                if auth == "Bearer bad-oa":
+                    return httpx.Response(401, request=req)
+                return httpx.Response(200, json={"results": [{"id": "W1"}]}, request=req)
+            if "ncbi.nlm.nih.gov" in url:
+                key = (params or {}).get("api_key")
+                if key == "bad-pm-400":
+                    return httpx.Response(400, text='{"error":"API key invalid"}', request=req)
+                if key == "bad-pm-200":
+                    return httpx.Response(200, json={"error": "API key invalid"}, request=req)
+                return httpx.Response(200, json={"esearchresult": {"idlist": ["1"]}}, request=req)
+            if "crossref.org" in url:
+                return httpx.Response(200, json={"message": {"items": []}}, request=req)
+            raise AssertionError(url)
+
+    monkeypatch.setattr("app.api.routes.workspace_settings.httpx.Client", FakeClient)
+
+    # Test unsaved draft Semantic Scholar key
+    res = workspace.post(
+        BASE + "/paper-sources/test",
+        json={"source": "semantic_scholar", "semantic_scholar_api_key": "draft-s2"},
+    )
+    assert res.status_code == 200
+    assert res.json()["mode"] == "keyed"
+    assert "draft-s2" not in res.text
+    assert seen_requests[-1][1].get("x-api-key") == "draft-s2"
+
+    # Bad Semantic Scholar key -> 422 without leaking secret
+    bad = workspace.post(
+        BASE + "/paper-sources/test",
+        json={"source": "semantic_scholar", "semantic_scholar_api_key": "bad-s2-key"},
+    )
+    assert bad.status_code == 422
+    assert "bad-s2-key" not in bad.text
+
+    # OpenAlex with key + mailto
+    oa = workspace.post(
+        BASE + "/paper-sources/test",
+        json={
+            "source": "openalex",
+            "openalex_api_key": "good-oa",
+            "crossref_mailto": "me@lab.edu",
+        },
+    )
+    assert oa.status_code == 200
+    assert oa.json()["mode"] == "keyed"
+    assert seen_requests[-1][1]["Authorization"] == "Bearer good-oa"
+    assert "mailto:me@lab.edu" in seen_requests[-1][1]["User-Agent"]
+
+    # PubMed invalid key via HTTP 400 and HTTP 200 error payload — never leaks key
+    pm400 = workspace.post(
+        BASE + "/paper-sources/test",
+        json={"source": "pubmed", "pubmed_api_key": "bad-pm-400"},
+    )
+    assert pm400.status_code == 422
+    assert "bad-pm-400" not in pm400.text
+
+    pm200 = workspace.post(
+        BASE + "/paper-sources/test",
+        json={"source": "pubmed", "pubmed_api_key": "bad-pm-200"},
+    )
+    assert pm200.status_code == 422
+    assert "bad-pm-200" not in pm200.text
+
+    # Crossref polite pool vs public
+    cr = workspace.post(
+        BASE + "/paper-sources/test",
+        json={"source": "crossref", "crossref_mailto": "me@lab.edu"},
+    )
+    assert cr.status_code == 200
+    assert cr.json()["mode"] == "polite"
+    assert "me@lab.edu" in cr.json()["detail"]
+

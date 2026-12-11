@@ -1,4 +1,5 @@
 import os
+import re
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
@@ -18,6 +19,10 @@ from app.services.llm_service import (
 
 router = APIRouter(prefix="/api/member/workspace-settings", dependencies=[Depends(require_member)])
 Config = Annotated[Settings, Depends(get_settings)]
+_EMAIL_RE = re.compile(
+    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$"
+)
+PaperSourceKind = Literal["semantic_scholar", "openalex", "pubmed", "crossref"]
 
 
 class ModelInput(BaseModel):
@@ -36,6 +41,43 @@ class ZoteroInput(BaseModel):
     api_key: SecretStr | None = Field(default=None, max_length=256)
 
 
+class PaperSourcesInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    semantic_scholar_api_key: SecretStr | None = Field(default=None, max_length=512)
+    clear_semantic_scholar_api_key: bool = False
+    openalex_api_key: SecretStr | None = Field(default=None, max_length=512)
+    clear_openalex_api_key: bool = False
+    pubmed_api_key: SecretStr | None = Field(default=None, max_length=512)
+    clear_pubmed_api_key: bool = False
+    crossref_mailto: str | None = Field(default=None, max_length=254)
+
+
+class PaperSourceTestInput(PaperSourcesInput):
+    source: PaperSourceKind
+
+
+def _clean_secret(value: SecretStr | None, *, label: str) -> SecretStr | None:
+    if value is None:
+        return None
+    raw = value.get_secret_value().strip()
+    if not raw:
+        return None
+    if not all(33 <= ord(ch) <= 126 for ch in raw):
+        raise HTTPException(422, f"{label} 仅支持 ASCII 可见字符，请检查是否误粘贴了空格或换行。")
+    return SecretStr(raw)
+
+
+def _clean_mailto(value: str) -> str:
+    raw = value.strip()
+    if not raw:
+        return ""
+    if not raw.isascii() or len(raw) > 254 or not _EMAIL_RE.fullmatch(raw):
+        raise HTTPException(
+            422, "请填写有效的邮箱地址（例如 researcher@university.edu），留空则使用默认公共池。"
+        )
+    return raw
+
+
 def public_settings(settings: Settings) -> dict[str, object]:
     return {
         field: getattr(settings, field)
@@ -43,13 +85,46 @@ def public_settings(settings: Settings) -> dict[str, object]:
         for field in fields
         if field not in SECRETS
     } | {
-        "openai_key_set": bool(settings.openai_api_key.get_secret_value()),
-        "zotero_key_set": bool(settings.zotero_api_key.get_secret_value()),
+        "openai_key_set": bool(settings.openai_api_key.get_secret_value().strip()),
+        "zotero_key_set": bool(settings.zotero_api_key.get_secret_value().strip()),
+        "semantic_scholar_key_set": bool(
+            settings.semantic_scholar_api_key.get_secret_value().strip()
+        ),
+        "openalex_key_set": bool(settings.openalex_api_key.get_secret_value().strip()),
+        "pubmed_key_set": bool(settings.pubmed_api_key.get_secret_value().strip()),
         "zotero_local_base_url": settings.zotero_local_base_url,
         "desktop_ollama_url": os.environ.get("PERSONARADAR_MODEL_HOST")
         if settings.desktop_managed
         else None,
     }
+
+
+def paper_sources_candidate(settings: Settings, data: PaperSourcesInput) -> Settings:
+    updates: dict[str, object] = {}
+    key_specs = (
+        (
+            "semantic_scholar_api_key",
+            "clear_semantic_scholar_api_key",
+            "Semantic Scholar API Key",
+        ),
+        ("openalex_api_key", "clear_openalex_api_key", "OpenAlex API Key"),
+        ("pubmed_api_key", "clear_pubmed_api_key", "PubMed (NCBI) API Key"),
+    )
+    for field_name, clear_name, label in key_specs:
+        cleaned = _clean_secret(getattr(data, field_name), label=label)
+        clear_requested = bool(getattr(data, clear_name))
+        if clear_requested and cleaned is not None:
+            raise HTTPException(422, f"{label} 不能同时填写新密钥与清除密钥。")
+        if clear_requested:
+            updates[field_name] = SecretStr("")
+        elif cleaned is not None:
+            updates[field_name] = cleaned
+        else:
+            existing = getattr(settings, field_name).get_secret_value().strip()
+            updates[field_name] = SecretStr(existing)
+    if data.crossref_mailto is not None:
+        updates["crossref_mailto"] = _clean_mailto(data.crossref_mailto)
+    return settings.model_copy(update=updates)
 
 
 def persist(section: Section, candidate: Settings) -> dict[str, object]:
@@ -91,8 +166,13 @@ def model_candidate(settings: Settings, data: ModelInput) -> Settings:
                 "minicpm_vision_model": data.vision_model,
             }
         )
-    key = data.api_key or settings.openai_api_key
-    if (url != settings.openai_base_url.rstrip("/") and not data.api_key) or not key:
+    cleaned_key = _clean_secret(data.api_key, label="模型 API Key")
+    key = cleaned_key or (
+        SecretStr(existing)
+        if (existing := settings.openai_api_key.get_secret_value().strip())
+        else None
+    )
+    if (url != settings.openai_base_url.rstrip("/") and cleaned_key is None) or key is None:
         raise HTTPException(422, "请为此服务地址输入 API Key。")
     return settings.model_copy(
         update={
@@ -176,8 +256,221 @@ def save_zotero(data: ZoteroInput, settings: Config) -> dict[str, object]:
     if data.mode == "web":
         if not data.library_id.isascii() or not data.library_id.isdecimal():
             raise HTTPException(422, "请填写数字形式的 Zotero 个人库 ID。")
-        key = data.api_key or settings.zotero_api_key
-        if not key or (data.library_id != settings.zotero_library_id and not data.api_key):
+        cleaned_key = _clean_secret(data.api_key, label="Zotero Web API Key")
+        key = cleaned_key or (
+            SecretStr(existing)
+            if (existing := settings.zotero_api_key.get_secret_value().strip())
+            else None
+        )
+        if key is None or (data.library_id != settings.zotero_library_id and cleaned_key is None):
             raise HTTPException(422, "请为此个人库输入 Zotero Web API Key。")
         updates.update(zotero_api_key=key, zotero_library_id=data.library_id)
     return persist("zotero", settings.model_copy(update=updates))
+
+
+@router.put("/paper-sources")
+def save_paper_sources(data: PaperSourcesInput, settings: Config) -> dict[str, object]:
+    return persist("paper_sources", paper_sources_candidate(settings, data))
+
+
+def _probe_paper_source(source: PaperSourceKind, candidate: Settings) -> dict[str, str]:
+    proxy = candidate.topic_search_proxy or None
+    trust_env = proxy is None
+    mailto = candidate.crossref_mailto.strip()
+    polite_ua = f"ResearchRadar/1.0 (mailto:{mailto})" if mailto else "ResearchRadar/1.0"
+    try:
+        with httpx.Client(
+            proxy=proxy,
+            trust_env=trust_env,
+            timeout=10.0,
+            follow_redirects=False,
+        ) as client:
+            if source == "semantic_scholar":
+                key = candidate.semantic_scholar_api_key.get_secret_value().strip()
+                headers = {"x-api-key": key} if key else {}
+                response = client.get(
+                    "https://api.semanticscholar.org/graph/v1/paper/ARXIV:1706.03762",
+                    params={"fields": "title"},
+                    headers=headers,
+                )
+                if response.status_code == 200:
+                    payload = response.json()
+                    if not isinstance(payload, dict) or not payload.get("paperId"):
+                        raise HTTPException(422, "Semantic Scholar 返回格式异常，请稍后重试。")
+                    return {
+                        "mode": "keyed" if key else "anonymous",
+                        "detail": (
+                            "已连接 Semantic Scholar（已使用 API Key）"
+                            if key
+                            else "已连接 Semantic Scholar（当前为公开匿名额度）"
+                        ),
+                    }
+                if response.status_code in (401, 403):
+                    code = response.status_code
+                    raise HTTPException(
+                        422,
+                        (
+                            f"Semantic Scholar API Key 无效或无权限（HTTP {code}），"
+                            "请核对密钥或清除后改用公开额度。"
+                            if key
+                            else f"Semantic Scholar 公开访问受限（HTTP {code}），"
+                            "建议配置个人 API Key。"
+                        ),
+                    )
+                if response.status_code == 429:
+                    raise HTTPException(
+                        422,
+                        (
+                            "Semantic Scholar 当前触发限流（HTTP 429），请稍后重试。"
+                            if key
+                            else "Semantic Scholar 公开共享额度触发限流（HTTP 429），"
+                            "配置个人 API Key 可显著改善。"
+                        ),
+                    )
+                raise HTTPException(
+                    422, f"Semantic Scholar 返回 HTTP {response.status_code}，请稍后重试。"
+                )
+
+            if source == "openalex":
+                key = candidate.openalex_api_key.get_secret_value().strip()
+                headers = {
+                    "User-Agent": polite_ua,
+                    **({"Authorization": f"Bearer {key}"} if key else {}),
+                }
+                response = client.get(
+                    "https://api.openalex.org/works",
+                    params={"per-page": 1},
+                    headers=headers,
+                )
+                if response.status_code == 200:
+                    payload = response.json()
+                    if not isinstance(payload, dict) or "results" not in payload:
+                        raise HTTPException(422, "OpenAlex 返回格式异常，请稍后重试。")
+                    return {
+                        "mode": "keyed" if key else "anonymous",
+                        "detail": (
+                            "已连接 OpenAlex（已使用 API Key，支持多页分页）"
+                            if key
+                            else "已连接 OpenAlex（当前为公开匿名模式，仅首屏）"
+                        ),
+                    }
+                if response.status_code in (401, 403):
+                    raise HTTPException(
+                        422,
+                        (
+                            f"OpenAlex API Key 无效或未激活（HTTP {response.status_code}），"
+                            "请检查密钥或清除后改用公开模式。"
+                            if key
+                            else f"OpenAlex 访问受限（HTTP {response.status_code}）。"
+                        ),
+                    )
+                if response.status_code == 429:
+                    raise HTTPException(422, "OpenAlex 当前触发速率或每日额度限制（HTTP 429）。")
+                raise HTTPException(
+                    422, f"OpenAlex 返回 HTTP {response.status_code}，请稍后重试。"
+                )
+
+            if source == "pubmed":
+                key = candidate.pubmed_api_key.get_secret_value().strip()
+                params: dict[str, str | int] = {
+                    "db": "pubmed",
+                    "term": "transformer",
+                    "retmax": 1,
+                    "retmode": "json",
+                    "tool": "PersonaRadar",
+                }
+                if mailto:
+                    params["email"] = mailto
+                if key:
+                    params["api_key"] = key
+                response = client.get(
+                    "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+                    params=params,
+                )
+                body_text = response.text or ""
+                if response.status_code == 400 and key and "api key" in body_text.casefold():
+                    raise HTTPException(
+                        422,
+                        "PubMed (NCBI) API Key 无效（HTTP 400），请核对密钥或清除后使用公开额度。",
+                    )
+                if response.status_code in (401, 403):
+                    raise HTTPException(
+                        422,
+                        (
+                            f"PubMed (NCBI) API Key 无效或受限（HTTP {response.status_code}），"
+                            "请核对密钥或清除后使用公开额度。"
+                            if key
+                            else f"PubMed 访问受限（HTTP {response.status_code}）。"
+                        ),
+                    )
+                if response.status_code == 429:
+                    raise HTTPException(
+                        422,
+                        (
+                            "PubMed (NCBI) 当前触发限流（HTTP 429），请稍后重试。"
+                            if key
+                            else "PubMed 公开额度触发限流（HTTP 429，限速 3 次/秒），"
+                            "配置 NCBI API Key 可提升至 10 次/秒。"
+                        ),
+                    )
+                if response.status_code != 200:
+                    raise HTTPException(
+                        422, f"PubMed 返回 HTTP {response.status_code}，请稍后重试。"
+                    )
+                payload = response.json()
+                if not isinstance(payload, dict):
+                    raise HTTPException(422, "PubMed 返回格式异常，请稍后重试。")
+                top_error = str(payload.get("error") or payload.get("ERROR") or "")
+                if top_error and "api key" in top_error.casefold():
+                    raise HTTPException(
+                        422,
+                        "PubMed (NCBI) API Key 无效，请核对密钥或清除后使用公开额度。",
+                    )
+                if not isinstance(payload.get("esearchresult"), dict):
+                    raise HTTPException(422, "PubMed 返回缺少检索结果，请稍后重试。")
+                return {
+                    "mode": "keyed" if key else "anonymous",
+                    "detail": (
+                        "已连接 PubMed（已使用 NCBI API Key，限速 10 次/秒）"
+                        if key
+                        else "已连接 PubMed（当前为公开额度，限速 3 次/秒）"
+                    ),
+                }
+
+            # crossref
+            response = client.get(
+                "https://api.crossref.org/works",
+                params={"rows": 1, "select": "DOI,title"},
+                headers={"User-Agent": polite_ua},
+            )
+            if response.status_code == 200:
+                payload = response.json()
+                if not isinstance(payload, dict) or not isinstance(payload.get("message"), dict):
+                    raise HTTPException(422, "Crossref 返回格式异常，请稍后重试。")
+                return {
+                    "mode": "polite" if mailto else "public",
+                    "detail": (
+                        f"已连接 Crossref（已启用礼貌池 mailto: {mailto}）"
+                        if mailto
+                        else "已连接 Crossref（未填写邮箱，使用默认公共池）"
+                    ),
+                }
+            if response.status_code == 429:
+                raise HTTPException(
+                    422, "Crossref 当前触发限流（HTTP 429），建议填写礼貌邮箱后重试。"
+                )
+            raise HTTPException(
+                422, f"Crossref 返回 HTTP {response.status_code}，请稍后重试。"
+            )
+    except HTTPException:
+        raise
+    except httpx.TimeoutException as exc:
+        raise HTTPException(422, "连接超时，请检查网络连接或系统代理。") from exc
+    except (httpx.RequestError, ValueError, TypeError) as exc:
+        raise HTTPException(422, "无法连接该论文来源，请检查网络连接或系统代理。") from exc
+
+
+@router.post("/paper-sources/test")
+def test_paper_source(data: PaperSourceTestInput, settings: Config) -> dict[str, str]:
+    candidate = paper_sources_candidate(settings, data)
+    return _probe_paper_source(data.source, candidate)

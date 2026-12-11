@@ -190,6 +190,13 @@
 .radar-settings .ant-alert { margin-block: 12px; }
 .radar-settings details { margin-block: 12px; }
 .radar-settings summary { cursor: pointer; }
+.paper-source-row { display: grid; gap: 6px; padding-block: 12px; border-top: 1px solid var(--ink-line-soft); }
+.paper-source-row:first-of-type { border-top: none; padding-top: 0; }
+.paper-source-row-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.paper-source-toggles { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--ink-line); display: grid; gap: 12px; }
+.paper-source-section-title { display: grid; gap: 4px; }
+.paper-source-switch-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.paper-source-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border: 1px solid var(--ink-line-soft); border-radius: 6px; background: color-mix(in srgb, var(--ink-warm) 35%, transparent); }
 .radar-layers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .radar-detail-list { padding-inline-start: 1.35rem; margin: 0; }
 

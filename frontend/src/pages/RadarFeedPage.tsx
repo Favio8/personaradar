@@ -9,6 +9,7 @@ import { api } from '../api'
 import { PageTitle } from '../components/Common'
 import { DisclosureChevron } from '../components/DisclosureChevron'
 import { buildRunScanInit, SOURCE_DISPLAY_NAMES } from '../components/paperDecisionDisplay'
+import { shouldSuggestSourceKey } from '../components/paperSourceSettings'
 import type { RadarScanPlan } from '../types'
 import type { PortalProfileBundle } from '../types'
 import { isManagedWorkspace, serviceWaitText } from '../desktopBridge'
@@ -208,6 +209,9 @@ function ScanTaskBar({ scan, history, actions }: { scan: Scan; history?: boolean
         const detail = papers.source_failure_details?.[source]?.message
         return <Tag key={source} title={detail}>{detail ? `${label}：${detail}` : label}</Tag>
       })}
+      {shouldSuggestSourceKey(papers.failed_sources, papers.source_failure_details) && (
+        <Link to="/settings?tab=connections#paper-sources">配置来源密钥</Link>
+      )}
     </div>}
     {running && papers.stage && <div className="ink-scan-notes">
       <span>{scan.status === 'cancel_requested' ? '正在结束当前步骤'

@@ -38,3 +38,11 @@ def test_resolve_doi_returns_none_on_non_200() -> None:
     response.status_code = 500
     with patch("app.services.sources.crossref.httpx.get", return_value=response):
         assert source.resolve_doi("Any title") is None
+
+
+def test_crossref_strips_header_injection_from_mailto() -> None:
+    source = CrossrefSource(mailto="  me@uni.edu\r\nX-Injected: yes  ")
+    ua = source.headers["User-Agent"]
+    assert "\r" not in ua and "\n" not in ua
+    assert "mailto:me@uni.edu" in ua
+

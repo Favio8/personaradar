@@ -36,7 +36,11 @@ class CrossrefSource(PaperSource):
     def __init__(self, mailto: str = "", timeout: float = 20.0) -> None:
         self.base_url = "https://api.crossref.org"
         self.timeout = timeout
-        self.headers = {"User-Agent": f"ResearchRadar/1.0 (mailto:{mailto or 'radar@example.com'})"}
+        clean_mailto = re.sub(r"[\r\n()]+", "", (mailto or "").strip())
+        self.mailto = clean_mailto
+        self.headers = {
+            "User-Agent": f"ResearchRadar/1.0 (mailto:{clean_mailto or 'radar@example.com'})"
+        }
 
     def search(
         self, query: str, max_results: int = 10, *, since: datetime | None = None

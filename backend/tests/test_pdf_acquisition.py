@@ -263,3 +263,67 @@ def test_fetch_bytes_classifies_203_challenge_and_206_clearly(monkeypatch) -> No
     assert exc_206.value.code == "unexpected_status"
     assert "206" in str(exc_206.value)
 
+
+def test_fetch_bytes_attaches_openalex_auth_only_on_openalex_host_and_strips_on_redirect(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(paper_documents, "assert_public_http_url", lambda url, **_kw: url)
+    monkeypatch.setattr(paper_documents, "assert_public_peer", lambda resp, **_kw: None)
+    recorded: list[tuple[str, dict[str, str]]] = []
+
+    class RedirectClient:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            pass
+
+        def stream(self, method: str, url: str, headers=None, **_kwargs: object):
+            recorded.append((url, dict(headers or {})))
+            req = httpx.Request(method, url)
+            if url.startswith("https://api.openalex.org/"):
+                resp = httpx.Response(
+                    302,
+                    headers={"location": "https://cdn.other-host.org/work.json"},
+                    request=req,
+                )
+            else:
+                resp = httpx.Response(
+                    200,
+                    headers={"content-type": "application/json"},
+                    content=b'{"ok":true}',
+                    request=req,
+                )
+
+            class _Ctx:
+                def __enter__(self_inner):
+                    return resp
+
+                def __exit__(self_inner, *exc: object) -> None:
+                    pass
+
+            return _Ctx()
+
+    monkeypatch.setattr(paper_documents.httpx, "Client", RedirectClient)
+    settings = Settings(
+        _env_file=None,
+        openalex_api_key="oa-secret-token",
+        crossref_mailto="scholar@uni.edu",
+    )
+    body, _, final_url = paper_documents.fetch_bytes(
+        "https://api.openalex.org/works/https://doi.org/10.1000/test",
+        settings,
+        time.monotonic() + 10,
+    )
+    assert body == b'{"ok":true}'
+    assert final_url == "https://cdn.other-host.org/work.json"
+    assert len(recorded) == 2
+    assert recorded[0][1]["Authorization"] == "Bearer oa-secret-token"
+    assert "mailto:scholar@uni.edu" in recorded[0][1]["User-Agent"]
+    # Cross-origin redirect MUST NOT carry Authorization header!
+    assert "Authorization" not in recorded[1][1]
+
+

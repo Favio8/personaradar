@@ -1,7 +1,7 @@
-import { useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { useLocation, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, App, Button, Card, Collapse, Descriptions, Form, Input, Modal, Select, Segmented, Space, Spin, Tabs, Typography } from 'antd'
+import { Alert, App, Button, Card, Collapse, Descriptions, Form, Input, Modal, Select, Segmented, Space, Spin, Switch, Tabs, Tag, Typography } from 'antd'
 import { RightOutlined } from '@ant-design/icons'
 import '../components/feed/feedLayouts.css'
 import { useAppearance, type FeedLayout, type Palette, type Motion } from '../components/appearance'
@@ -11,6 +11,15 @@ import { LOCAL_MODELS_KEY } from '../components/modelReadiness'
 import DesktopUpdateDetails from '../components/DesktopUpdateDetails'
 import DeliverySettings from '../components/DeliverySettings'
 import { isManagedWorkspace, isTauriDesktop, probeLocalServices } from '../desktopBridge'
+import {
+  buildPaperSourcesPayload,
+  emptyPaperSourceClears,
+  hasPaperSourceChanges,
+  type PaperSourceClears,
+  type PaperSourceDraft,
+  type PaperSourceKeyKind,
+  type PaperSourceTestKind,
+} from '../components/paperSourceSettings'
 import { collectionOptions, loadZoteroCollections, zoteroModeLabel, zoteroReasonText } from '../components/zoteroDisplay'
 import type { ZoteroCollectionsResponse, ZoteroMode, ZoteroSettings } from '../types'
 
@@ -24,10 +33,23 @@ interface Connections {
   openai_base_url: string
   openai_model: string
   openai_key_set: boolean
+  semantic_scholar_key_set?: boolean
+  openalex_key_set?: boolean
+  pubmed_key_set?: boolean
+  crossref_mailto?: string
   zotero_mode: ZoteroMode
   zotero_local_base_url: string
   zotero_library_id: string
   zotero_key_set: boolean
+}
+interface PaperSourcePrefsResponse {
+  customized?: boolean
+  items?: {
+    arxiv: boolean
+    semantic_scholar: boolean
+    pubmed: boolean
+    openalex: boolean
+  }
 }
 interface ModelFields { base_url: string; model: string; vision_model?: string; api_key?: string }
 interface WebFields { library_id?: string; api_key?: string }
@@ -240,6 +262,276 @@ function ServiceStatus() {
   </Card>
 }
 
+const KEY_SOURCE_ITEMS: {
+  kind: PaperSourceKeyKind
+  field: keyof Pick<PaperSourceDraft, 'semantic_scholar_api_key' | 'openalex_api_key' | 'pubmed_api_key'>
+  statusField: keyof Pick<Connections, 'semantic_scholar_key_set' | 'openalex_key_set' | 'pubmed_key_set'>
+  label: string
+  configuredTag: string
+  publicTag: string
+  placeholder: string
+  help: string
+}[] = [
+  {
+    kind: 'semantic_scholar',
+    field: 'semantic_scholar_api_key',
+    statusField: 'semantic_scholar_key_set',
+    label: 'Semantic Scholar API Key',
+    configuredTag: '已配置密钥',
+    publicTag: '公开匿名额度',
+    placeholder: '选填，输入 x-api-key',
+    help: '公开共享额度容易触发 HTTP 429 限流；填入个人 API Key 后请求更稳更快。',
+  },
+  {
+    kind: 'openalex',
+    field: 'openalex_api_key',
+    statusField: 'openalex_key_set',
+    label: 'OpenAlex API Key',
+    configuredTag: '密钥分页',
+    publicTag: '匿名首屏',
+    placeholder: '选填，输入 OpenAlex API Key',
+    help: '用于联网检索与 OA 全文定位。配置个人免费 Key 后支持游标多页分页。',
+  },
+  {
+    kind: 'pubmed',
+    field: 'pubmed_api_key',
+    statusField: 'pubmed_key_set',
+    label: 'PubMed (NCBI) API Key',
+    configuredTag: '已配置 · 10 次/秒',
+    publicTag: '公开 · 3 次/秒',
+    placeholder: '选填，输入 NCBI E-utilities API Key',
+    help: '用于生物医学与临床文献检索，配置后可将 NCBI 限速从 3 次/秒提升至 10 次/秒。',
+  },
+]
+
+function PaperSourceToggles() {
+  const client = useQueryClient()
+  const { message } = App.useApp()
+  const prefs = useQuery({
+    queryKey: ['paper-source-prefs'],
+    queryFn: () => api<PaperSourcePrefsResponse>('/api/member/paper-sources'),
+    retry: false,
+  })
+  const [draft, setDraft] = useState<{ semantic_scholar: boolean; pubmed: boolean; openalex: boolean } | null>(null)
+  const items = prefs.data?.items
+  const save = useMutation({
+    mutationFn: (next: { semantic_scholar: boolean; pubmed: boolean; openalex: boolean }) =>
+      api<PaperSourcePrefsResponse>('/api/member/paper-sources', {
+        method: 'PUT',
+        body: JSON.stringify({ arxiv: true, ...next }),
+      }),
+    onSuccess: result => {
+      client.setQueryData(['paper-source-prefs'], result)
+      void client.invalidateQueries({ queryKey: ['portal-profile-bundle'] })
+      setDraft(null)
+      void message.success('已保存联网检索论文源开关')
+    },
+  })
+  if (!items) return null
+  const current = draft ?? {
+    semantic_scholar: items.semantic_scholar,
+    pubmed: items.pubmed,
+    openalex: items.openalex,
+  }
+  const dirty =
+    draft !== null &&
+    (draft.semantic_scholar !== items.semantic_scholar ||
+      draft.pubmed !== items.pubmed ||
+      draft.openalex !== items.openalex)
+  return <div className="paper-source-toggles">
+    <div className="paper-source-section-title">
+      <strong>联网检索启用来源</strong>
+      <Typography.Text type="secondary">控制「检索与探索 → 联网检索」中默认可用及可勾选的学术库；arXiv 始终启用。</Typography.Text>
+    </div>
+    <div className="paper-source-switch-grid">
+      <div className="paper-source-switch-row">
+        <Space size={6}><span>arXiv</span><Tag color="green">始终启用</Tag></Space>
+        <Switch checked disabled aria-label="启用 arXiv" />
+      </div>
+      <div className="paper-source-switch-row">
+        <span>Semantic Scholar</span>
+        <Switch
+          checked={current.semantic_scholar}
+          aria-label="联网检索启用 Semantic Scholar"
+          onChange={semantic_scholar => setDraft({ ...current, semantic_scholar })}
+        />
+      </div>
+      <div className="paper-source-switch-row">
+        <span>OpenAlex</span>
+        <Switch
+          checked={current.openalex}
+          aria-label="联网检索启用 OpenAlex"
+          onChange={openalex => setDraft({ ...current, openalex })}
+        />
+      </div>
+      <div className="paper-source-switch-row">
+        <span>PubMed</span>
+        <Switch
+          checked={current.pubmed}
+          aria-label="联网检索启用 PubMed"
+          onChange={pubmed => setDraft({ ...current, pubmed })}
+        />
+      </div>
+    </div>
+    {dirty && <Space wrap>
+      <Button type="primary" loading={save.isPending} onClick={() => save.mutate(current)}>保存来源开关</Button>
+      <Button disabled={save.isPending} onClick={() => setDraft(null)}>撤销</Button>
+    </Space>}
+    {save.error && <Alert type="error" showIcon title={save.error.message} />}
+  </div>
+}
+
+function PaperSourceSettings({ data }: { data: Connections }) {
+  const client = useQueryClient()
+  const { message } = App.useApp()
+  const [keysDraft, setKeysDraft] = useState(() => ({
+    semantic_scholar_api_key: '',
+    openalex_api_key: '',
+    pubmed_api_key: '',
+  }))
+  const [mailtoDraft, setMailtoDraft] = useState<string | null>(null)
+  const [clears, setClears] = useState<PaperSourceClears>(() => emptyPaperSourceClears())
+  const [testingSource, setTestingSource] = useState<PaperSourceTestKind | null>(null)
+  const [testResults, setTestResults] = useState<Partial<Record<PaperSourceTestKind, { ok: boolean; detail: string }>>>({})
+
+  const savedMailto = (data.crossref_mailto ?? '').trim()
+  const draft: PaperSourceDraft = {
+    ...keysDraft,
+    crossref_mailto: mailtoDraft ?? savedMailto,
+  }
+
+  const resetDraft = () => {
+    setKeysDraft({ semantic_scholar_api_key: '', openalex_api_key: '', pubmed_api_key: '' })
+    setMailtoDraft(null)
+    setClears(emptyPaperSourceClears())
+  }
+
+  const save = useMutation({
+    mutationFn: () =>
+      api<Connections>(endpoint + '/paper-sources', {
+        method: 'PUT',
+        body: JSON.stringify(buildPaperSourcesPayload(draft, clears)),
+      }),
+    onSuccess: result => {
+      client.setQueryData(['workspace-settings'], result)
+      resetDraft()
+      void message.success('已保存论文来源配置，新扫描与检索将立即生效')
+    },
+  })
+
+  const testSource = useMutation({
+    mutationFn: (source: PaperSourceTestKind) =>
+      api<{ detail: string; mode?: string }>(endpoint + '/paper-sources/test', {
+        method: 'POST',
+        body: JSON.stringify({ source, ...buildPaperSourcesPayload(draft, clears) }),
+      }),
+    onMutate: source => {
+      setTestingSource(source)
+      setTestResults(prev => ({ ...prev, [source]: undefined }))
+    },
+    onSuccess: (result, source) => {
+      setTestResults(prev => ({ ...prev, [source]: { ok: true, detail: result.detail } }))
+    },
+    onError: (error: Error, source) => {
+      setTestResults(prev => ({ ...prev, [source]: { ok: false, detail: error.message } }))
+    },
+    onSettled: () => setTestingSource(null),
+  })
+
+  const dirty = hasPaperSourceChanges(data, draft, clears)
+  const clearResult = (source: PaperSourceTestKind) =>
+    setTestResults(prev => (prev[source] ? { ...prev, [source]: undefined } : prev))
+
+  return <Card id="paper-sources" title="论文获取来源与 API Key" className="ink-card">
+    <p>arXiv 免密钥默认可用。以下凭据均为可选，填入你自己的 API Key 或联系邮箱后，扫描与联网检索会自动使用个人配额，留空则继续使用公开额度。密钥仅保存在本机工作目录，不会回显明文。</p>
+    <Form layout="vertical" onFinish={() => save.mutate()}>
+      {KEY_SOURCE_ITEMS.map(item => {
+        const configured = Boolean(data[item.statusField])
+        const pendingClear = clears[item.kind]
+        const inputValue = draft[item.field]
+        const probe = testResults[item.kind]
+        return <div key={item.kind} className="paper-source-row">
+          <div className="paper-source-row-head">
+            <Space wrap size={6}>
+              <label htmlFor={'paper-source-' + item.kind}><strong>{item.label}</strong></label>
+              {pendingClear
+                ? <Tag color="warning">保存后清除密钥</Tag>
+                : configured
+                  ? <Tag color="green">{item.configuredTag}</Tag>
+                  : <Tag>{item.publicTag}</Tag>}
+            </Space>
+            <Space size={6}>
+              {configured && (pendingClear
+                ? <Button size="small" onClick={() => { setClears(prev => ({ ...prev, [item.kind]: false })); clearResult(item.kind) }}>撤销清除</Button>
+                : <Button size="small" danger onClick={() => {
+                    setKeysDraft(prev => ({ ...prev, [item.field]: '' }))
+                    setClears(prev => ({ ...prev, [item.kind]: true }))
+                    clearResult(item.kind)
+                    save.reset()
+                  }}>清除密钥</Button>)}
+              <Button size="small" loading={testingSource === item.kind} disabled={testingSource !== null && testingSource !== item.kind}
+                onClick={() => testSource.mutate(item.kind)}>测试连接</Button>
+            </Space>
+          </div>
+          <Input.Password
+            id={'paper-source-' + item.kind}
+            aria-label={item.label}
+            autoComplete="new-password"
+            value={inputValue}
+            placeholder={pendingClear ? '将清除当前密钥并改用公开额度' : configured ? '已配置，留空保留当前密钥；输入新值则替换' : item.placeholder}
+            onChange={e => {
+              const nextValue = e.target.value
+              setKeysDraft(prev => ({ ...prev, [item.field]: nextValue }))
+              if (nextValue.trim() && pendingClear) {
+                setClears(prev => ({ ...prev, [item.kind]: false }))
+              }
+              clearResult(item.kind)
+              save.reset()
+            }}
+          />
+          <Typography.Text type="secondary">{item.help}</Typography.Text>
+          {probe && <Alert type={probe.ok ? 'success' : 'error'} showIcon title={probe.detail} />}
+        </div>
+      })}
+
+      <div className="paper-source-row">
+        <div className="paper-source-row-head">
+          <Space wrap size={6}>
+            <label htmlFor="paper-source-crossref"><strong>Crossref / OA 礼貌邮箱（mailto）</strong></label>
+            {savedMailto ? <Tag color="green">已启用礼貌池</Tag> : <Tag>默认公共池</Tag>}
+          </Space>
+          <Button size="small" loading={testingSource === 'crossref'} disabled={testingSource !== null && testingSource !== 'crossref'}
+            onClick={() => testSource.mutate('crossref')}>测试连接</Button>
+        </div>
+        <Input
+          id="paper-source-crossref"
+          aria-label="Crossref / OA 礼貌邮箱"
+          type="email"
+          value={draft.crossref_mailto}
+          placeholder="选填，例如 researcher@university.edu（用于 Crossref / Unpaywall / PMC / OpenAlex）"
+          onChange={e => {
+            setMailtoDraft(e.target.value)
+            clearResult('crossref')
+            save.reset()
+          }}
+        />
+        <Typography.Text type="secondary">Crossref 与 Unpaywall / PMC 无需 API Key，填写有效联系邮箱后将自动进入 Polite Pool 并提升稳定性。</Typography.Text>
+        {testResults.crossref && <Alert type={testResults.crossref.ok ? 'success' : 'error'} showIcon title={testResults.crossref.detail} />}
+      </div>
+
+      <Space wrap>
+        <Button type="primary" htmlType="submit" disabled={!dirty} loading={save.isPending}>保存论文来源配置</Button>
+        {dirty && <Button disabled={save.isPending} onClick={() => {
+          resetDraft()
+          save.reset()
+        }}>撤销修改</Button>}
+      </Space>
+      {save.error && <Alert type="error" showIcon title={save.error.message} />}
+    </Form>
+    <PaperSourceToggles />
+  </Card>
+}
+
 function DesktopDiagnostics() {
   const probe = useQuery({ queryKey: ['local-services'], queryFn: probeLocalServices, retry: false })
   return <Card title="本机服务状态" extra={<Button loading={probe.isFetching} onClick={() => void probe.refetch()}>刷新</Button>}>
@@ -254,10 +546,16 @@ function DesktopDiagnostics() {
 
 export default function RadarSettingsPage() {
   const [params, setParams] = useSearchParams()
+  const { hash } = useLocation()
   const [updateOpen, setUpdateOpen] = useState(false)
   const tab = params.get('tab') ?? 'general'
   const settings = useQuery({ queryKey: ['workspace-settings'], queryFn: () => api<Connections>(endpoint), retry: false })
   const data = settings.data
+  useEffect(() => {
+    if (!data || !hash) return
+    const target = document.getElementById(hash.slice(1))
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, [data, hash, tab])
   return <div className="radar-panel radar-settings">
     <div className="radar-settings-heading">
       <Typography.Title level={2}>设置</Typography.Title>
@@ -276,7 +574,7 @@ export default function RadarSettingsPage() {
       </div> },
       ...(isManagedWorkspace() ? [{ key: 'delivery', label: '推送与资讯源', children: <DeliverySettings /> }] : []),
       { key: 'appearance', label: '外观', children: <AppearanceSettings /> },
-      { key: 'connections', label: '连接', children: <div className="radar-panel"><LocalModelSetup /><ModelSettings data={data} /><ZoteroConnection data={data} /><ServiceStatus /></div> },
+      { key: 'connections', label: '连接', children: <div className="radar-panel"><LocalModelSetup /><ModelSettings data={data} /><PaperSourceSettings data={data} /><ZoteroConnection data={data} /><ServiceStatus /></div> },
     ]} />}
   </div>
 }
