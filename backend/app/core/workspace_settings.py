@@ -25,7 +25,15 @@ FIELDS: dict[Section, tuple[str, ...]] = {
         "openai_model",
         "openai_api_key",
     ),
-    "zotero": ("zotero_mode", "zotero_library_id", "zotero_api_key"),
+    "zotero": (
+        "zotero_mode",
+        "zotero_library_id",
+        "zotero_api_key",
+        "zotero_web_pdf_strategy",
+        "zotero_webdav_url",
+        "zotero_webdav_username",
+        "zotero_webdav_password",
+    ),
     "paper_sources": (
         "semantic_scholar_api_key",
         "openalex_api_key",
@@ -36,6 +44,7 @@ FIELDS: dict[Section, tuple[str, ...]] = {
 SECRETS = {
     "openai_api_key",
     "zotero_api_key",
+    "zotero_webdav_password",
     "semantic_scholar_api_key",
     "openalex_api_key",
     "pubmed_api_key",

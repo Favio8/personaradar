@@ -50,6 +50,12 @@ class Settings(BaseSettings):
     zotero_library_id: str = ""
     zotero_default_collection_key: str = ""
     zotero_auto_export_must_read: bool = False
+    zotero_web_pdf_strategy: Literal["zotero_storage", "webdav", "linked_url", "skip"] = (
+        "zotero_storage"
+    )
+    zotero_webdav_url: str = ""
+    zotero_webdav_username: str = ""
+    zotero_webdav_password: SecretStr = SecretStr("")
 
     llm_provider: Literal["openai", "ollama"] = "openai"
     ollama_base_url: str = "http://127.0.0.1:11434"

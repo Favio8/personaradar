@@ -151,19 +151,19 @@ def _resolve_reading_document(
     session: Session, paper: Paper, snapshot: dict[str, object]
 ) -> PaperDocument | None:
     raw_id = snapshot.get("document_id")
-    if not isinstance(raw_id, str):
-        return None
-    cleaned = raw_id.strip()
-    if not cleaned:
-        return None
-    try:
-        normalized_id = str(UUID(cleaned))
-    except ValueError:
-        return None
-    document = session.get(PaperDocument, normalized_id)
-    if not document or document.paper_id != paper.id or document.mime != "application/pdf":
-        return None
-    return document
+    if isinstance(raw_id, str) and raw_id.strip():
+        try:
+            normalized_id = str(UUID(raw_id.strip()))
+        except ValueError:
+            normalized_id = ""
+        if normalized_id:
+            document = session.get(PaperDocument, normalized_id)
+            if document and document.paper_id == paper.id and document.mime == "application/pdf":
+                return document
+    # Fallback: locate any verified PDF already stored for this paper.
+    from app.services.zotero_notes import latest_paper_pdf_document
+
+    return latest_paper_pdf_document(session, paper.id)
 
 
 @router.get("/readings/{rec_id}/evidence-image")
@@ -233,7 +233,13 @@ def reading_asset(
     _, paper, snapshot = _reading_row(session, principal, rec_id)
     headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
     decision = snapshot.get("decision")
-    if asset == "note" and isinstance(decision, dict) and decision.get("tier") == "must_read":
+    local_note = snapshot.get("local_note_html")
+    has_note_material = (
+        (isinstance(decision, dict) and decision.get("tier") == "must_read")
+        or isinstance(snapshot.get("deep_note"), dict)
+        or (isinstance(local_note, str) and bool(local_note))
+    )
+    if asset == "note" and has_note_material:
         note, _ = render_child_note_html(paper, None, snapshot)
         headers["Content-Security-Policy"] = (
             "sandbox; default-src 'none'; style-src 'unsafe-inline'"
@@ -280,9 +286,13 @@ def regenerate_reading_note(
 ) -> dict[str, object]:
     """On-demand regenerate the clean 5-section deep reading note for a must-read paper."""
     rec, paper, snapshot = _reading_row(session, principal, rec_id)
-    decision = snapshot.get("decision")
-    if not isinstance(decision, dict) or decision.get("tier") != "must_read":
+    raw_decision = snapshot.get("decision")
+    if not isinstance(raw_decision, dict) or (
+        raw_decision.get("tier") != "must_read"
+        and not isinstance(snapshot.get("deep_note"), dict)
+    ):
         raise HTTPException(404, "仅精读论文支持重新生成阅读笔记")
+    decision: dict[str, object] = raw_decision
 
     settings = get_settings()
     try:
@@ -351,9 +361,12 @@ def regenerate_reading_note(
         else ([], [])
     )
     if not grounded_terms:
-        grounded_terms = [
-            str(t).strip() for t in (decision.get("topic_fit") or []) if str(t or "").strip()
-        ]
+        raw_topic_fit = decision.get("topic_fit")
+        grounded_terms = (
+            [str(t).strip() for t in raw_topic_fit if str(t or "").strip()]
+            if isinstance(raw_topic_fit, list)
+            else []
+        )
 
     try:
         llm = LlmService(settings)

@@ -1,8 +1,17 @@
 import { api } from '../api'
-import type { ZoteroCollection, ZoteroCollectionsResponse, ZoteroExportReceipt, ZoteroExportStatus, ZoteroMode } from '../types'
+import type { ZoteroCollection, ZoteroCollectionsResponse, ZoteroExportReceipt, ZoteroExportStatus, ZoteroMode, ZoteroWebPdfStrategy } from '../types'
 
 export function zoteroModeLabel(mode: ZoteroMode): string {
   return { disabled: '已关闭', local: '本地桌面端', web: 'Zotero Web API' }[mode]
+}
+
+export function zoteroWebPdfStrategyLabel(strategy: ZoteroWebPdfStrategy): string {
+  return {
+    zotero_storage: 'Zotero 官方云存储（默认）',
+    webdav: 'WebDAV 直传（与 Zotero WebDAV 同步互通）',
+    linked_url: '仅保存公开 PDF 链接（不占云空间）',
+    skip: '仅保存条目与笔记（跳过 PDF）',
+  }[strategy]
 }
 
 const reasons: Record<string, string> = {
@@ -17,6 +26,13 @@ const reasons: Record<string, string> = {
   readback_mismatch: '写入后的回读结果不一致，请检查 Zotero 条目和笔记。',
   queue_unavailable: '导出队列不可用，请稍后重试。',
   upstream_error: 'Zotero 服务请求失败，请稍后重试。',
+  webdav_unconfigured: '请先在 Zotero 设置中完善 WebDAV 地址、用户名和密码。',
+  webdav_invalid_url: 'WebDAV 地址无效，请使用公网 HTTPS 地址。',
+  webdav_unauthorized: 'WebDAV 认证失败，请核对用户名与应用密码。',
+  webdav_forbidden: 'WebDAV 拒绝访问，请检查目录写权限。',
+  webdav_not_found: 'WebDAV 目录路径不存在，请核对地址。',
+  webdav_quota: 'WebDAV 存储空间不足或文件超出大小限制。',
+  webdav_error: 'WebDAV 上传失败，请稍后重试。',
 }
 
 export function zoteroReasonText(reasonCode: string | null | undefined, fallback?: string | null): string | null {
@@ -53,8 +69,16 @@ export function latestExportByPaper(items: ZoteroExportReceipt[]): Record<number
 }
 
 export async function loadZoteroCollections(): Promise<ZoteroCollectionsResponse> {
+  return fetchZoteroCollections(false)
+}
+
+export async function refreshZoteroCollections(): Promise<ZoteroCollectionsResponse> {
+  return fetchZoteroCollections(true)
+}
+
+async function fetchZoteroCollections(forceRefresh: boolean): Promise<ZoteroCollectionsResponse> {
   const url = '/api/member/zotero/collections'
-  const first = await api<ZoteroCollectionsResponse>(url)
+  const first = await api<ZoteroCollectionsResponse>(forceRefresh ? `${url}?refresh=true` : url)
   const items = [...first.items]
   for (let page = 2; page <= Math.ceil(first.total / first.page_size); page++) {
     const next = await api<ZoteroCollectionsResponse>(`${url}?page=${page}`)

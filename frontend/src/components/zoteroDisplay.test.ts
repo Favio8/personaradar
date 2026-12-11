@@ -1,20 +1,40 @@
 import { describe, expect, it } from 'vitest'
 import type { ZoteroExportReceipt } from '../types'
-import { buildZoteroExportInit, latestExportByPaper, zoteroExportStatusMeta, zoteroModeLabel, zoteroReasonText } from './zoteroDisplay'
+import { receiptView } from './feed/useRecommendationFeed'
+import { buildZoteroExportInit, latestExportByPaper, zoteroExportStatusMeta, zoteroModeLabel, zoteroReasonText, zoteroWebPdfStrategyLabel } from './zoteroDisplay'
 
 describe('Zotero 显示与导出', () => {
-  it('区分三种连接模式', () => {
+  it('区分三种连接模式与四种 Web PDF 策略', () => {
     expect([zoteroModeLabel('disabled'), zoteroModeLabel('local'), zoteroModeLabel('web')])
       .toEqual(['已关闭', '本地桌面端', 'Zotero Web API'])
+    expect(zoteroWebPdfStrategyLabel('webdav')).toContain('WebDAV')
+    expect(zoteroWebPdfStrategyLabel('linked_url')).toContain('链接')
+    expect(zoteroWebPdfStrategyLabel('skip')).toContain('跳过')
   })
 
   it('优先展示已知诊断，并保留未知服务错误的说明', () => {
     expect(zoteroReasonText('desktop_offline', 'error')).toContain('打开桌面端')
     expect(zoteroReasonText('no_write_permission')).toContain('没有写入权限')
     expect(zoteroReasonText('readback_mismatch')).toContain('回读')
+    expect(zoteroReasonText('webdav_unauthorized')).toContain('WebDAV')
     expect(zoteroReasonText('unknown', '服务繁忙')).toBe('服务繁忙')
     expect(zoteroReasonText(null, '服务繁忙')).toBe('服务繁忙')
     expect(zoteroReasonText(undefined)).toBeNull()
+  })
+
+  it('旧笔记可触发更新按钮，PDF 失败时诚实展示待补传', () => {
+    const base: ZoteroExportReceipt = {
+      export_id: 'e1', paper_id: 1, status: 'succeeded', mode: 'web', library_id: '1',
+      collection_key: 'AI', collection_path: 'AI', trigger: 'manual',
+      item_key: 'ITEM1', note_key: 'NOTE1', recommendation_note_key: 'REASON1',
+      notes_expected: 2, pdf_status: 'saved', retryable: false,
+      error_code: null, error_message: null, created_at: '2026-12-11T00:00:00Z', finished_at: '2026-12-11T00:01:00Z',
+    }
+    expect(receiptView({ ...base, note_upgrade_available: true })?.actionLabel).toBe('更新笔记')
+    const pdfFailed = receiptView({ ...base, status: 'partial', pdf_status: 'failed', retryable: true })
+    expect(pdfFailed?.label).toBe('论文和笔记已保存，PDF 待补传')
+    expect(pdfFailed?.tone).toBe('partial')
+    expect(pdfFailed?.actionLabel).toBe('重试续补')
   })
 
   it.each([

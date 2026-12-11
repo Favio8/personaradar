@@ -1183,7 +1183,30 @@ export interface LabUploadResult {
 }
 
 export type ZoteroMode = 'disabled' | 'local' | 'web'
+export type ZoteroWebPdfStrategy = 'zotero_storage' | 'webdav' | 'linked_url' | 'skip'
 export type ZoteroExportStatus = 'queued' | 'running' | 'succeeded' | 'partial' | 'failed'
+
+export interface ZoteroDiagnostics {
+  local_running: boolean
+  local_version: string | null
+  local_write_supported: boolean
+  local_api_enabled: boolean
+  desktop_sync_protocol: 'zotero' | 'webdav' | 'disabled' | 'unknown'
+  desktop_webdav_host: string | null
+  mismatch_warning: string | null
+}
+
+export interface ZoteroStatusResponse {
+  mode: ZoteroMode
+  library_id: string
+  authorized: boolean
+  can_read: boolean
+  can_write: boolean
+  reason_code: string | null
+  error_message?: string | null
+  total: number
+  diagnostics?: ZoteroDiagnostics | null
+}
 
 export interface ZoteroCollection {
   key: string
@@ -1215,7 +1238,12 @@ export interface ZoteroSettings {
   auto_export_must_read: boolean
   local_authorized: boolean
   web_configured: boolean
+  web_pdf_strategy?: ZoteroWebPdfStrategy
+  webdav_configured?: boolean
+  webdav_url?: string
+  webdav_username?: string
   external_transfer_notice: string
+  diagnostics?: ZoteroDiagnostics | null
 }
 
 export interface ZoteroExportReceipt {
@@ -1231,7 +1259,9 @@ export interface ZoteroExportReceipt {
   note_key: string | null
   recommendation_note_key?: string | null
   notes_expected?: number
-  pdf_status?: 'pending' | 'saved' | 'unavailable' | 'failed' | null
+  note_version?: string
+  note_upgrade_available?: boolean
+  pdf_status?: 'pending' | 'saved' | 'unavailable' | 'failed' | 'skipped' | null
   pdf_attachment_key?: string | null
   pdf_detail?: string | null
   retryable: boolean

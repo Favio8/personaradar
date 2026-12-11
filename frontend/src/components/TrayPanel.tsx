@@ -4,7 +4,7 @@ import { Alert, Button } from 'antd'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { api } from '../api'
 import { readRuntimeStatus, serviceWaitText, trayAction } from '../desktopBridge'
-import type { ZoteroCollectionsResponse } from '../types'
+import type { ZoteroStatusResponse } from '../types'
 import { LOCAL_MODELS_PATH, type LocalModelStatus } from './modelReadiness'
 import DesktopUpdateDetails from './DesktopUpdateDetails'
 import { noticeEndpoint, type DeliveryInboxState } from './deliveryHelpers'
@@ -50,8 +50,8 @@ export default function TrayPanel() {
     enabled: active && runtime.data?.phase === 'ready', retry: false, refetchInterval: 10_000,
   })
   const zotero = useQuery({
-    queryKey: ['tray-zotero'], queryFn: () => api<ZoteroCollectionsResponse>('/api/member/zotero/collections?page_size=1'),
-    enabled: active, retry: false, refetchInterval: 15_000,
+    queryKey: ['tray-zotero'], queryFn: () => api<ZoteroStatusResponse>('/api/member/zotero/status'),
+    enabled: active, retry: false, refetchInterval: 60_000,
   })
   const inbox = useQuery({
     queryKey: ['tray-delivery-notices'], queryFn: () => api<DeliveryInboxState>(noticeEndpoint),

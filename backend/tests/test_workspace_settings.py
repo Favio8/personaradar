@@ -53,6 +53,33 @@ def test_mode_changes_and_secret_redaction(workspace):
     result = workspace.put(BASE + "/zotero", json=fields)
     assert result.status_code == 200 and "web-test-secret" not in result.text
     assert get_settings().zotero_mode == "web"
+    # Save WebDAV PDF strategy with secret redaction & password retention
+    dav_res = workspace.put(
+        BASE + "/zotero",
+        json={
+            **fields,
+            "web_pdf_strategy": "webdav",
+            "webdav_url": "https://app.koofr.net/dav/Koofr",
+            "webdav_username": "reader@example.com",
+            "webdav_password": "dav-super-secret-password",
+        },
+    )
+    assert dav_res.status_code == 200 and "dav-super-secret-password" not in dav_res.text
+    assert dav_res.json()["zotero_web_pdf_strategy"] == "webdav"
+    assert dav_res.json()["zotero_webdav_url"] == "https://app.koofr.net/dav/Koofr/zotero"
+    assert dav_res.json()["zotero_webdav_password_set"] is True
+    assert get_settings().zotero_webdav_password.get_secret_value() == "dav-super-secret-password"
+    # Reject non-HTTPS WebDAV URL
+    bad_dav = workspace.put(
+        BASE + "/zotero",
+        json={
+            **fields,
+            "web_pdf_strategy": "webdav",
+            "webdav_url": "http://app.koofr.net/dav/Koofr",
+            "webdav_username": "reader@example.com",
+        },
+    )
+    assert bad_dav.status_code == 422
     assert workspace.put(BASE + "/zotero", json={"mode": "local"}).status_code == 200
     assert get_settings().zotero_mode == "local"
     invalid = workspace.put(BASE + "/zotero", json={**fields, "api_key": "web-test-secret" * 50})

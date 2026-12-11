@@ -3,6 +3,8 @@
 import hashlib
 import json
 import logging
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -18,22 +20,35 @@ from app.db.models import (
 )
 from app.db.models_zotero import ZoteroExport, ZoteroSetting
 from app.services.profile_learning import record_zotero_saved_event
-from app.services.zotero_attachment import write_pdf_attachment
+from app.services.zotero_attachment import source_urls, write_pdf_attachment
 from app.services.zotero_client import (
     ZoteroClient,
     ZoteroClientError,
     normalize_paper_identifiers,
     render_child_note_html,
 )
+from app.services.zotero_env import clear_diagnostics_cache, probe_zotero_diagnostics
 from app.services.zotero_notes import (
+    TEMPLATE_VERSION,
     build_note_context,
     prepare_reading_note,
+    prepare_reading_note_with_artifact,
     reading_version,
     recommendation_note,
 )
+from app.services.zotero_webdav import ZoteroWebDAVClient
 
 logger = logging.getLogger(__name__)
-EXPORT_STALE_AFTER = timedelta(minutes=15)
+EXPORT_STALE_AFTER = timedelta(minutes=7)
+_COLLECTIONS_CACHE_TTL_SECONDS = 60.0
+_COLLECTIONS_CACHE_LOCK = threading.Lock()
+_COLLECTIONS_CACHE: dict[tuple[str, str, str, bool], tuple[float, dict[str, Any]]] = {}
+_DEFAULT_PREPARE_READING_NOTE = prepare_reading_note
+
+
+def clear_collections_cache() -> None:
+    with _COLLECTIONS_CACHE_LOCK:
+        _COLLECTIONS_CACHE.clear()
 
 
 def export_is_stale(row: ZoteroExport) -> bool:
@@ -86,6 +101,8 @@ def authorize_local_member(
     pref.local_api_key, pref.local_server_id = key, server
     session.add(pref)
     session.flush()
+    clear_collections_cache()
+    clear_diagnostics_cache()
     return get_settings_payload(session, settings, member_profile_id)
 
 
@@ -168,6 +185,12 @@ def enqueue_auto_must_read_exports(
 
 def export_payload(row: ZoteroExport) -> dict[str, Any]:
     stale = export_is_stale(row)
+    note_version = str(row.note_version or "")
+    upgrade_available = bool(
+        row.item_key
+        and row.note_key
+        and not note_version.startswith(TEMPLATE_VERSION + "-")
+    )
     return {
         "export_id": row.id,
         "paper_id": row.paper_id,
@@ -181,6 +204,8 @@ def export_payload(row: ZoteroExport) -> dict[str, Any]:
         "note_key": row.note_key,
         "recommendation_note_key": row.recommendation_note_key,
         "notes_expected": 2 if row.note_context else 1,
+        "note_version": note_version,
+        "note_upgrade_available": upgrade_available,
         "pdf_status": row.pdf_status,
         "pdf_attachment_key": row.pdf_attachment_key if row.pdf_status == "saved" else None,
         "pdf_detail": row.pdf_detail,
@@ -209,11 +234,33 @@ def _same_library(pref: ZoteroSetting | None, client: ZoteroClient) -> bool:
 
 
 def get_settings_payload(
-    session: Session, settings: Settings, member_profile_id: int
+    session: Session,
+    settings: Settings,
+    member_profile_id: int,
+    *,
+    refresh_diagnostics: bool = False,
 ) -> dict[str, Any]:
     pref = _setting(session, member_profile_id)
     client = _client(settings, pref)
     same = _same_library(pref, client)
+    strategy = (
+        settings.zotero_web_pdf_strategy if settings.zotero_mode == "web" else "zotero_storage"
+    )
+    webdav_configured = bool(
+        settings.zotero_webdav_url.strip()
+        and settings.zotero_webdav_username.strip()
+        and settings.zotero_webdav_password.get_secret_value().strip()
+    )
+    notice = ""
+    if settings.zotero_mode == "web":
+        notice = {
+            "zotero_storage": "论文元数据、笔记和可下载的 PDF 将发送至 Zotero Web 个人库。",
+            "webdav": "论文元数据与笔记将发送至 Zotero Web 个人库，PDF 附件直传至你配置的 WebDAV。",
+            "linked_url": (
+                "论文元数据、笔记与公开 PDF 链接将发送至 Zotero Web 个人库（不上传 PDF 文件）。"
+            ),
+            "skip": "仅论文元数据与笔记将发送至 Zotero Web 个人库（跳过 PDF 附件）。",
+        }[strategy]
     return {
         "mode": settings.zotero_mode,
         "library_id": client.library_id if settings.zotero_mode != "disabled" else "",
@@ -230,12 +277,31 @@ def get_settings_payload(
         "web_configured": bool(
             settings.zotero_library_id and settings.zotero_api_key.get_secret_value()
         ),
-        "external_transfer_notice": (
-            "论文元数据、笔记和可下载的 PDF 将发送至 Zotero Web 个人库。"
-            if settings.zotero_mode == "web"
-            else ""
-        ),
+        "web_pdf_strategy": settings.zotero_web_pdf_strategy,
+        "webdav_configured": webdav_configured,
+        "webdav_url": settings.zotero_webdav_url,
+        "webdav_username": settings.zotero_webdav_username,
+        "external_transfer_notice": notice,
+        "diagnostics": probe_zotero_diagnostics(settings, refresh=refresh_diagnostics),
     }
+
+
+def _list_collections_cached(
+    client: ZoteroClient, *, use_cache: bool, refresh: bool
+) -> dict[str, Any]:
+    if not use_cache:
+        return client.list_collections()
+    cache_key = (client.mode, client.library_id, client.server_id, bool(client.key))
+    now = time.monotonic()
+    if not refresh:
+        with _COLLECTIONS_CACHE_LOCK:
+            cached = _COLLECTIONS_CACHE.get(cache_key)
+            if cached and now - cached[0] < _COLLECTIONS_CACHE_TTL_SECONDS:
+                return dict(cached[1])
+    result = client.list_collections()
+    with _COLLECTIONS_CACHE_LOCK:
+        _COLLECTIONS_CACHE[cache_key] = (now, dict(result))
+    return result
 
 
 def get_collections_payload(
@@ -245,13 +311,15 @@ def get_collections_payload(
     *,
     page: int = 1,
     page_size: int = 100,
+    refresh: bool = False,
     client: ZoteroClient | None = None,
 ) -> dict[str, Any]:
     if page < 1 or page_size < 1:
         raise ValueError("page and page_size must be positive")
     pref = _setting(session, member_profile_id)
-    client = client or _client(settings, pref)
-    result = client.list_collections()
+    use_cache = client is None
+    active_client = client or _client(settings, pref)
+    result = _list_collections_cached(active_client, use_cache=use_cache, refresh=refresh)
     start = (page - 1) * page_size
     items = result["items"]
     return {
@@ -262,9 +330,68 @@ def get_collections_payload(
         "page_size": page_size,
         "default_collection_key": (pref.default_collection_key if pref else None)
         or settings.zotero_default_collection_key
-        if _same_library(pref, client)
+        if _same_library(pref, active_client)
         else "",
     }
+
+
+def get_status_payload(
+    session: Session,
+    settings: Settings,
+    member_profile_id: int,
+    *,
+    refresh: bool = False,
+    client: ZoteroClient | None = None,
+) -> dict[str, Any]:
+    """Lightweight connection + diagnostics status for tray & header indicators."""
+    pref_payload = get_settings_payload(
+        session, settings, member_profile_id, refresh_diagnostics=refresh
+    )
+    if settings.zotero_mode == "disabled":
+        return {
+            "mode": "disabled",
+            "library_id": "",
+            "authorized": False,
+            "can_read": False,
+            "can_write": False,
+            "reason_code": "zotero_disabled",
+            "error_message": None,
+            "total": 0,
+            "diagnostics": pref_payload["diagnostics"],
+        }
+    try:
+        cols = get_collections_payload(
+            session,
+            settings,
+            member_profile_id,
+            page=1,
+            page_size=1,
+            refresh=refresh,
+            client=client,
+        )
+        return {
+            "mode": cols["mode"],
+            "library_id": cols["library_id"],
+            "authorized": cols["authorized"],
+            "can_read": bool(cols.get("can_read", True)),
+            "can_write": cols["can_write"],
+            "reason_code": cols.get("reason_code"),
+            "error_message": None,
+            "total": cols["total"],
+            "diagnostics": pref_payload["diagnostics"],
+        }
+    except ZoteroClientError as exc:
+        return {
+            "mode": pref_payload["mode"],
+            "library_id": pref_payload["library_id"],
+            "authorized": False,
+            "can_read": False,
+            "can_write": False,
+            "reason_code": exc.code,
+            "error_message": exc.message,
+            "total": 0,
+            "diagnostics": pref_payload["diagnostics"],
+        }
 
 
 def _destination(client: ZoteroClient, key: str) -> tuple[str, str]:
@@ -313,6 +440,7 @@ def update_settings_payload(
     pref.auto_export_must_read = auto
     session.add(pref)
     session.flush()
+    clear_collections_cache()
     return get_settings_payload(session, settings, member_profile_id)
 
 
@@ -366,7 +494,8 @@ def enqueue_paper_export(
         raise ZoteroClientError("collection_not_found", "请重新选择当前资料库的归档文件夹")
     library_id, path = _destination(client, key)
     snapshot = decision_snapshot or {}
-    context = build_note_context(session, paper, recommendation, snapshot)
+    summary = session.scalar(select(PaperSummary).where(PaperSummary.paper_id == paper.id))
+    context = build_note_context(session, paper, recommendation, snapshot, summary=summary)
     version = reading_version(context)
     context["recommendation_id"] = recommendation.id if recommendation else None
     reason_html = recommendation_note(recommendation, snapshot)
@@ -378,14 +507,14 @@ def enqueue_paper_export(
         .limit(1)
     )
     if existing is None and trigger == "manual":
-        # Upgrade an old receipt on the existing item, regardless of PDF state.
+        # Upgrade any older receipt (legacy v1, empty reading-v2, or stale note version)
+        # on the same item in-place without duplicating the parent item or PDF.
         existing = session.scalar(
             query.where(
                 ZoteroExport.paper_id == paper.id,
                 ZoteroExport.mode == client.mode,
                 ZoteroExport.library_id == library_id,
                 ZoteroExport.collection_key == key,
-                ZoteroExport.note_context.is_(None),
                 ZoteroExport.item_key.is_not(None),
                 ZoteroExport.note_key.is_not(None),
                 ZoteroExport.status.in_(("succeeded", "partial")),
@@ -410,21 +539,45 @@ def enqueue_paper_export(
             not existing.note_key or not existing.recommendation_note_key
         )
         if existing.status == "succeeded":
+            strategy = (
+                settings.zotero_web_pdf_strategy if client.mode == "web" else "zotero_storage"
+            )
             if (
                 trigger == "auto"
                 and not needs_notes
-                and existing.pdf_status in {"saved", "unavailable"}
+                and existing.pdf_status in {"saved", "unavailable", "skipped"}
             ):
                 return existing, False
-            if (
-                existing.pdf_status == "saved" and existing.pdf_attachment_key
-                and existing.item_key and existing.pdf_md5
-                and client.stored_pdf_matches(
-                    existing.pdf_attachment_key, existing.item_key, existing.pdf_md5
-                )
-            ):
+            if existing.pdf_status == "skipped" and strategy == "skip":
                 if not needs_notes:
                     return existing, False
+            elif (
+                existing.pdf_status == "saved"
+                and existing.pdf_attachment_key
+                and existing.item_key
+            ):
+                pdf_ok = False
+                if strategy == "linked_url":
+                    pdf_ok = bool(
+                        client.find_linked_pdf(existing.item_key, source_urls=source_urls(paper))
+                    )
+                elif strategy == "webdav" and existing.pdf_md5:
+                    try:
+                        pdf_ok = ZoteroWebDAVClient(settings).attachment_matches(
+                            existing.pdf_attachment_key, existing.pdf_md5
+                        )
+                    except ZoteroClientError:
+                        pdf_ok = False
+                elif existing.pdf_md5:
+                    pdf_ok = client.stored_pdf_matches(
+                        existing.pdf_attachment_key, existing.item_key, existing.pdf_md5
+                    )
+                if pdf_ok:
+                    if not needs_notes:
+                        return existing, False
+                else:
+                    existing.pdf_attachment_key = existing.pdf_md5 = None
+                    existing.pdf_status = "pending"
             elif existing.pdf_status == "saved":
                 existing.pdf_attachment_key = existing.pdf_md5 = None
                 existing.pdf_status = "pending"
@@ -475,6 +628,44 @@ def _matching_pair(session: Session, row: ZoteroExport) -> Select[tuple[ZoteroEx
     )
 
 
+def _sync_deep_note_to_recommendation(
+    session: Session,
+    row: ZoteroExport,
+    context: dict[str, Any],
+    synthesized_deep: dict[str, Any] | None,
+) -> None:
+    """Persist a newly synthesized deep_note/document_id back to the workbench recommendation."""
+    rec_id = context.get("recommendation_id")
+    if not isinstance(rec_id, int) or synthesized_deep is None:
+        return
+    try:
+        rec = session.get(MemberRecommendation, rec_id)
+        if (
+            rec is None
+            or rec.paper_id != row.paper_id
+            or rec.member_profile_id != row.member_profile_id
+        ):
+            return
+        paper = session.get(Paper, row.paper_id)
+        if paper is None:
+            return
+        summary = session.scalar(select(PaperSummary).where(PaperSummary.paper_id == row.paper_id))
+        evidence = dict(rec.combined_evidence or {})
+        snapshot = evidence.get("decision_snapshot")
+        updated = dict(snapshot) if isinstance(snapshot, dict) else {}
+        updated["deep_note"] = synthesized_deep
+        doc_id = context.get("document_id")
+        if isinstance(doc_id, str) and doc_id and not updated.get("document_id"):
+            updated["document_id"] = doc_id
+        note_html, note_ver = render_child_note_html(paper, summary, updated, use_saved=False)
+        updated["local_note_html"] = note_html
+        updated["note_version"] = note_ver
+        evidence["decision_snapshot"] = updated
+        rec.combined_evidence = evidence
+    except Exception:  # noqa: BLE001 - best-effort sync back to workbench
+        logger.warning("Failed to sync synthesized deep note back to recommendation %s", rec_id)
+
+
 def _write_paired_notes(
     session: Session, settings: Settings, client: ZoteroClient, row: ZoteroExport,
     locked_query: Select[tuple[ZoteroExport]],
@@ -497,6 +688,7 @@ def _write_paired_notes(
                 write_token=_note_token(row, "recommendation", version),
             )
         )
+        row.updated_at = datetime.now(UTC)
         session.commit()
         row = session.execute(locked_query).scalar_one()
 
@@ -507,16 +699,21 @@ def _write_paired_notes(
                 ZoteroExport.note_version == row.note_version, ZoteroExport.note_html.is_not(None),
             ).order_by(ZoteroExport.note_key.is_not(None).desc()).limit(1)
         )
+        synthesized_deep: dict[str, Any] | None = None
         if prior:
             row.note_html = prior.note_html
             row.note_key = prior.note_key
         else:
-            # The reading note is written by the local model and can take minutes.
+            # The reading note is written by the local model and can take a minute.
             # Release the paper and receipt locks first so feedback, reading and other
             # exports are not blocked, then check again for a draft made meanwhile.
             context = dict(row.note_context)
+            row.updated_at = datetime.now(UTC)
             session.commit()
-            draft = prepare_reading_note(context, settings)
+            if prepare_reading_note is _DEFAULT_PREPARE_READING_NOTE:
+                draft, synthesized_deep = prepare_reading_note_with_artifact(context, settings)
+            else:
+                draft, synthesized_deep = prepare_reading_note(context, settings), None
             row = session.execute(locked_query).scalar_one()
             if row.note_html:
                 return _write_paired_notes(session, settings, client, row, locked_query)
@@ -528,7 +725,10 @@ def _write_paired_notes(
             )
             row.note_html = prior.note_html if prior else draft
             row.note_key = prior.note_key if prior else row.note_key
+            if not prior and synthesized_deep is not None:
+                _sync_deep_note_to_recommendation(session, row, context, synthesized_deep)
         # Keep the actual draft before sending it, including when a response gets lost.
+        row.updated_at = datetime.now(UTC)
         session.commit()
         row = session.execute(locked_query).scalar_one()
 
@@ -553,6 +753,7 @@ def _write_paired_notes(
                     parent_item_key=str(row.item_key), note_html=row.note_html,
                     write_token=_note_token(row, "reading", row.note_version),
                 )
+        row.updated_at = datetime.now(UTC)
         session.commit()
         row = session.execute(locked_query).scalar_one()
     return row
@@ -648,13 +849,40 @@ def execute_zotero_export(
             )
             session.commit()
             row = session.execute(query).scalar_one()
-        if row.pdf_status != "saved":
+        if row.pdf_status not in {"saved", "skipped"}:
             try:
                 row = write_pdf_attachment(session, settings, client, paper, row, query)
             except ZoteroClientError as exc:
                 pdf_error = exc
+            row.updated_at = datetime.now(UTC)
             session.commit()
             row = session.execute(query).scalar_one()
+        # Refresh note_context if PDF acquisition just persisted full text that was absent
+        # at enqueue time (e.g., daily_digest papers whose PDF was fetched during export).
+        if (
+            row.note_context is not None
+            and not row.note_html
+            and not row.note_context.get("has_fulltext")
+        ):
+            rec_id = row.note_context.get("recommendation_id")
+            rec = session.get(MemberRecommendation, rec_id) if isinstance(rec_id, int) else None
+            evidence = rec.combined_evidence if rec else {}
+            snapshot = (evidence or {}).get("decision_snapshot")
+            refreshed = build_note_context(
+                session,
+                paper,
+                rec,
+                snapshot if isinstance(snapshot, dict) else {},
+                summary=summary,
+            )
+            if refreshed.get("has_fulltext"):
+                refreshed["recommendation_id"] = rec_id
+                if isinstance(row.note_context.get("legacy_note"), dict):
+                    refreshed["legacy_note"] = row.note_context["legacy_note"]
+                row.note_context = refreshed
+                row.note_version = reading_version(refreshed)
+                session.commit()
+                row = session.execute(query).scalar_one()
         if row.note_context is not None:
             row = _write_paired_notes(session, settings, client, row, query)
         else:
@@ -678,10 +906,10 @@ def execute_zotero_export(
             row.feedback_recorded = True
             session.commit()
             row = session.execute(query).scalar_one()
-        row.status = "partial" if pdf_error and pdf_error.retryable else "succeeded"
+        row.status = "partial" if pdf_error is not None else "succeeded"
         row.error_code = pdf_error.code if pdf_error else None
         row.error_message = pdf_error.message if pdf_error else None
-        row.retryable = bool(pdf_error and pdf_error.retryable)
+        row.retryable = bool(pdf_error is not None)
     except ZoteroClientError as exc:
         session.rollback()
         row = session.execute(query).scalar_one()

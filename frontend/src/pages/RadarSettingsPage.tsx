@@ -20,8 +20,8 @@ import {
   type PaperSourceKeyKind,
   type PaperSourceTestKind,
 } from '../components/paperSourceSettings'
-import { collectionOptions, loadZoteroCollections, zoteroModeLabel, zoteroReasonText } from '../components/zoteroDisplay'
-import type { ZoteroCollectionsResponse, ZoteroMode, ZoteroSettings } from '../types'
+import { collectionOptions, loadZoteroCollections, refreshZoteroCollections, zoteroModeLabel, zoteroReasonText, zoteroWebPdfStrategyLabel } from '../components/zoteroDisplay'
+import type { ZoteroCollectionsResponse, ZoteroMode, ZoteroSettings, ZoteroWebPdfStrategy } from '../types'
 
 type Provider = 'ollama' | 'openai'
 interface Connections {
@@ -41,6 +41,10 @@ interface Connections {
   zotero_local_base_url: string
   zotero_library_id: string
   zotero_key_set: boolean
+  zotero_web_pdf_strategy?: ZoteroWebPdfStrategy
+  zotero_webdav_url?: string
+  zotero_webdav_username?: string
+  zotero_webdav_password_set?: boolean
 }
 interface PaperSourcePrefsResponse {
   customized?: boolean
@@ -52,7 +56,14 @@ interface PaperSourcePrefsResponse {
   }
 }
 interface ModelFields { base_url: string; model: string; vision_model?: string; api_key?: string }
-interface WebFields { library_id?: string; api_key?: string }
+interface WebFields {
+  library_id?: string
+  api_key?: string
+  web_pdf_strategy?: ZoteroWebPdfStrategy
+  webdav_url?: string
+  webdav_username?: string
+  webdav_password?: string
+}
 const endpoint = '/api/member/workspace-settings'
 const required = [{ required: true, whitespace: true, message: '请填写此项' }]
 const collectionsQuery = { queryKey: ['zotero-collections'], queryFn: loadZoteroCollections, retry: false }
@@ -191,14 +202,29 @@ function AppearanceSettings() {
 }
 
 function ZoteroPreferences() {
+  const client = useQueryClient()
   const folders = useQuery(collectionsQuery)
   const library = folders.data
   const authorize = useMutation({
     mutationFn: () => api('/api/member/zotero/authorize-local', { method: 'POST' }),
-    onSuccess: () => folders.refetch(),
+    onSuccess: async () => {
+      const fresh = await refreshZoteroCollections()
+      client.setQueryData(['zotero-collections'], fresh)
+      void client.invalidateQueries({ queryKey: ['zotero-settings'] })
+    },
+  })
+  const recheck = useMutation({
+    mutationFn: async () => {
+      const [fresh, settings] = await Promise.all([
+        refreshZoteroCollections(),
+        api<ZoteroSettings>('/api/member/zotero/settings?refresh=true'),
+      ])
+      client.setQueryData(['zotero-collections'], fresh)
+      client.setQueryData(['zotero-settings'], settings)
+    },
   })
   const reason = library?.can_read && zoteroReasonText(library.reason_code)
-  return <Card title="资料库连接" className="ink-card" extra={<Button onClick={() => void folders.refetch()} loading={folders.isFetching}>重新检测</Button>}>
+  return <Card title="资料库连接" className="ink-card" extra={<Button onClick={() => recheck.mutate()} loading={folders.isFetching || recheck.isPending}>重新检测</Button>}>
     {(folders.error || authorize.error) && <Alert type="error" title={(folders.error || authorize.error)?.message} />}
     <p role="status">{libraryStatus(library)}</p>
     {reason && <Alert type="info" showIcon title={reason} />}
@@ -216,33 +242,135 @@ function ZoteroPreferences() {
 
 function ZoteroConnection({ data }: { data: Connections }) {
   const [mode, setMode] = useState(data.zotero_mode)
+  const [pdfStrategy, setPdfStrategy] = useState<ZoteroWebPdfStrategy>(data.zotero_web_pdf_strategy ?? 'zotero_storage')
   const [form] = Form.useForm<WebFields>()
   const client = useQueryClient()
   const { message } = App.useApp()
+  const zoteroSettings = useQuery({
+    queryKey: ['zotero-settings'],
+    queryFn: () => api<ZoteroSettings>('/api/member/zotero/settings'),
+    retry: false,
+  })
+  const diagnostics = zoteroSettings.data?.diagnostics
   const save = useMutation({
-    mutationFn: (fields: WebFields) => api<Connections>(endpoint + '/zotero', {
-      method: 'PUT', body: JSON.stringify(mode === 'web' ? { ...fields, mode, api_key: fields.api_key || undefined } : { mode }),
-    }),
+    mutationFn: (fields: WebFields & { overrideMode?: ZoteroMode }) => {
+      const targetMode = fields.overrideMode ?? mode
+      const body = targetMode === 'web'
+        ? {
+          mode: targetMode,
+          library_id: fields.library_id,
+          api_key: fields.api_key || undefined,
+          web_pdf_strategy: fields.web_pdf_strategy ?? pdfStrategy,
+          webdav_url: fields.webdav_url,
+          webdav_username: fields.webdav_username,
+          webdav_password: fields.webdav_password || undefined,
+        }
+        : { mode: targetMode }
+      return api<Connections>(endpoint + '/zotero', {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      })
+    },
     onSuccess: async result => {
       client.setQueryData(['workspace-settings'], result)
+      setMode(result.zotero_mode)
+      if (result.zotero_web_pdf_strategy) setPdfStrategy(result.zotero_web_pdf_strategy)
       form.setFieldValue('api_key', undefined)
-      await Promise.all(['zotero-settings', 'zotero-collections'].map(key => client.invalidateQueries({ queryKey: [key] })))
+      form.setFieldValue('webdav_password', undefined)
+      await Promise.all(['zotero-settings', 'zotero-collections', 'tray-zotero'].map(key => client.invalidateQueries({ queryKey: [key] })))
       void message.success('已保存 Zotero 连接配置')
     },
   })
+  const testWebdav = useMutation({
+    mutationFn: () => {
+      const values = form.getFieldsValue(['webdav_url', 'webdav_username', 'webdav_password'])
+      return api<{ detail: string; resolved_url: string }>(endpoint + '/zotero/webdav/test', {
+        method: 'POST',
+        body: JSON.stringify({
+          webdav_url: values.webdav_url,
+          webdav_username: values.webdav_username,
+          webdav_password: values.webdav_password || undefined,
+        }),
+      })
+    },
+  })
+  const showMismatch = mode === 'web' && pdfStrategy === 'zotero_storage' && Boolean(diagnostics?.mismatch_warning)
   return <div className="radar-panel"><Card title="Zotero 连接" className="ink-card">
-    <Form layout="vertical" form={form} initialValues={{ library_id: data.zotero_library_id }} onFinish={values => save.mutate(values)}>
+    <Form layout="vertical" form={form} initialValues={{
+      library_id: data.zotero_library_id,
+      web_pdf_strategy: data.zotero_web_pdf_strategy ?? 'zotero_storage',
+      webdav_url: data.zotero_webdav_url ?? '',
+      webdav_username: data.zotero_webdav_username ?? '',
+    }} onFinish={values => save.mutate(values)}>
       <Form.Item label="连接方式"><Select aria-label="连接方式" value={mode} onChange={setMode} options={
         (['local', 'web', 'disabled'] as const).map(value => ({ value, label: zoteroModeLabel(value) }))
       } /></Form.Item>
-      {mode === 'local' && <p>本地服务地址 <code>{data.zotero_local_base_url}</code></p>}
+      {mode === 'local' && <>
+        <p>本地服务地址 <code>{data.zotero_local_base_url}</code></p>
+        {diagnostics?.local_running && <Alert type="success" showIcon style={{ marginBottom: 12 }}
+          title={`已检测到本机 Zotero${diagnostics.local_version ? ' ' + diagnostics.local_version : ''}，PDF 将直接写入本地存储并随 Zotero 同步。`} />}
+      </>}
       {mode === 'web' && <>
-        <Alert type="info" title="归档时，论文元数据、笔记和可下载的 PDF 将发送至所选 Zotero Web 个人库。" />
+        {showMismatch && diagnostics?.mismatch_warning && <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          title="检测到本机 Zotero 使用 WebDAV 同步附件"
+          description={<Space direction="vertical" size={8}>
+            <span>{diagnostics.mismatch_warning}</span>
+            <Space wrap>
+              {diagnostics.local_write_supported && <Button size="small" type="primary" loading={save.isPending}
+                onClick={() => save.mutate({ overrideMode: 'local' })}>一键切换为本地桌面端模式</Button>}
+              <Button size="small" onClick={() => {
+                setPdfStrategy('webdav')
+                form.setFieldValue('web_pdf_strategy', 'webdav')
+                if (diagnostics.desktop_webdav_host && !form.getFieldValue('webdav_url')) {
+                  form.setFieldValue('webdav_url', 'https://' + diagnostics.desktop_webdav_host)
+                }
+              }}>改用 WebDAV 直传</Button>
+              <Button size="small" onClick={() => {
+                setPdfStrategy('linked_url')
+                form.setFieldValue('web_pdf_strategy', 'linked_url')
+              }}>仅保存 PDF 链接</Button>
+            </Space>
+          </Space>}
+        />}
+        <Alert type="info" style={{ marginBottom: 12 }} title="归档时，论文元数据与 5 段式精读笔记将发送至所选 Zotero Web 个人库。" />
         <Form.Item name="library_id" label="个人库 ID" rules={required}><Input inputMode="numeric" /></Form.Item>
         <Form.Item name="api_key" label="Zotero Web API Key"><Input.Password autoComplete="new-password" placeholder={data.zotero_key_set ? '已配置，留空保留当前密钥' : '输入个人库密钥'} /></Form.Item>
+        <Form.Item name="web_pdf_strategy" label="PDF 附件处理策略">
+          <Select aria-label="PDF 附件处理策略" value={pdfStrategy} onChange={v => {
+            setPdfStrategy(v)
+            form.setFieldValue('web_pdf_strategy', v)
+            if (v === 'webdav' && diagnostics?.desktop_webdav_host && !form.getFieldValue('webdav_url')) {
+              form.setFieldValue('webdav_url', 'https://' + diagnostics.desktop_webdav_host)
+            }
+          }} options={(['zotero_storage', 'webdav', 'linked_url', 'skip'] as const).map(value => ({
+            value, label: zoteroWebPdfStrategyLabel(value),
+          }))} />
+        </Form.Item>
+        {pdfStrategy === 'webdav' && <>
+          <Form.Item name="webdav_url" label="WebDAV 地址（HTTPS）" rules={required}
+            extra={diagnostics?.desktop_webdav_host
+              ? <>检测到本机 Zotero WebDAV：<code>https://{diagnostics.desktop_webdav_host}</code>（会自动追加 /zotero 目录）</>
+              : '填写与 Zotero 设置一致的 WebDAV 地址（如 https://app.koofr.net/dav/Koofr 或 https://dav.jianguoyun.com/dav/），系统会自动在 /zotero 下按 Zotero 格式写入。'}>
+            <Input placeholder="https://app.koofr.net/dav/Koofr" />
+          </Form.Item>
+          <Form.Item name="webdav_username" label="WebDAV 用户名" rules={required}>
+            <Input autoComplete="username" placeholder="WebDAV 登录邮箱或账号" />
+          </Form.Item>
+          <Form.Item name="webdav_password" label="WebDAV 应用密码">
+            <Input.Password autoComplete="new-password" placeholder={data.zotero_webdav_password_set ? '已配置，留空保留当前密码' : '输入 WebDAV 密码或应用专用密码'} />
+          </Form.Item>
+          <Space wrap style={{ marginBottom: 12 }}>
+            <Button onClick={() => testWebdav.mutate()} loading={testWebdav.isPending}>测试 WebDAV 连接</Button>
+          </Space>
+          {testWebdav.data && <Alert type="success" showIcon style={{ marginBottom: 12 }} title={testWebdav.data.detail} />}
+          {testWebdav.error && <Alert type="error" showIcon style={{ marginBottom: 12 }} title={testWebdav.error.message} />}
+        </>}
       </>}
       <Button type="primary" htmlType="submit" loading={save.isPending}>保存连接配置</Button>
-      {save.error && <Alert type="error" title={save.error.message} />}
+      {save.error && <Alert type="error" style={{ marginTop: 12 }} title={save.error.message} />}
     </Form>
   </Card>{mode === data.zotero_mode && mode !== 'disabled' && <ZoteroPreferences />}</div>
 }

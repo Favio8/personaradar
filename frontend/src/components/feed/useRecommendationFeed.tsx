@@ -71,7 +71,7 @@ export function receiptView(receipt: ZoteroExportReceipt | undefined): ReceiptVi
   const meta = incomplete ? { label: '回执不完整', active: false }
     : receipt.status === 'running' && receipt.item_key
       ? { label: receipt.pdf_status === 'pending' ? '正在保存 PDF' : '正在整理笔记', active: true }
-    : receipt.status === 'partial' && receipt.pdf_status === 'failed' && savedNotes === expectedNotes
+    : receipt.pdf_status === 'failed' && savedNotes === expectedNotes
       ? { label: '论文和笔记已保存，PDF 待补传', active: false }
       : zoteroExportStatusMeta(receipt.status)
   const tone = meta.active ? 'writing'
@@ -81,7 +81,8 @@ export function receiptView(receipt: ZoteroExportReceipt | undefined): ReceiptVi
     receipt, label: meta.label, tone, savedNotes, expectedNotes, busy: meta.active,
     reason: incomplete ? zoteroReasonText('readback_mismatch') : zoteroReasonText(receipt.error_code, receipt.error_message),
     actionLabel: receipt.retryable && ['partial', 'failed'].includes(receipt.status) ? '重试续补'
-      : receipt.item_key && ['failed', 'unavailable'].includes(receipt.pdf_status ?? '') ? '补传 PDF' : '存入 Zotero',
+      : receipt.item_key && ['failed', 'unavailable'].includes(receipt.pdf_status ?? '') ? '补传 PDF'
+      : receipt.note_upgrade_available ? '更新笔记' : '存入 Zotero',
   }
 }
 

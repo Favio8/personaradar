@@ -750,7 +750,8 @@ def test_legacy_export_upgrades_notes_and_reuses_pdf(
     reading_key = "NOTE" if user_edited else "LEGACY"
     assert queued.note_key == reading_key
     reading = remote.items[reading_key]["data"]["note"]
-    assert reading.startswith("<h1>阅读笔记</h1>") and "一句话总结" in reading
+    assert reading.startswith("<h1>阅读笔记</h1>") and "论文摘要" in reading
+    assert "待全文核对" not in reading
     assert "exact_match" not in reading
     assert queued.note_context["legacy_note"]["html"] == old_html
     if user_edited:
@@ -848,3 +849,233 @@ def test_pdf_upload_checks_the_peer_before_the_connection_closes(monkeypatch):
         "https://zotero-uploads.s3.amazonaws.com/upload-test", b"%PDF-1.7", "application/pdf"
     )
     assert stream.closed
+
+
+def test_pdf_upload_tolerates_peer_socket_closed_after_204_empty_response(monkeypatch):
+    class AlreadyClosedStream:
+        def get_extra_info(self, name: str):
+            raise OSError(10038, "socket already closed by server after 204")
+
+    class FakeClient:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc) -> None:
+            pass
+
+        def post(self, url, content, headers):
+            request = httpx.Request("POST", url)
+            return httpx.Response(
+                204, request=request, extensions={"network_stream": AlreadyClosedStream()}
+            )
+
+    monkeypatch.setattr("app.services.zotero_client.httpx.Client", FakeClient)
+    client = ZoteroClient(config("web"))
+    client._post_pdf_bytes(
+        "https://files.zotero.net/payload/upload-test", b"%PDF-1.7", "application/pdf"
+    )
+
+
+def test_non_retryable_pdf_upload_cleans_up_orphan_and_marks_partial(session, paper, monkeypatch):
+    settings = config("web")
+    deleted_keys: list[str] = []
+
+    class QuotaLibrary(PdfLibrary):
+        def __call__(self, req):
+            if req.method == "DELETE" and "/items/" in req.url.path:
+                key = req.url.path.rsplit("/", 1)[-1]
+                deleted_keys.append(key)
+                self.items.pop(key, None)
+                return httpx.Response(204)
+            if req.method == "POST" and req.url.path.endswith("/file"):
+                return httpx.Response(413)
+            return super().__call__(req)
+
+    remote = QuotaLibrary("web")
+    client = ZoteroClient(settings, http_client=http_client(remote))
+    member = MemberProfile(open_id="reader")
+    session.add_all([paper, member])
+    session.flush()
+    monkeypatch.setattr(
+        zotero_attachment,
+        "resolve_export_pdf",
+        lambda *_: (b"%PDF-1.7\nsynthetic", "https://arxiv.org/pdf/2401.00001"),
+    )
+    export, _ = enqueue_paper_export(
+        session,
+        settings,
+        member_profile_id=member.id,
+        paper=paper,
+        decision_snapshot=None,
+        client=client,
+    )
+    session.commit()
+    execute_zotero_export(session, settings, export.id, client=client)
+    assert export.status == "partial"
+    assert export.retryable is True
+    assert export.pdf_status == "failed"
+    assert export.pdf_attachment_key is None
+    assert deleted_keys == ["PDF"]
+    assert "PDF" not in remote.items
+
+
+def test_web_pdf_strategies_linked_url_and_skip(session, paper):
+    member = MemberProfile(open_id="reader")
+    session.add_all([paper, member])
+    session.flush()
+
+    # Strategy: linked_url creates a clickable linked_url attachment without uploading bytes.
+    remote = PdfLibrary("web")
+    linked_settings = config("web").model_copy(update={"zotero_web_pdf_strategy": "linked_url"})
+    client = ZoteroClient(linked_settings, http_client=http_client(remote))
+    export, _ = enqueue_paper_export(
+        session,
+        linked_settings,
+        member_profile_id=member.id,
+        paper=paper,
+        decision_snapshot=None,
+        client=client,
+    )
+    session.commit()
+    execute_zotero_export(session, linked_settings, export.id, client=client)
+    assert export.status == "succeeded"
+    assert export.pdf_status == "saved"
+    assert export.pdf_attachment_key == "PDF"
+    assert remote.items["PDF"]["data"]["linkMode"] == "linked_url"
+    assert remote.uploads == 0
+
+    # Strategy: skip records pdf_status="skipped" and writes no attachment at all.
+    paper2 = Paper(
+        source="arxiv",
+        external_id="2501.99999v1",
+        title="Skip PDF Study",
+        abstract="Abstract 2",
+        authors=["Bob"],
+        categories=["ML"],
+        published_at=datetime(2026, 10, 2, tzinfo=UTC),
+        url="https://arxiv.org/abs/2501.99999",
+    )
+    session.add(paper2)
+    session.flush()
+    skip_remote = PdfLibrary("web")
+    skip_settings = config("web").model_copy(update={"zotero_web_pdf_strategy": "skip"})
+    skip_client = ZoteroClient(skip_settings, http_client=http_client(skip_remote))
+    export2, _ = enqueue_paper_export(
+        session,
+        skip_settings,
+        member_profile_id=member.id,
+        paper=paper2,
+        decision_snapshot=None,
+        client=skip_client,
+    )
+    session.commit()
+    execute_zotero_export(session, skip_settings, export2.id, client=skip_client)
+    assert export2.status == "succeeded"
+    assert export2.pdf_status == "skipped"
+    assert export2.pdf_attachment_key is None
+    assert "PDF" not in skip_remote.items
+
+
+def test_outdated_reading_v2_empty_note_upgrades_in_place_on_manual_reexport(session, paper):
+    settings = config("web")
+    remote = Library("web")
+    client = ZoteroClient(settings, http_client=http_client(remote))
+    member = MemberProfile(open_id="reader")
+    session.add_all([paper, member])
+    session.flush()
+    old_v2_html = "<h1>阅读笔记</h1><p>待全文核对</p>"
+    remote.items.update(
+        {
+            "PARENT": {"key": "PARENT", "version": 2, "data": {"collections": ["AI"]}},
+            "OLDNOTE": {
+                "key": "OLDNOTE",
+                "version": 3,
+                "data": {"itemType": "note", "parentItem": "PARENT", "note": old_v2_html},
+            },
+            "REASON": {
+                "key": "REASON",
+                "version": 2,
+                "data": {
+                    "itemType": "note",
+                    "parentItem": "PARENT",
+                    "note": "<h1>推荐理由</h1><p>该次推荐暂无可用理由。</p>",
+                },
+            },
+        }
+    )
+    old = ZoteroExport(
+        member_profile_id=member.id,
+        paper_id=paper.id,
+        mode="web",
+        library_id="123",
+        collection_key="AI",
+        dedupe_key="old-v2-dedupe",
+        note_version="reading-v2-deadbeef",
+        note_context={"title": paper.title, "has_fulltext": False},
+        item_key="PARENT",
+        note_key="OLDNOTE",
+        recommendation_note_key="REASON",
+        note_html=old_v2_html,
+        status="succeeded",
+        pdf_status="unavailable",
+    )
+    session.add(old)
+    session.commit()
+    assert export_payload(old)["note_upgrade_available"] is True
+
+    queued, created = enqueue_paper_export(
+        session,
+        settings,
+        member_profile_id=member.id,
+        paper=paper,
+        decision_snapshot={"decision": {"summary_zh": "新的中文核心摘要。"}},
+        client=client,
+    )
+    assert queued.id == old.id and created
+    execute_zotero_export(session, settings, queued.id, client=client)
+    assert queued.status == "succeeded"
+    assert queued.note_key == "OLDNOTE"
+    assert export_payload(queued)["note_upgrade_available"] is False
+    updated_note = remote.items["OLDNOTE"]["data"]["note"]
+    assert "新的中文核心摘要。" in updated_note
+    assert "待全文核对" not in updated_note
+
+
+def test_collections_cache_and_status_endpoint(session, monkeypatch):
+    from app.services.zotero_export import clear_collections_cache, get_status_payload
+
+    clear_collections_cache()
+    calls = 0
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        if req.url.path == "/keys/current":
+            calls += 1
+            return httpx.Response(
+                200,
+                json={"userID": 123, "access": {"user": {"library": True, "write": True}}},
+            )
+        if req.url.path == "/users/123/collections":
+            return httpx.Response(200, json=[collection("AI", "AI")])
+        raise AssertionError(f"Unexpected {req.method} {req.url}")
+
+    settings = config("web")
+    member = MemberProfile(open_id="reader")
+    session.add(member)
+    session.flush()
+    with http_client(handler) as http:
+        monkeypatch.setattr(
+            "app.services.zotero_export.ZoteroClient",
+            lambda s, **kw: ZoteroClient(s, http_client=http, **kw),
+        )
+        first = get_status_payload(session, settings, member.id)
+        second = get_status_payload(session, settings, member.id)
+        assert first["can_write"] and second["can_write"] and first["total"] == 1
+        assert calls == 1  # Second status check hits TTL cache instead of api.zotero.org!
+        refreshed = get_status_payload(session, settings, member.id, refresh=True)
+        assert refreshed["can_write"] and calls == 2
+    clear_collections_cache()
+

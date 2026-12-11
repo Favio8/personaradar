@@ -2511,6 +2511,11 @@ class LlmService:
             if paper:
                 assessment["reason"] = str(best_hit["reason"])
                 assessment["matched_keywords"] = list(best_hit["hit_concepts"])[:12]
+        if not str(assessment.get("reason") or "").strip():
+            assessment["reason"] = (
+                clean_summary_zh[:260].strip()
+                or "论文主题与当前研究画像关联较弱。"
+            )
         return {**summary_draft, "matches": [assessment]}
 
     def analyze_paper(
@@ -2575,6 +2580,14 @@ class LlmService:
                     json.dumps(payload, ensure_ascii=False),
                     **schema_args,
                 )
+                if isinstance(result, dict) and isinstance(result.get("matches"), list):
+                    fallback_reason = (
+                        str(result.get("summary_zh") or "").strip()[:260]
+                        or "论文主题与当前研究画像关联较弱。"
+                    )
+                    for item in result["matches"]:
+                        if isinstance(item, dict) and not str(item.get("reason") or "").strip():
+                            item["reason"] = fallback_reason
                 parsed = PaperAnalysis.model_validate(result)
                 if schema_args and {m.member_profile_id for m in parsed.matches} != {
                     m.member_profile_id for m in members

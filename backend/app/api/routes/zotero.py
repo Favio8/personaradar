@@ -21,6 +21,7 @@ from app.services.zotero_export import (
     export_payload,
     get_collections_payload,
     get_settings_payload,
+    get_status_payload,
     mark_export_queue_failed,
     update_settings_payload,
 )
@@ -58,6 +59,13 @@ def _raise_zotero_http(exc: ZoteroClientError) -> NoReturn:
         "collection_not_found": 422,
         "zotero_disabled": 422,
         "unsupported_local_write": 422,
+        "webdav_unconfigured": 422,
+        "webdav_invalid_url": 422,
+        "webdav_not_found": 422,
+        "webdav_quota": 413,
+        "webdav_unauthorized": 401,
+        "webdav_forbidden": 403,
+        "webdav_error": 503,
         "unauthorized": 401,
         "no_write_permission": 403,
         "version_conflict": 409,
@@ -65,10 +73,20 @@ def _raise_zotero_http(exc: ZoteroClientError) -> NoReturn:
         "local_api_disabled": 403,
         "readback_mismatch": 503,
         "upstream_error": 503,
-    }[exc.code]
+    }.get(exc.code, 503)
     raise HTTPException(
         status, {"code": exc.code, "message": exc.message, "retryable": exc.retryable}
     ) from exc
+
+
+@router.get("/zotero/status")
+def status(
+    session: Db,
+    settings: Config,
+    member: Member,
+    refresh: bool = Query(False),
+) -> dict[str, Any]:
+    return get_status_payload(session, settings, member.id, refresh=refresh)
 
 
 @router.get("/zotero/collections")
@@ -78,9 +96,12 @@ def collections(
     member: Member,
     page: int = Query(1, ge=1),
     page_size: int = Query(100, ge=1, le=200),
+    refresh: bool = Query(False),
 ) -> dict[str, Any]:
     try:
-        return get_collections_payload(session, settings, member.id, page=page, page_size=page_size)
+        return get_collections_payload(
+            session, settings, member.id, page=page, page_size=page_size, refresh=refresh
+        )
     except ZoteroClientError as exc:
         pref = get_settings_payload(session, settings, member.id)
         return {
@@ -100,8 +121,13 @@ def collections(
 
 
 @router.get("/zotero/settings")
-def read_settings(session: Db, settings: Config, member: Member) -> dict[str, Any]:
-    return get_settings_payload(session, settings, member.id)
+def read_settings(
+    session: Db,
+    settings: Config,
+    member: Member,
+    refresh: bool = Query(False),
+) -> dict[str, Any]:
+    return get_settings_payload(session, settings, member.id, refresh_diagnostics=refresh)
 
 
 @router.put("/zotero/settings")

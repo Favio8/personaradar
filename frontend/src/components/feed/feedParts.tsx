@@ -32,7 +32,9 @@ export function ReceiptNote({ view }: { view: ReceiptView }) {
     {receipt.pdf_status === 'saved' && <span className="feed-muted">PDF 已附入</span>}
     {receipt.pdf_status === 'pending' && <span className="feed-muted">PDF 待处理</span>}
     {receipt.pdf_status === 'unavailable' && <span className="feed-muted">PDF 未取得</span>}
+    {receipt.pdf_status === 'skipped' && <span className="feed-muted">已跳过 PDF</span>}
     {receipt.pdf_status === 'failed' && <span className="feed-muted">PDF 待补传</span>}
+    {receipt.note_upgrade_available && <span className="feed-muted">可升级为新版 5 段精读笔记</span>}
     {receipt.pdf_detail && <span className="feed-muted">{receipt.pdf_detail}</span>}
     {view.reason && view.reason !== receipt.pdf_detail && <span className="feed-warn">{view.reason}</span>}
   </div>

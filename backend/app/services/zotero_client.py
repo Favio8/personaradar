@@ -16,15 +16,66 @@ from app.core.config import Settings
 from app.db.models import Paper, PaperSummary
 from app.services.content_events import canonical_content_url
 from app.services.direction_papers import arxiv_base, normalize_arxiv, normalize_doi
-from app.services.safe_http import UnsafeUrlError, assert_public_peer, safe_article_url
+from app.services.safe_http import (
+    ClosedConnectionPeerError,
+    UnsafeUrlError,
+    assert_public_http_url,
+    assert_public_peer,
+    safe_article_url,
+)
 
 logger = logging.getLogger(__name__)
 PDF_TITLE = "PersonaRadar 全文 PDF"
 PDF_FILENAME = "full-text.pdf"
+_INTERNAL_METHOD_TOKENS = frozenset(
+    {"direct_match", "semantic_match", "exact_match", "keyword_match", "profile_match"}
+)
+_FILENAME_WORD_RE = re.compile(r"[A-Za-z0-9]+")
 # Official Zotero Web storage endpoints: AWS S3 buckets, Zotero's GeoIP attachment proxy
 # (files.zotero.net, used e.g. for CN clients), and first-party zotero.org storage domains.
 _WEB_UPLOAD_EXACT_HOSTS = frozenset({"s3.amazonaws.com", "files.zotero.net", "zotero.org"})
 _WEB_UPLOAD_HOST_SUFFIXES = (".amazonaws.com", ".zotero.net", ".zotero.org")
+
+
+def pdf_filename_for_paper(paper: Paper) -> str:
+    """Build a clean, cross-platform ASCII-safe PDF filename for Zotero storage & WebDAV."""
+    parts: list[str] = []
+    authors = paper.authors or []
+    if authors:
+        first_author = authors[0].strip()
+        surname = (
+            first_author.split(",", 1)[0].strip()
+            if "," in first_author
+            else first_author.rsplit(" ", 1)[-1]
+        )
+        tokens = _FILENAME_WORD_RE.findall(surname)
+        if tokens:
+            parts.append("_".join(tokens)[:20])
+    if paper.published_at:
+        parts.append(str(paper.published_at.year))
+    title_tokens = _FILENAME_WORD_RE.findall(paper.title or "")
+    if title_tokens:
+        slug = ""
+        for token in title_tokens[:8]:
+            candidate = f"{slug}_{token}" if slug else token
+            if len(candidate) > 48:
+                break
+            slug = candidate
+        if slug:
+            parts.append(slug)
+    stem = "_".join(part for part in parts if part).strip("_")
+    if not stem:
+        return PDF_FILENAME
+    return f"{stem[:76]}.pdf"
+
+
+def _clean_core_method(raw: Any) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if text.casefold() in _INTERNAL_METHOD_TOKENS:
+        return ""
+    return text
 
 
 class ZoteroClientError(RuntimeError):
@@ -195,9 +246,11 @@ def render_child_note_html(
     decision_snapshot: dict[str, Any] | None,
     *,
     use_saved: bool = True,
+    include_meta: bool = False,
+    meta: dict[str, str] | None = None,
 ) -> tuple[str, str]:
     snapshot = decision_snapshot or {}
-    if use_saved:
+    if use_saved and not include_meta:
         saved_note = snapshot.get("local_note_html")
         if isinstance(saved_note, str) and saved_note:
             return saved_note, hashlib.sha256(saved_note.encode()).hexdigest()[:16]
@@ -205,7 +258,33 @@ def render_child_note_html(
     deep_note = snapshot.get("deep_note") if isinstance(snapshot.get("deep_note"), dict) else None
     raw_comparisons = snapshot.get("table_comparisons")
     comparisons: list[Any] = raw_comparisons if isinstance(raw_comparisons, list) else []
-    parts = [f"<h1>{html.escape(paper.title)}</h1>"]
+    parts = [f"<h1>{'阅读笔记' if include_meta else html.escape(paper.title)}</h1>"]
+    if include_meta:
+        meta_info = meta or {}
+        title_text = html.escape(meta_info.get("title") or paper.title)
+        authors_text = html.escape(meta_info.get("authors") or ", ".join(paper.authors or []))
+        venue_text = html.escape(meta_info.get("venue") or "")
+        year_text = html.escape(
+            meta_info.get("year")
+            or (str(paper.published_at.year) if paper.published_at else "")
+        )
+        bib = " / ".join(val for val in (authors_text, venue_text, year_text) if val)
+        paper_url = meta_info.get("paper_url") or ""
+        code_url = meta_info.get("code_url") or ""
+        link_bits: list[str] = []
+        if paper_url:
+            escaped_url = html.escape(paper_url, quote=True)
+            link_bits.append(f'<a href="{escaped_url}">{escaped_url}</a>')
+        if code_url:
+            escaped_code = html.escape(code_url, quote=True)
+            link_bits.append(f'代码：<a href="{escaped_code}">{escaped_code}</a>')
+        parts.append("<ul>")
+        parts.append(f"<li><strong>题目：</strong>{title_text}</li>")
+        if bib:
+            parts.append(f"<li><strong>作者 / 来源 / 年份：</strong>{bib}</li>")
+        if link_bits:
+            parts.append(f"<li><strong>链接：</strong>{' · '.join(link_bits)}</li>")
+        parts.append("</ul>")
 
     def _add_list(items: list[Any]) -> None:
         clean = [str(x).strip() for x in items if str(x or "").strip()]
@@ -215,9 +294,9 @@ def render_child_note_html(
     summary_zh = str(
         decision.get("summary_zh") or (summary.summary_zh if summary else "") or ""
     ).strip()
-    core_method = str(
+    core_method = _clean_core_method(
         decision.get("core_method") or (summary.method if summary else "") or ""
-    ).strip()
+    )
     must_read_reason = str(decision.get("must_read_reason") or "").strip()
     topics = [str(t).strip() for t in decision.get("topic_fit", []) if str(t or "").strip()]
     key_results = list(
@@ -226,10 +305,12 @@ def render_child_note_html(
         or []
     )
 
+    body_added = False
     if deep_note:
         one_liner = str(deep_note.get("one_liner") or "").strip()
         problem_statement = str(deep_note.get("problem_statement") or "").strip()
         if one_liner or problem_statement or summary_zh:
+            body_added = True
             parts.append("<h2>一、一句话定位与核心痛点</h2>")
             if one_liner:
                 parts.append(f"<blockquote>{html.escape(one_liner)}</blockquote>")
@@ -240,6 +321,7 @@ def render_child_note_html(
 
         method_breakdown = list(deep_note.get("method_breakdown") or [])
         if core_method or method_breakdown:
+            body_added = True
             parts.append("<h2>二、方法框架拆解</h2>")
             if core_method:
                 parts.append(f"<p><strong>核心方法：</strong>{html.escape(core_method)}</p>")
@@ -251,6 +333,7 @@ def render_child_note_html(
             list(deep_note.get("main_findings") or []), key_results, comparisons
         )
         if setup or table_html or findings:
+            body_added = True
             parts.append("<h2>三、实验设置与已核验核心结果</h2>")
             if setup:
                 parts.append(f"<p><strong>实验设置：</strong>{html.escape(setup)}</p>")
@@ -260,6 +343,7 @@ def render_child_note_html(
 
         takeaways = list(deep_note.get("direction_takeaways") or [])
         if must_read_reason or takeaways or topics:
+            body_added = True
             parts.append("<h2>四、与你课题的结合点与可借鉴之处</h2>")
             if must_read_reason:
                 parts.append(f"<p>{html.escape(must_read_reason)}</p>")
@@ -274,29 +358,43 @@ def render_child_note_html(
             if str(x or "").strip()
         ]
         if lims:
+            body_added = True
             parts.append("<h2>五、局限性与风险边界</h2>")
             _add_list(lims)
     else:
         if summary_zh:
+            body_added = True
             parts.append("<h2>一、一句话定位与核心痛点</h2>")
             parts.append(f"<p>{html.escape(summary_zh)}</p>")
         if core_method:
+            body_added = True
             parts.append("<h2>二、方法框架拆解</h2>")
             parts.append(f"<p>{html.escape(core_method)}</p>")
         table_html = _render_comparisons_table(comparisons)
         findings = _merge_findings_and_results([], key_results, comparisons)
         if table_html or findings:
+            body_added = True
             parts.append("<h2>三、实验设置与已核验核心结果</h2>")
             if table_html:
                 parts.append(table_html)
             _add_list(findings)
         if must_read_reason or topics:
+            body_added = True
             parts.append("<h2>四、与你课题的结合点与可借鉴之处</h2>")
             if must_read_reason:
                 parts.append(f"<p>{html.escape(must_read_reason)}</p>")
             if topics:
                 topics_html = html.escape(" · ".join(topics))
                 parts.append(f"<p><strong>关联方向术语：</strong>{topics_html}</p>")
+        summary_limits = (summary.limitations if summary else "") or ""
+        if summary_limits.strip():
+            body_added = True
+            parts.append("<h2>五、局限性与风险边界</h2>")
+            parts.append(f"<p>{html.escape(summary_limits.strip())}</p>")
+
+    if not body_added and (paper.abstract or "").strip():
+        parts.append("<h2>一、论文摘要</h2>")
+        parts.append(f"<p>{html.escape(paper.abstract.strip())}</p>")
 
     note = "".join(parts)
     return note, hashlib.sha256(note.encode()).hexdigest()[:16]
@@ -457,14 +555,23 @@ class ZoteroClient:
         self._request("GET", self.local_base + "/connector/ping")
         return {"explicit_collection_supported": False, "reason_code": "unsupported_local_write"}
 
-    def _pages(self, path: str) -> Iterator[dict[str, Any]]:
+    def _pages(
+        self, path: str, *, params: dict[str, Any] | None = None, max_pages: int | None = None
+    ) -> Iterator[dict[str, Any]]:
         start = 0
+        page_num = 0
+        extra = dict(params or {})
         while True:
-            response = self._request("GET", self.base + path, params={"start": start, "limit": 100})
+            if max_pages is not None and page_num >= max_pages:
+                return
+            response = self._request(
+                "GET", self.base + path, params={**extra, "start": start, "limit": 100}
+            )
             rows = _json(response)
             if not isinstance(rows, list):
                 raise ZoteroClientError("upstream_error", "Zotero 列表格式无效", True)
             yield from rows
+            page_num += 1
             if not rows or "next" not in response.links:
                 return
             start += len(rows)
@@ -504,28 +611,60 @@ class ZoteroClient:
             "items": build_collection_tree(rows, can_write=writable),
         }
 
-    def find_existing_parent(self, identifiers: dict[str, str]) -> dict[str, Any] | None:
-        # Web quicksearch does not index all DOI/URL/Extra fields. Inspect top-level data.
-        for item in self._pages("/items/top"):
-            data = item["data"]
-            if data.get("deleted") or data.get("itemType") in {"attachment", "note", "annotation"}:
-                continue
-            extra = data.get("extra", "")
-            url = canonical_content_url(data.get("url", ""))
-            doi_line = re.search(r"^DOI:\s*(\S+)", extra, re.I | re.M)
-            arxiv_line = re.search(r"^arXiv:\s*(\S+)", extra, re.I | re.M)
-            doi = normalize_doi(data.get("DOI") or (doi_line[1] if doi_line else ""))
-            if not doi and urlsplit(url).hostname in {"doi.org", "dx.doi.org"}:
-                doi = normalize_doi(url)
-            arxiv = _arxiv_url_id(url) or arxiv_base(
-                normalize_arxiv(arxiv_line[1] if arxiv_line else data.get("archiveID", "")) or ""
-            )
-            if (
-                (doi and doi == identifiers["doi"])
-                or (arxiv and arxiv == identifiers["arxiv_id"])
-                or (url and url == identifiers["canonical_url"])
-                or f"PersonaRadar: {identifiers['source_key']}" in extra.splitlines()
-            ):
+    @staticmethod
+    def _item_matches_identifiers(item: dict[str, Any], identifiers: dict[str, str]) -> bool:
+        data = item.get("data")
+        if not isinstance(data, dict):
+            return False
+        if data.get("deleted") or data.get("itemType") in {"attachment", "note", "annotation"}:
+            return False
+        extra = data.get("extra", "")
+        url = canonical_content_url(data.get("url", ""))
+        doi_line = re.search(r"^DOI:\s*(\S+)", extra, re.I | re.M)
+        arxiv_line = re.search(r"^arXiv:\s*(\S+)", extra, re.I | re.M)
+        doi = normalize_doi(data.get("DOI") or (doi_line[1] if doi_line else ""))
+        if not doi and urlsplit(url).hostname in {"doi.org", "dx.doi.org"}:
+            doi = normalize_doi(url)
+        arxiv = _arxiv_url_id(url) or arxiv_base(
+            normalize_arxiv(arxiv_line[1] if arxiv_line else data.get("archiveID", "")) or ""
+        )
+        return bool(
+            (doi and doi == identifiers["doi"])
+            or (arxiv and arxiv == identifiers["arxiv_id"])
+            or (url and url == identifiers["canonical_url"])
+            or f"PersonaRadar: {identifiers['source_key']}" in extra.splitlines()
+        )
+
+    def find_existing_parent(
+        self, identifiers: dict[str, str], *, title: str = ""
+    ) -> dict[str, Any] | None:
+        # Fast-path: query Zotero search index first so large libraries (1000+ items)
+        # do not have to paginate every top-level item on every export.
+        probes: list[str] = []
+        for candidate in (
+            identifiers.get("doi"),
+            identifiers.get("arxiv_id"),
+            title.strip()[:80],
+        ):
+            if candidate and candidate not in probes:
+                probes.append(candidate)
+        for query_text in probes[:2]:
+            try:
+                response = self._request(
+                    "GET",
+                    self.base + "/items/top",
+                    params={"q": query_text, "qmode": "everything", "limit": 25},
+                )
+                rows = _json(response)
+            except ZoteroClientError:
+                rows = []
+            if isinstance(rows, list):
+                for item in rows:
+                    if isinstance(item, dict) and self._item_matches_identifiers(item, identifiers):
+                        return item
+        # Fallback: bounded top-level scan for items whose extra/URL wasn't indexed by quicksearch.
+        for item in self._pages("/items/top", max_pages=10):
+            if self._item_matches_identifiers(item, identifiers):
                 return item
         return None
 
@@ -560,7 +699,9 @@ class ZoteroClient:
                 if not data.get("deleted") and isinstance(data.get("collections"), list):
                     existing = known
         if existing is None:
-            existing = self.find_existing_parent(normalize_paper_identifiers(paper))
+            existing = self.find_existing_parent(
+                normalize_paper_identifiers(paper), title=paper.title
+            )
         if existing is None:
             return self._create(build_parent_item_payload(paper, collection_key), write_token)
         key = str(existing["key"])
@@ -708,8 +849,113 @@ class ZoteroClient:
             and str(data.get("md5")).casefold() == checksum
         )
 
-    def ensure_pdf_attachment(
+    def delete_item(self, key: str, *, version: int | None = None) -> bool:
+        """Best-effort delete of an orphan item (e.g., empty attachment after failed upload)."""
+        url = self.base + "/items/" + key
+        ver = version
+        if ver is None:
+            try:
+                payload = _json(self._request("GET", url, missing="readback_mismatch"))
+            except ZoteroClientError as exc:
+                return exc.code == "readback_mismatch"
+            if not isinstance(payload, dict):
+                return False
+            data = payload.get("data")
+            if isinstance(data, dict) and data.get("deleted"):
+                return True
+            raw_ver = payload.get("version")
+            if not isinstance(raw_ver, int):
+                return False
+            ver = raw_ver
+        try:
+            self._request(
+                "DELETE",
+                url,
+                headers={"If-Unmodified-Since-Version": str(ver)},
+                missing="readback_mismatch",
+            )
+            return True
+        except ZoteroClientError as exc:
+            if exc.code == "readback_mismatch":
+                return True
+            logger.warning("Failed to clean up orphan Zotero item %s: %s", key, exc.code)
+            return False
+
+    @staticmethod
+    def _is_linked_pdf_child(data: dict[str, Any], parent_item_key: str) -> bool:
+        return (
+            data.get("itemType") == "attachment"
+            and data.get("parentItem") == parent_item_key
+            and data.get("linkMode") == "linked_url"
+            and data.get("contentType") == "application/pdf"
+            and not data.get("deleted")
+        )
+
+    def find_linked_pdf(
+        self, parent_item_key: str, *, source_urls: set[str]
+    ) -> str | None:
+        for child in self._pages(f"/items/{parent_item_key}/children"):
+            data = child.get("data", {})
+            if not isinstance(data, dict) or not self._is_linked_pdf_child(data, parent_item_key):
+                continue
+            key = child.get("key")
+            if not isinstance(key, str):
+                continue
+            if data.get("title") == PDF_TITLE or data.get("url") in source_urls:
+                return key
+        return None
+
+    def ensure_linked_pdf_attachment(
         self, *, parent_item_key: str, source_url: str, write_token: str
+    ) -> str:
+        """Create a clickable linked_url PDF attachment (never creates broken storage stubs)."""
+        url = safe_article_url(source_url) or ""
+        if not url:
+            raise ZoteroClientError("upstream_error", "缺少公开 PDF 链接，无法创建链接附件。")
+        key = _client_item_key(write_token)
+        payload = {
+            "itemType": "attachment",
+            "parentItem": parent_item_key,
+            "title": PDF_TITLE,
+            "linkMode": "linked_url",
+            "contentType": "application/pdf",
+            "url": url,
+            "key": key,
+            "version": 0,
+        }
+        try:
+            return self._create(payload, write_token)
+        except ZoteroClientError as exc:
+            if exc.code != "version_conflict":
+                raise
+            data = self._read_item(key, missing="version_conflict")
+            if self._is_linked_pdf_child(data, parent_item_key) and data.get("title") == PDF_TITLE:
+                return key
+            raise
+
+    def find_webdav_pdf_attachment(
+        self, parent_item_key: str, *, source_urls: set[str]
+    ) -> tuple[str, str] | None:
+        """Locate an existing imported PDF child (even without Zotero Cloud md5) for WebDAV."""
+        for child in self._pages(f"/items/{parent_item_key}/children"):
+            data = child.get("data", {})
+            if not isinstance(data, dict) or not self._is_pdf_child(data, parent_item_key):
+                continue
+            key = child.get("key")
+            if not isinstance(key, str):
+                continue
+            if data.get("title") == PDF_TITLE or data.get("url") in source_urls:
+                fname = str(data.get("filename") or PDF_FILENAME)
+                return key, fname
+        return None
+
+    def ensure_pdf_attachment(
+        self,
+        *,
+        parent_item_key: str,
+        source_url: str,
+        write_token: str,
+        filename: str = PDF_FILENAME,
     ) -> str:
         key = _client_item_key(write_token)
         try:
@@ -723,7 +969,7 @@ class ZoteroClient:
             "linkMode": "imported_url" if url else "imported_file",
             "contentType": "application/pdf",
             "charset": "",
-            "filename": PDF_FILENAME,
+            "filename": filename or PDF_FILENAME,
             "url": url,
             "key": key,
             "version": 0,
@@ -770,6 +1016,13 @@ class ZoteroClient:
     def _post_pdf_bytes(self, url: str, body: bytes, content_type: str) -> None:
         headers = {"Content-Type": content_type}
         trust_env = self.mode == "web"
+        if self.mode == "web" and self.http is None:
+            try:
+                assert_public_http_url(url, resolve=False)
+            except UnsafeUrlError:
+                raise ZoteroClientError(
+                    "upstream_error", "Zotero 未提供有效的 PDF 上传地址"
+                ) from None
 
         def check_peer(response: httpx.Response) -> None:
             # The peer address is only readable while the connection is open, so this
@@ -781,6 +1034,20 @@ class ZoteroClient:
             except UnsafeUrlError:
                 raise ZoteroClientError(
                     "upstream_error", "Zotero 未提供有效的 PDF 上传地址"
+                ) from None
+            except ClosedConnectionPeerError:
+                # S3 / files.zotero.net may close the socket right after sending a 201/204
+                # empty response body before peer inspection runs. The URL already passed
+                # strict Zotero/AWS host allowlisting and shape validation above.
+                if response.status_code in {200, 201, 204}:
+                    logger.warning(
+                        "Peer socket closed before inspection after upload status=%s host=%s",
+                        response.status_code,
+                        urlsplit(url).hostname,
+                    )
+                    return
+                raise ZoteroClientError(
+                    "upstream_error", "PDF 文件上传连接中断，请重试", True
                 ) from None
 
         try:
@@ -803,14 +1070,24 @@ class ZoteroClient:
                         response = client.post(url, content=body, headers=headers)
                         check_peer(response)
                         status_code = response.status_code
-        except (httpx.RequestError, OSError):
+        except ZoteroClientError:
+            raise
+        except (httpx.RequestError, OSError, ClosedConnectionPeerError):
             raise ZoteroClientError(
                 "upstream_error", "PDF 文件上传连接中断，请重试", True
             ) from None
         if status_code not in {200, 201, 204}:
             raise _status_error(status_code, "upstream_error")
 
-    def upload_pdf(self, *, key: str, parent_item_key: str, body: bytes, checksum: str) -> None:
+    def upload_pdf(
+        self,
+        *,
+        key: str,
+        parent_item_key: str,
+        body: bytes,
+        checksum: str,
+        filename: str = PDF_FILENAME,
+    ) -> None:
         if self.stored_pdf_matches(key, parent_item_key, checksum):
             return
         path = self.base + "/items/" + key + "/file"
@@ -818,7 +1095,7 @@ class ZoteroClient:
         try:
             reply = self._request(
                 "POST", path, headers=headers, data={
-                    "md5": checksum, "filename": PDF_FILENAME, "filesize": len(body),
+                    "md5": checksum, "filename": filename or PDF_FILENAME, "filesize": len(body),
                     "mtime": int(time.time() * 1000),
                 },
             )

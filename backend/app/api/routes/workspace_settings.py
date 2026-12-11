@@ -39,6 +39,18 @@ class ZoteroInput(BaseModel):
     mode: Literal["disabled", "local", "web"]
     library_id: str = Field(default="", max_length=64)
     api_key: SecretStr | None = Field(default=None, max_length=256)
+    web_pdf_strategy: Literal["zotero_storage", "webdav", "linked_url", "skip"] | None = None
+    webdav_url: str | None = Field(default=None, max_length=1024)
+    webdav_username: str | None = Field(default=None, max_length=256)
+    webdav_password: SecretStr | None = Field(default=None, max_length=512)
+    clear_webdav_password: bool = False
+
+
+class ZoteroWebDAVTestInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    webdav_url: str | None = Field(default=None, max_length=1024)
+    webdav_username: str | None = Field(default=None, max_length=256)
+    webdav_password: SecretStr | None = Field(default=None, max_length=512)
 
 
 class PaperSourcesInput(BaseModel):
@@ -87,6 +99,9 @@ def public_settings(settings: Settings) -> dict[str, object]:
     } | {
         "openai_key_set": bool(settings.openai_api_key.get_secret_value().strip()),
         "zotero_key_set": bool(settings.zotero_api_key.get_secret_value().strip()),
+        "zotero_webdav_password_set": bool(
+            settings.zotero_webdav_password.get_secret_value().strip()
+        ),
         "semantic_scholar_key_set": bool(
             settings.semantic_scholar_api_key.get_secret_value().strip()
         ),
@@ -252,6 +267,11 @@ def test_model(
 
 @router.put("/zotero")
 def save_zotero(data: ZoteroInput, settings: Config) -> dict[str, object]:
+    from app.services.zotero_client import ZoteroClientError
+    from app.services.zotero_env import clear_diagnostics_cache
+    from app.services.zotero_export import clear_collections_cache
+    from app.services.zotero_webdav import normalize_webdav_base_url
+
     updates: dict[str, object] = {"zotero_mode": data.mode}
     if data.mode == "web":
         if not data.library_id.isascii() or not data.library_id.isdecimal():
@@ -265,7 +285,84 @@ def save_zotero(data: ZoteroInput, settings: Config) -> dict[str, object]:
         if key is None or (data.library_id != settings.zotero_library_id and cleaned_key is None):
             raise HTTPException(422, "请为此个人库输入 Zotero Web API Key。")
         updates.update(zotero_api_key=key, zotero_library_id=data.library_id)
-    return persist("zotero", settings.model_copy(update=updates))
+
+    strategy = data.web_pdf_strategy or settings.zotero_web_pdf_strategy
+    updates["zotero_web_pdf_strategy"] = strategy
+    next_url = settings.zotero_webdav_url if data.webdav_url is None else data.webdav_url.strip()
+    next_user = (
+        settings.zotero_webdav_username
+        if data.webdav_username is None
+        else data.webdav_username.strip()
+    )
+    cleaned_dav_pwd = _clean_secret(data.webdav_password, label="WebDAV 密码")
+    if data.clear_webdav_password and cleaned_dav_pwd is not None:
+        raise HTTPException(422, "WebDAV 密码不能同时填写新密码与清除密码。")
+    if data.clear_webdav_password:
+        next_pwd = SecretStr("")
+    elif cleaned_dav_pwd is not None:
+        next_pwd = cleaned_dav_pwd
+    else:
+        next_pwd = SecretStr(settings.zotero_webdav_password.get_secret_value().strip())
+
+    if data.mode == "web" and strategy == "webdav":
+        try:
+            normalized_url = normalize_webdav_base_url(next_url)
+        except ZoteroClientError as exc:
+            raise HTTPException(422, exc.message) from exc
+        if not next_user:
+            raise HTTPException(422, "使用 WebDAV 直传时，请填写 WebDAV 用户名。")
+        prev_norm = ""
+        if settings.zotero_webdav_url.strip():
+            try:
+                prev_norm = normalize_webdav_base_url(settings.zotero_webdav_url)
+            except ZoteroClientError:
+                prev_norm = settings.zotero_webdav_url.strip()
+        if not next_pwd.get_secret_value() or (
+            prev_norm and normalized_url != prev_norm and cleaned_dav_pwd is None
+        ):
+            raise HTTPException(422, "请为此 WebDAV 地址输入密码或应用专用密码。")
+        next_url = normalized_url
+    elif next_url:
+        try:
+            next_url = normalize_webdav_base_url(next_url)
+        except ZoteroClientError as exc:
+            raise HTTPException(422, exc.message) from exc
+
+    updates.update(
+        zotero_webdav_url=next_url,
+        zotero_webdav_username=next_user,
+        zotero_webdav_password=next_pwd,
+    )
+    result = persist("zotero", settings.model_copy(update=updates))
+    clear_collections_cache()
+    clear_diagnostics_cache()
+    return result
+
+
+@router.post("/zotero/webdav/test")
+def test_zotero_webdav(data: ZoteroWebDAVTestInput, settings: Config) -> dict[str, str]:
+    from app.services.zotero_client import ZoteroClientError
+    from app.services.zotero_webdav import ZoteroWebDAVClient
+
+    next_url = settings.zotero_webdav_url if data.webdav_url is None else data.webdav_url.strip()
+    next_user = (
+        settings.zotero_webdav_username
+        if data.webdav_username is None
+        else data.webdav_username.strip()
+    )
+    cleaned_pwd = _clean_secret(data.webdav_password, label="WebDAV 密码")
+    next_pwd = cleaned_pwd or SecretStr(settings.zotero_webdav_password.get_secret_value().strip())
+    candidate = settings.model_copy(
+        update={
+            "zotero_webdav_url": next_url,
+            "zotero_webdav_username": next_user,
+            "zotero_webdav_password": next_pwd,
+        }
+    )
+    try:
+        return ZoteroWebDAVClient(candidate).test_connection()
+    except ZoteroClientError as exc:
+        raise HTTPException(422, exc.message) from exc
 
 
 @router.put("/paper-sources")
