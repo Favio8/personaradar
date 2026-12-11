@@ -2,6 +2,18 @@
 
 All notable changes to **PersonaRadar** are documented in this file.
 
+## [0.2.48] - 2026-12-11
+
+### 新增与改进
+- 统一 Zotero 阅读笔记与工作台 5 段式纯净精读笔记（`reading-v3`）：废弃脆弱的旧版 9 章 30 问逐字子串匹配模板，优先零延迟复用已核验的 `deep_note`（含 1B 视觉主角 vs 基线对照表），无预生成笔记时按需单次合成并双向回写工作台；支持在推送列表对旧空壳笔记一键原地安全升级（自动保护用户已在 Zotero 中手动编辑过的内容）。
+- 新增本机 Zotero 同步拓扑探测与 WebDAV 原生直传：单人桌面模式自动只读检测本机 Zotero 10+ 本地写入能力与 `prefs.js` 文件同步协议（不读取任何密码），在 Web API 与本机 WebDAV 冲突时于「设置 → 连接」及「存入 Zotero」弹窗给出明确预警，并提供「一键切换本地桌面端模式」「WebDAV 直传（自动打包 `<KEY>.zip` 与 `<KEY>.prop` 并校验哈希）」「仅保存公开 PDF 链接（`linked_url`）」及「跳过 PDF」四种策略，附带一键「测试 WebDAV 连接」。
+- Zotero 性能与体验优化：大资料库查重优先使用定向检索替代全量分页扫描；后端新增 60 秒集合 TTL 缓存与轻量级 `/api/member/zotero/status` 状态接口，托盘轮询由每 15 秒无缓存请求 `api.zotero.org` 优化为每 60 秒轻量检查；附件文件名升级为可读安全论文文件名（兼容旧回执匹配）。
+
+### 修复
+- 修复入库时序与查库断层导致的满屏「待全文核对 / 待核对」问题：调整为 PDF 先行下载落盘再刷新笔记上下文，补充按 `paper_id` 兜底查询 `paper_documents`，新增确定性兜底门禁（模型离线或超时时输出真实摘要/方法/证据，绝不写入全空占位模板），并过滤泄漏进 `core_method` 的内部枚举标记与修复 `PaperAnalysis.matches[*].reason` 空字符串触发的校验崩溃。
+- 修复 Zotero PDF 上传失败遗留空壳孤儿附件与假成功回执的问题：新增非重试失败自动删除空壳附件回滚机制，所有 PDF 失败统一如实标记为 `partial` 状态；修复 S3 / `files.zotero.net` 提前关闭连接引发 `ClosedConnectionPeerError` 崩溃的问题，并将过期任务超时窗口收紧至 7 分钟配心跳更新。
+- 修复使用 MinGW GNU 工具链打包 Windows 独立版时未随包携带动态依赖 `WebView2Loader.dll` 的问题（通过 PE 导入表精确检测按需打包，不影响 MSVC 构建）。
+
 ## [0.2.47] - 2026-12-11
 
 ### 新增与改进
