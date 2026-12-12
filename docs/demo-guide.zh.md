@@ -5,7 +5,7 @@
 
 ## 首次体验
 
-Windows 接收者直接运行独立安装包，在「下载官方模型」准备模型、填写科研画像，然后从「论文推送」开始。个人资料、模型位置与升级说明见[独立版使用指南](../desktop/distribution/README.zh.md)。下方命令用于开发与复现。
+Windows 接收者直接运行安装包，在「下载官方模型」准备模型、填写科研画像，然后从「论文推送」开始。个人资料、模型位置与升级说明见[桌面版使用指南](../desktop/distribution/README.zh.md)。下方命令用于开发与复现。
 
 ## 离线复现
 
@@ -85,7 +85,7 @@ Start with a recent Crossref search. Inspect arXiv:1706.03762 Attention Is All Y
 
 一般目标首轮无匹配时，模型根据命中数、来源失败和备选短语提出一次补查，也可说明停止原因。arXiv 补查支持拆开短语匹配各检索词。扫描详情展示实际执行的来源、检索词和符合范围的论文数。显式研究目标始终没有候选时，论文阶段显示部分完成及原因。
 
-部署到已运行本机 HTTP 代理的 Windows 机器时，可在启动独立版的终端通过 `PERSONARADAR_PUBLIC_PROXY` 指定例如 `http://127.0.0.1:7890`。此项仅接受带端口的回环地址，用于公开资料获取。
+部署到已运行本机 HTTP 代理的 Windows 机器时，可在启动 PersonaRadar 的终端通过 `PERSONARADAR_PUBLIC_PROXY` 指定例如 `http://127.0.0.1:7890`。此项仅接受带端口的回环地址，用于公开资料获取。
 
 ## Zotero 与 live 模式
 

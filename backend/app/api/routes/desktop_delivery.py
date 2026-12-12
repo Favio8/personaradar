@@ -223,7 +223,7 @@ def refresh_news(_: Local) -> dict[str, str]:
     from app.workers.radar_tasks import run_desktop_news
 
     if not get_settings().desktop_managed:
-        raise HTTPException(409, "请在 Windows 独立版运行资讯后台")
+        raise HTTPException(409, "请在 Windows 桌面版运行资讯后台")
     try:
         run_desktop_news.apply_async(kwargs={"force": True}, expires=180, retry=False)
     except (OSError, OperationalError) as exc:

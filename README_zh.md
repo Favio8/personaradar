@@ -24,7 +24,7 @@ PersonaRadar 主动追踪你关注方向的新论文和科研资讯。
 
 ## Windows 用户从这里开始
 
-1. 在 [GitHub Releases](https://github.com/Favio8/personaradar/releases/latest) 下载 Windows x64 安装包，从「PersonaRadar 独立版」快捷方式打开。
+1. 在 [GitHub Releases](https://github.com/Favio8/personaradar/releases/latest) 下载 Windows x64 安装包，从「PersonaRadar」快捷方式打开。
 2. 工作台会检测本机已有的 Ollama 模型。模型缺失时，可点击「下载官方模型」准备文本与视觉模型（合计约 3.4 GB）。
 3. 保存研究兴趣或确认画像，在「今日推送」输入本次研究目标即可扫描。打开「多模态取证」可对照 PDF 表格裁剪与文字层核验读数定位原文页码，打开「阅读笔记」可查阅基于完整 PDF 生成的 5 段式中文精读笔记（支持按需重新生成）。
 
@@ -168,7 +168,7 @@ RSS 发现流程受到 MIT 许可的 [tb5z035i/arxiv-digest](https://github.com/
 
 ## 📄 开源许可与社区
 
-PersonaRadar 仓库源码采用 [Apache License 2.0](LICENSE) 开源许可。开发贡献指南、端侧安全与隐私边界、版本演进及学术引用信息请见 [CONTRIBUTING.md](CONTRIBUTING.md)、[SECURITY.md](SECURITY.md)、[CHANGELOG.md](CHANGELOG.md) 与 [CITATION.cff](CITATION.cff)。Windows 独立安装包内置的第三方运行时与依赖分别适用各自上游许可，详见 [`desktop/distribution/DISTRIBUTION.zh.md`](desktop/distribution/DISTRIBUTION.zh.md)。
+PersonaRadar 仓库源码采用 [Apache License 2.0](LICENSE) 开源许可。开发贡献指南、端侧安全与隐私边界、版本演进及学术引用信息请见 [CONTRIBUTING.md](CONTRIBUTING.md)、[SECURITY.md](SECURITY.md)、[CHANGELOG.md](CHANGELOG.md) 与 [CITATION.cff](CITATION.cff)。Windows 安装包内置的第三方运行时与依赖分别适用各自上游许可，详见 [`desktop/distribution/DISTRIBUTION.zh.md`](desktop/distribution/DISTRIBUTION.zh.md)。
 
 [^minicpm]: [OpenBMB MiniCPM5 llama.cpp 部署与 GGUF 文件大小](https://github.com/OpenBMB/MiniCPM/blob/main/docs/deployment/llama_cpp.md)。
 [^ollama]: [Ollama Chat Completions 兼容说明](https://docs.ollama.com/api/openai-compatibility)与[原生结构化聊天接口](https://docs.ollama.com/api/chat)。

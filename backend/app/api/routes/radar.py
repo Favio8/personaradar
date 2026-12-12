@@ -523,7 +523,7 @@ def retry_scan(scan_id: str, principal: Member, session: Db) -> dict[str, object
 def get_scan_schedule(principal: Member, session: Db) -> dict[str, object]:
     settings = get_settings()
     if not settings.desktop_managed or not settings.single_user_mode:
-        raise HTTPException(404, "定时扫描适用于独立版工作台")
+        raise HTTPException(404, "定时扫描适用于桌面版工作台")
     return preferences_payload(session, settings, principal.account_id, datetime.now(UTC))
 
 
@@ -533,7 +533,7 @@ def update_scan_schedule(
 ) -> dict[str, object]:
     settings = get_settings()
     if not settings.desktop_managed or not settings.single_user_mode:
-        raise HTTPException(404, "定时扫描适用于独立版工作台")
+        raise HTTPException(404, "定时扫描适用于桌面版工作台")
     now = datetime.now(UTC)
     save_preferences(session, settings, payload, now)
     return preferences_payload(session, settings, principal.account_id, now)

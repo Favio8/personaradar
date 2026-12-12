@@ -8,7 +8,7 @@ ManifestDPIAware true
 !include "WordFunc.nsh"
 !include "Win\COM.nsh"
 !include "Win\Propkey.nsh"
-Name "PersonaRadar 独立版"
+Name "PersonaRadar"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\PersonaRadar Studio"
 ShowInstDetails show
@@ -28,7 +28,7 @@ InstallDirRegKey HKCU "${REGKEY}" "InstallLocation"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 VIProductVersion "${APP_VERSION}.0"
 VIAddVersionKey "ProductName" "PersonaRadar"
-VIAddVersionKey "FileDescription" "PersonaRadar Windows 独立安装程序"
+VIAddVersionKey "FileDescription" "PersonaRadar Windows 安装程序"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"
 VIAddVersionKey "LegalCopyright" "PersonaRadar contributors"
 
@@ -71,7 +71,7 @@ VIAddVersionKey "LegalCopyright" "PersonaRadar contributors"
     IntOp $1 $1 + 1
     ${If} $1 > 50
       IfSilent busy
-      MessageBox MB_RETRYCANCEL "请从系统托盘退出 PersonaRadar 独立版，再点击重试。" IDRETRY check_window
+      MessageBox MB_RETRYCANCEL "请从系统托盘退出 PersonaRadar，再点击重试。" IDRETRY check_window
       busy:
       SetErrorLevel 32
       Abort
@@ -207,10 +207,12 @@ Section "工作台"
   ; Keep the previous version in app.previous. The recovery guide opens it with a restored
   ; pre-upgrade backup, and the next upgrade replaces it.
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$DESKTOP\PersonaRadar 独立版.lnk" "$INSTDIR\app\PersonaRadar.exe"
-  CreateShortcut "$SMPROGRAMS\PersonaRadar 独立版.lnk" "$INSTDIR\app\PersonaRadar.exe"
-  !insertmacro TagNotificationShortcut "$SMPROGRAMS\PersonaRadar 独立版.lnk"
-  WriteRegStr HKCU "${REGKEY}" "DisplayName" "PersonaRadar 独立版"
+  Delete "$DESKTOP\PersonaRadar 独立版.lnk"
+  Delete "$SMPROGRAMS\PersonaRadar 独立版.lnk"
+  CreateShortcut "$DESKTOP\PersonaRadar.lnk" "$INSTDIR\app\PersonaRadar.exe"
+  CreateShortcut "$SMPROGRAMS\PersonaRadar.lnk" "$INSTDIR\app\PersonaRadar.exe"
+  !insertmacro TagNotificationShortcut "$SMPROGRAMS\PersonaRadar.lnk"
+  WriteRegStr HKCU "${REGKEY}" "DisplayName" "PersonaRadar"
   WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKCU "${REGKEY}" "DisplayIcon" "$INSTDIR\app\PersonaRadar.exe"
   WriteRegStr HKCU "${REGKEY}" "InstallLocation" "$INSTDIR"
@@ -264,6 +266,8 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\app.previous"
   IfFileExists "$INSTDIR\app.new\standalone-v1.tag" 0 +2
   RMDir /r "$INSTDIR\app.new"
+  Delete "$DESKTOP\PersonaRadar.lnk"
+  Delete "$SMPROGRAMS\PersonaRadar.lnk"
   Delete "$DESKTOP\PersonaRadar 独立版.lnk"
   Delete "$SMPROGRAMS\PersonaRadar 独立版.lnk"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "PersonaRadar"

@@ -8,7 +8,7 @@ body:
     attributes:
       label: Affected Area
       options:
-        - Windows Standalone Desktop
+        - Windows Desktop
         - Local MiniCPM Inference / Evidence Verification
         - Frontend Workbench UI
         - Backend API / Scan Pipeline

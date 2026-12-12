@@ -24,7 +24,7 @@ Likes, dislikes, and searches update a three-layer research profile that shapes 
 
 ## Start here on Windows
 
-1. Download the Windows x64 installer from [GitHub Releases](https://github.com/Favio8/personaradar/releases/latest) and open **PersonaRadar 独立版**.
+1. Download the Windows x64 installer from [GitHub Releases](https://github.com/Favio8/personaradar/releases/latest) and open **PersonaRadar**.
 2. The app can use existing Ollama models. If the required models are missing, select **下载官方模型** to download the text and vision models (about 3.4 GB together).
 3. Save your interests, enter a research goal under **今日推送** (Today's Feed), and start a scan. Open **多模态取证** (Multimodal Evidence Audit) to inspect cropped PDF tables and corroborated readings linked to exact PDF pages, or open **阅读笔记** (Reading Note) for a clean 5-section Chinese deep-reading note built from the full PDF (regenerable on demand).
 

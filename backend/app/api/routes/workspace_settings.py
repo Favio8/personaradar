@@ -206,7 +206,7 @@ def read_settings(settings: Config) -> dict[str, object]:
 
 def _desktop_model_setup() -> None:
     if not os.environ.get("PERSONARADAR_MODEL_HOST"):
-        raise HTTPException(404, "模型安装仅在独立桌面版开放")
+        raise HTTPException(404, "模型安装仅在桌面版开放")
 
 
 @router.get("/local-models", dependencies=[Depends(_desktop_model_setup)])

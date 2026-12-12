@@ -45,7 +45,7 @@ def status(settings: Settings | None = None) -> dict[str, Any]:
     try:
         present = installed()
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
-        message = "系统 Ollama 未连接。请重新打开它，或退出并重新启动独立版以使用内置引擎。"
+        message = "系统 Ollama 未连接。请重新打开它，或退出并重新启动 PersonaRadar 以使用内置引擎。"
         return {
             **result,
             "available": False,
@@ -157,7 +157,10 @@ def _error_code(raw: str, status_code: int = 0) -> str:
 def _failure(code: str) -> None:
     reasons = {
         "disk": "模型所在磁盘空间不足。请腾出空间后重试。",
-        "version": "当前 Ollama 版本无法加载该模型。请升级系统 Ollama，或退出该服务后重启独立版。",
+        "version": (
+            "当前 Ollama 版本无法加载该模型。请升级系统 Ollama，"
+            "或退出该服务后重启 PersonaRadar。"
+        ),
         "tag": "模型仓库没有返回所选官方标签。请核对模型版本后重试。",
         "network": "无法完成模型仓库连接。请检查网络后重试，已下载的分层会复用。",
     }
