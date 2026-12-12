@@ -2,6 +2,12 @@
 
 All notable changes to **PersonaRadar** are documented in this file.
 
+## [0.2.49] - 2026-12-12
+
+### 新增与改进
+- 统一 Windows 桌面端品牌名称为 **PersonaRadar**（移除「独立版」后缀）：更新安装包名称、卸载列表 `DisplayName`、桌面与开始菜单快捷方式、后端提示文案及使用文档。
+- 平滑升级与快捷方式清理：安装与卸载阶段自动移除历史遗留的 `PersonaRadar 独立版.lnk` 快捷方式，避免老用户覆盖升级后出现重复图标；同时保留底层 `cn.personaradar.standalone` 应用标识、安装目录与个人资料工作区路径不变，确保覆盖升级与应用内更新完整保留原有数据。
+
 ## [0.2.48] - 2026-12-11
 
 ### 新增与改进
