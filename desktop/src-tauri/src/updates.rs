@@ -677,22 +677,62 @@ fn installer_client() -> reqwest::Result<Client> {
         .build()
 }
 
-async fn fetch_small(client: &Client, url: &str, limit: usize) -> Option<Vec<u8>> {
-    let mut response = client.get(url).send().await.ok()?.error_for_status().ok()?;
+#[derive(Debug, PartialEq, Eq)]
+enum FetchSmallError {
+    NotFound,
+    Network,
+    TooLarge,
+}
+
+async fn fetch_small_once(
+    client: &Client,
+    url: &str,
+    limit: usize,
+) -> Result<Vec<u8>, FetchSmallError> {
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| FetchSmallError::Network)?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Err(FetchSmallError::NotFound);
+    }
+    if !response.status().is_success() {
+        return Err(FetchSmallError::Network);
+    }
     if response
         .content_length()
         .is_some_and(|size| size > limit as u64)
     {
-        return None;
+        return Err(FetchSmallError::TooLarge);
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| FetchSmallError::Network)?
+    {
         if bytes.len() + chunk.len() > limit {
-            return None;
+            return Err(FetchSmallError::TooLarge);
         }
         bytes.extend_from_slice(&chunk);
     }
-    Some(bytes)
+    Ok(bytes)
+}
+
+async fn fetch_small(client: &Client, url: &str, limit: usize) -> Result<Vec<u8>, FetchSmallError> {
+    let mut last_err = FetchSmallError::Network;
+    for delay_secs in [0_u64, 1, 2] {
+        if delay_secs > 0 {
+            tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+        }
+        match fetch_small_once(client, url, limit).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(FetchSmallError::Network) => last_err = FetchSmallError::Network,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_err)
 }
 
 fn decode_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
@@ -731,21 +771,29 @@ fn manifest_signed_by(manifest: &[u8], signature_text: &[u8], public_key_hex: &s
 /// itself, so neither proves who built the installer. Only a manifest signed by
 /// RELEASE_PUBLIC_KEY_HEX is trusted.
 async fn signed_digest(tag: &str, filename: &str) -> Result<String, &'static str> {
-    let client = asset_client(Duration::from_secs(8)).map_err(|_| "无法建立更新校验连接")?;
+    let client = asset_client(Duration::from_secs(20)).map_err(|_| "无法建立更新校验连接")?;
     let manifest = fetch_small(
         &client,
         &format!("{DOWNLOADS}/{tag}/SHA256SUMS.txt"),
         MAX_CHECKSUM_BYTES,
     )
     .await
-    .ok_or("无法取得安装包校验清单")?;
+    .map_err(|err| match err {
+        FetchSmallError::NotFound => "此版本缺少安装包校验清单，已停止自动更新",
+        FetchSmallError::Network => "下载安装包校验清单超时或网络中断，请稍后重试",
+        FetchSmallError::TooLarge => "安装包校验清单大小异常，已停止自动更新",
+    })?;
     let signature = fetch_small(
         &client,
         &format!("{DOWNLOADS}/{tag}/SHA256SUMS.txt.sig"),
         MAX_SIGNATURE_BYTES,
     )
     .await
-    .ok_or("此版本缺少发布签名，已停止自动更新")?;
+    .map_err(|err| match err {
+        FetchSmallError::NotFound => "此版本缺少发布签名，已停止自动更新",
+        FetchSmallError::Network => "下载发布签名超时或网络中断，请稍后重试",
+        FetchSmallError::TooLarge => "发布签名文件大小异常，已停止自动更新",
+    })?;
     if !manifest_signed_by(&manifest, &signature, RELEASE_PUBLIC_KEY_HEX) {
         return Err("发布签名校验失败，已停止自动更新");
     }
@@ -1642,5 +1690,30 @@ e656ca0ee70ba2a9394d4b06ee39fdc7e887a9e72e3b7b6913d74f112c38b109\n";
         .await
         .unwrap();
         assert_eq!(again.status, "current");
+    }
+
+    #[tokio::test]
+    async fn fetch_small_distinguishes_not_found_network_and_oversize() {
+        use crate::services::tests::serve;
+        let client = Client::builder()
+            .timeout(Duration::from_secs(2))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let not_found = serve("GET /sig", "404 Not Found", "", "").await;
+        assert_eq!(
+            fetch_small(&client, &format!("{not_found}/sig"), 1024).await,
+            Err(FetchSmallError::NotFound)
+        );
+        let server_err = serve("GET /sig", "503 Service Unavailable", "", "").await;
+        assert_eq!(
+            fetch_small_once(&client, &format!("{server_err}/sig"), 1024).await,
+            Err(FetchSmallError::Network)
+        );
+        let oversize = serve("GET /sig", "200 OK", "", &"a".repeat(32)).await;
+        assert_eq!(
+            fetch_small_once(&client, &format!("{oversize}/sig"), 16).await,
+            Err(FetchSmallError::TooLarge)
+        );
     }
 }
