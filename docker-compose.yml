@@ -19,9 +19,9 @@ x-backend: &backend
     - support_uploads:/app/data/support
   environment:
     DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-research_radar}:${POSTGRES_PASSWORD:-research_radar_dev}@postgres:5432/${POSTGRES_DB:-research_radar}
-    REDIS_URL: redis://redis:6379/0
-    CELERY_BROKER_URL: redis://redis:6379/1
-    CELERY_RESULT_BACKEND: redis://redis:6379/2
+    REDIS_URL: redis://:${REDIS_PASSWORD:-research_radar_redis_dev}@redis:6379/0
+    CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:-research_radar_redis_dev}@redis:6379/1
+    CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:-research_radar_redis_dev}@redis:6379/2
 
 x-after-backend: &after-backend
   backend:
@@ -36,7 +36,7 @@ services:
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-research_radar_dev}"
       POSTGRES_USER: "${POSTGRES_USER:-research_radar}"
     ports:
-      - "${RADAR_BIND_HOST:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
+      - "${DB_BIND_HOST:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
@@ -48,11 +48,18 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD:-research_radar_redis_dev}"
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - "${REDIS_PASSWORD:-research_radar_redis_dev}"
     ports:
-      - "${RADAR_BIND_HOST:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
+      - "${DB_BIND_HOST:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$REDIS_PASSWORD redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -116,7 +123,7 @@ services:
     image: persona-radar-frontend:local
     restart: unless-stopped
     ports:
-      - "${RADAR_BIND_HOST:-127.0.0.1}:${ADMIN_PORT:-3000}:80"
+      - "${RADAR_BIND_HOST:-127.0.0.1}:${ADMIN_PORT:-3000}:8080"
     depends_on: *after-backend
 
   celery-knowledge-worker:
@@ -126,6 +133,11 @@ services:
     command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "--queues=knowledge", "--loglevel=INFO", "--concurrency=2"]
     restart: unless-stopped
     depends_on: *after-backend
+    healthcheck:
+      test: ["CMD", "python", "scripts/healthcheck.py", "celery.*worker.*knowledge"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
 
   celery-paper-review-worker:
     <<: *backend
@@ -134,6 +146,11 @@ services:
     command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "--queues=paper_review", "--loglevel=INFO", "--concurrency=${PAPER_REVIEW_CONCURRENCY:-2}"]
     restart: unless-stopped
     depends_on: *after-backend
+    healthcheck:
+      test: ["CMD", "python", "scripts/healthcheck.py", "celery.*worker.*paper_review"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
 
   feishu_worker:
     <<: *backend
@@ -141,6 +158,11 @@ services:
     command: ["python", "-m", "app.workers.feishu_worker"]
     restart: on-failure
     depends_on: *after-backend
+    healthcheck:
+      test: ["CMD", "python", "scripts/healthcheck.py", "app\\.workers\\.feishu_worker"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
 
 networks:
   default:

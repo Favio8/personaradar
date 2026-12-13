@@ -7,6 +7,9 @@
     "devUrl": "http://127.0.0.1:3000"
   },
   "app": {
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:*; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:*; frame-src 'self' http://127.0.0.1:* http://localhost:* blob:; object-src 'none'; base-uri 'none'"
+    },
     "windows": [
       {
         "label": "main",

@@ -59,6 +59,21 @@ VIAddVersionKey "LegalCopyright" "PersonaRadar contributors"
   ${EndIf}
 !macroend
 
+!macro RemoveDirRetry dir
+  StrCpy $1 0
+  ${Do}
+    RMDir /r "${dir}"
+    ${IfNot} ${FileExists} "${dir}\*.*"
+      ${ExitDo}
+    ${EndIf}
+    IntOp $1 $1 + 1
+    ${If} $1 > 20
+      Goto failed
+    ${EndIf}
+    Sleep 500
+  ${Loop}
+!macroend
+
 !macro CheckClosed
   check_window:
   StrCpy $1 0
@@ -124,6 +139,12 @@ Section "工作台"
   SetRegView 32
   ReadRegStr $0 HKLM "${WVKEY}" "pv"
   ReadRegStr $1 HKCU "${WVKEY}" "pv"
+  ${If} $0 == "0.0.0.0"
+    StrCpy $0 ""
+  ${EndIf}
+  ${If} $1 == "0.0.0.0"
+    StrCpy $1 ""
+  ${EndIf}
   ${If} $0 == ""
   ${AndIf} $1 == ""
     InitPluginsDir
@@ -146,12 +167,18 @@ Section "工作台"
   IfFileExists "$INSTDIR\app\*.*" 0 staging
   IfFileExists "$INSTDIR\app\standalone-v1.tag" staging conflict
   staging:
-  IfFileExists "$INSTDIR\app.previous\*.*" 0 +3
-  IfFileExists "$INSTDIR\app.previous\standalone-v1.tag" 0 conflict
-  RMDir /r "$INSTDIR\app.previous"
-  IfFileExists "$INSTDIR\app.new\*.*" 0 +3
-  IfFileExists "$INSTDIR\app.new\standalone-v1.tag" 0 conflict
-  RMDir /r "$INSTDIR\app.new"
+  ${If} ${FileExists} "$INSTDIR\app.previous\*.*"
+    ${IfNot} ${FileExists} "$INSTDIR\app.previous\standalone-v1.tag"
+      Goto conflict
+    ${EndIf}
+    !insertmacro RemoveDirRetry "$INSTDIR\app.previous"
+  ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\app.new\*.*"
+    ${IfNot} ${FileExists} "$INSTDIR\app.new\standalone-v1.tag"
+      Goto conflict
+    ${EndIf}
+    !insertmacro RemoveDirRetry "$INSTDIR\app.new"
+  ${EndIf}
   CreateDirectory "$INSTDIR\app.new"
   FileOpen $9 "$INSTDIR\app.new\standalone-v1.tag" w
   FileWrite $9 "${APPID}"
@@ -163,8 +190,12 @@ Section "工作台"
   SetCompress auto
   DetailPrint "正在安装本地数据库、任务服务与 MiniCPM 运行环境…"
   ${DisableX64FSRedirection}
-  nsExec::ExecToLog '"$SYSDIR\tar.exe" -xf "$PLUGINSDIR\runtime.zip" -C "$INSTDIR\app.new"'
+  System::Call 'Kernel32::SetEnvironmentVariableW(w "PR_ZIP", w "$PLUGINSDIR\runtime.zip")'
+  System::Call 'Kernel32::SetEnvironmentVariableW(w "PR_DEST", w "$INSTDIR\app.new")'
+  nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($$env:PR_ZIP, $$env:PR_DEST)"`
   Pop $0
+  System::Call 'Kernel32::SetEnvironmentVariableW(w "PR_ZIP", p 0)'
+  System::Call 'Kernel32::SetEnvironmentVariableW(w "PR_DEST", p 0)'
   ${EnableX64FSRedirection}
   StrCmp $0 "0" +2
   Goto failed

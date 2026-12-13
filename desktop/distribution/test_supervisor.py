@@ -310,3 +310,449 @@ def test_real_postgres_initializes_and_starts_under_chinese_directory(
         if proc.poll() is None:
             proc.terminate()
             proc.wait(timeout=5)
+
+
+def test_cleanup_stale_postmaster_pid_removes_non_postgres_and_keeps_live_postgres(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cluster = tmp_path / "postgres"
+    cluster.mkdir()
+    pid_file = cluster / "postmaster.pid"
+
+    # Nothing to clean when absent.
+    assert supervisor.cleanup_stale_postmaster_pid(cluster) is False
+
+    # Current Python process PID is alive, but is NOT postgres.exe -> stale (PID recycled).
+    pid_file.write_text(f"{os.getpid()}\nC:/data/postgres\n", encoding="utf-8")
+    assert supervisor.cleanup_stale_postmaster_pid(cluster) is True
+    assert not pid_file.exists()
+
+    # Malformed postmaster.pid -> removed.
+    pid_file.write_text("not-a-pid\n", encoding="utf-8")
+    assert supervisor.cleanup_stale_postmaster_pid(cluster) is True
+    assert not pid_file.exists()
+
+    # Live postgres.exe matching PID -> preserved.
+    pid_file.write_text("424242\nC:/data/postgres\n", encoding="utf-8")
+    monkeypatch.setattr(supervisor, "_is_postgres_pid", lambda pid: pid == 424242)
+    assert supervisor.cleanup_stale_postmaster_pid(cluster) is False
+    assert pid_file.is_file()
+
+
+def test_stop_postgres_escalates_fast_immediate_terminate_kill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    cluster = tmp_path / "postgres"
+    cluster.mkdir()
+
+    class _FakeProc:
+        def __init__(self, *, exit_on_terminate: bool = True) -> None:
+            self.code: int | None = None
+            self.terminated = False
+            self.killed = False
+            self.exit_on_terminate = exit_on_terminate
+
+        def poll(self) -> int | None:
+            return self.code
+
+        def wait(self, timeout: float | None = None) -> int:
+            if self.code is None:
+                raise subprocess.TimeoutExpired(cmd="postgres", timeout=timeout or 5)
+            return self.code
+
+        def terminate(self) -> None:
+            self.terminated = True
+            if self.exit_on_terminate:
+                self.code = 1
+
+        def kill(self) -> None:
+            self.killed = True
+            self.code = 9
+
+    # Case 1: fast fails with non-zero exit code, immediate succeeds.
+    calls: list[tuple[list[str], dict[str, str], int]] = []
+    proc1 = _FakeProc()
+
+    def _run_immediate_ok(cmd, *, cwd, env, capture_output, creationflags, timeout):
+        calls.append(([str(part) for part in cmd], env, timeout))
+        if "-m" in cmd and cmd[cmd.index("-m") + 1] == "fast":
+            return subprocess.CompletedProcess(cmd, 1, b"", b"pg_ctl: server does not shut down\n")
+        proc1.code = 0
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(supervisor.subprocess, "run", _run_immediate_ok)
+    supervisor.stop_postgres(cluster, str(tmp_path), proc1)
+    assert len(calls) == 2
+    assert "-m" in calls[0][0] and calls[0][0][calls[0][0].index("-m") + 1] == "fast"
+    assert calls[0][0][calls[0][0].index("-t") + 1] == "35"
+    assert calls[0][2] == 40
+    assert calls[0][1]["LC_ALL"] == "C" and calls[0][1]["PGCLIENTENCODING"] == "UTF8"
+    assert calls[1][0][calls[1][0].index("-m") + 1] == "immediate"
+    assert calls[1][0][calls[1][0].index("-t") + 1] == "10"
+    assert not proc1.terminated and not proc1.killed
+
+    # Case 2: fast times out and immediate fails -> falls back to terminate then kill.
+    proc2 = _FakeProc(exit_on_terminate=False)
+
+    def _run_both_fail(cmd, *, cwd, env, capture_output, creationflags, timeout):
+        if "-m" in cmd and cmd[cmd.index("-m") + 1] == "fast":
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout)
+        return subprocess.CompletedProcess(cmd, 1, b"", b"immediate failed\n")
+
+    monkeypatch.setattr(supervisor.subprocess, "run", _run_both_fail)
+    supervisor.stop_postgres(cluster, str(tmp_path), proc2)
+    assert proc2.terminated is True
+    assert proc2.killed is True
+
+
+def test_installer_extracts_ascii_runtime_via_powershell_zipfile() -> None:
+    nsi = Path(__file__).with_name("installer.nsi").read_text(encoding="utf-8")
+    pkg = Path(__file__).with_name("package_windows.py").read_text(encoding="utf-8")
+    assert "tar.exe" not in nsi
+    assert "[System.IO.Compression.ZipFile]::ExtractToDirectory" in nsi
+    assert "使用说明.md" not in pkg
+    assert "分发说明.md" not in pkg
+    assert "README-zh.md" in pkg
+    assert "DISTRIBUTION-zh.md" in pkg
+
+
+def test_installer_checks_webview2_zero_version_and_retries_rmdir() -> None:
+    nsi = Path(__file__).with_name("installer.nsi").read_text(encoding="utf-8")
+    assert '"0.0.0.0"' in nsi
+    assert '!macro RemoveDirRetry dir' in nsi
+    assert '!insertmacro RemoveDirRetry "$INSTDIR\\app.previous"' in nsi
+    assert '!insertmacro RemoveDirRetry "$INSTDIR\\app.new"' in nsi
+
+
+def test_service_restart_tracker_backoff_and_sliding_window() -> None:
+    tracker = supervisor.ServiceRestartTracker(
+        backoff=(2.0, 5.0, 15.0, 30.0, 60.0),
+        window_seconds=600.0,
+    )
+    t = 1000.0
+    expected_delays = [2.0, 5.0, 15.0, 30.0, 60.0]
+    for delay in expected_delays:
+        got = tracker.record_crash("worker", t)
+        assert got == delay
+        assert tracker.is_scheduled("worker")
+        assert not tracker.due_for_restart("worker", t + delay - 0.1)
+        assert tracker.due_for_restart("worker", t + delay)
+        tracker.consume_retry("worker")
+        assert not tracker.is_scheduled("worker")
+        t += delay + 1.0
+
+    # 6th crash inside the 10-minute window exhausts restarts.
+    assert tracker.record_crash("worker", t) is None
+    assert tracker.is_exhausted("worker")
+    assert not tracker.is_scheduled("worker")
+
+    # Once the entire window slides past the recorded crashes, restarts resume from 2.0s.
+    t += 601.0
+    assert tracker.record_crash("worker", t) == 2.0
+    assert not tracker.is_exhausted("worker")
+
+
+def test_run_beat_recovers_from_corrupted_schedule_files(tmp_path: Path) -> None:
+    import pickle
+
+    schedule = tmp_path / "beat-schedule"
+    sidecars = [
+        tmp_path / "beat-schedule",
+        tmp_path / "beat-schedule.dat",
+        tmp_path / "beat-schedule.dir",
+        tmp_path / "beat-schedule.bak",
+    ]
+    for path in sidecars:
+        path.write_bytes(b"corrupted-bytes")
+    unrelated = tmp_path / "other.db"
+    unrelated.write_bytes(b"keep")
+
+    calls: list[list[str]] = []
+
+    class _FakeCelery:
+        def start(self, argv: list[str]) -> None:
+            calls.append(argv)
+            if len(calls) == 1:
+                raise pickle.UnpicklingError("corrupt schedule")
+
+    supervisor.run_beat(_FakeCelery(), schedule)
+    assert len(calls) == 2
+    assert all(not path.exists() for path in sidecars)
+    assert unrelated.is_file()
+
+
+def test_broadcast_celery_shutdown_skips_when_redis_is_dead() -> None:
+    class _Proc:
+        def __init__(self, code: int | None) -> None:
+            self._code = code
+
+        def poll(self) -> int | None:
+            return self._code
+
+    broadcasts: list[tuple[str, list[str], int]] = []
+
+    class _Control:
+        def broadcast(self, command: str, *, destination: list[str], timeout: int) -> None:
+            broadcasts.append((command, destination, timeout))
+
+    class _FakeApp:
+        control = _Control()
+
+    # Redis has exited -> must skip broadcast.
+    handles_dead_redis = {"worker": _Proc(None), "redis": _Proc(1)}
+    assert (
+        supervisor.broadcast_celery_shutdown(
+            handles_dead_redis, "reader-abc@desktop", celery_app=_FakeApp()
+        )
+        is False
+    )
+    assert broadcasts == []
+
+    # Redis is alive and worker is alive -> broadcasts with timeout=2.
+    handles_alive = {"worker": _Proc(None), "redis": _Proc(None)}
+    assert (
+        supervisor.broadcast_celery_shutdown(
+            handles_alive, "reader-abc@desktop", celery_app=_FakeApp()
+        )
+        is True
+    )
+    assert broadcasts == [
+        (
+            "shutdown",
+            [
+                "reader-abc@desktop",
+                "interactive-reader-abc@desktop",
+                "news-reader-abc@desktop",
+            ],
+            2,
+        )
+    ]
+
+
+def test_make_stopping_honors_stop_request_file(tmp_path: Path) -> None:
+    parent_dead = False
+    stopping = supervisor.make_stopping(lambda: parent_dead, tmp_path)
+    assert stopping() is False
+
+    stop_file = tmp_path / supervisor.STOP_REQUEST_FILE
+    stop_file.write_text("restart\n", encoding="utf-8")
+    assert stopping() is True
+
+    stop_file.unlink()
+    assert stopping() is False
+
+    parent_dead = True
+    assert stopping() is True
+
+
+def test_start_bundled_ollama_retries_port_and_handles_degraded_failure(
+    tmp_path: Path,
+) -> None:
+    seen_hosts: list[str] = []
+
+    class _Proc:
+        def __init__(self, code: int | None) -> None:
+            self.returncode = code
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def terminate(self) -> None:
+            self.returncode = 1
+
+        def wait(self, timeout: float | None = None) -> int:
+            return self.returncode or 0
+
+    def fake_start(name, args, *, extra=None, private=False):
+        assert name == "ollama"
+        assert private is True
+        assert extra is not None
+        seen_hosts.append(extra["OLLAMA_HOST"])
+        # First attempt simulates port conflict (exits immediately with code 1).
+        return _Proc(1 if len(seen_hosts) == 1 else None)
+
+    used_ports: set[int] = set()
+    port, proc = supervisor.start_bundled_ollama(
+        fake_start,
+        lambda p: f"http://127.0.0.1:{p}" == seen_hosts[-1],
+        lambda: False,
+        tmp_path / "models",
+        used_ports,
+        attempts=3,
+        limit=5,
+    )
+    assert len(seen_hosts) == 2
+    assert seen_hosts[0] != seen_hosts[1]
+    assert port is not None and port in used_ports
+    assert proc is not None and proc.poll() is None
+
+    # All attempts failing returns (None, None) so API can still boot degraded.
+    def always_fail(name, args, *, extra=None, private=False):
+        return _Proc(1)
+
+    fail_port, fail_proc = supervisor.start_bundled_ollama(
+        always_fail,
+        lambda _p: False,
+        lambda: False,
+        tmp_path / "models",
+        used_ports,
+        attempts=2,
+        limit=2,
+    )
+    assert fail_port is None
+    assert fail_proc is None
+
+
+def test_choose_ollama_isolates_store_when_incompatible_system_ollama_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PERSONARADAR_PRIVATE_OLLAMA", raising=False)
+    system_store = tmp_path / "system-ollama"
+    manifest = system_store / "manifests/registry.ollama.ai/openbmb/minicpm5-2b/2b"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("OLLAMA_MODELS", str(system_store))
+    monkeypatch.setattr(supervisor, "system_ollama_models", lambda _h: (False, set()))
+
+    # Incompatible system Ollama running -> must NOT share system_store.
+    monkeypatch.setattr(supervisor, "_is_ollama_running", lambda _h: True)
+    chosen_running = supervisor.choose_ollama(
+        tmp_path / "ws",
+        "openbmb/minicpm5-2b:2b",
+        "openbmb/minicpm-v4.7:1b",
+        host="http://127.0.0.1:11434",
+    )
+    assert chosen_running == tmp_path / "ws" / "models"
+
+    # System Ollama stopped -> reusing on-disk system_store is allowed.
+    monkeypatch.setattr(supervisor, "_is_ollama_running", lambda _h: False)
+    chosen_stopped = supervisor.choose_ollama(
+        tmp_path / "ws",
+        "openbmb/minicpm5-2b:2b",
+        "openbmb/minicpm-v4.7:1b",
+        host="http://127.0.0.1:11434",
+    )
+    assert chosen_stopped == system_store
+
+
+def test_dump_database_honors_stopping_and_cleans_tmp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backup = tmp_path / "before-r1-1.dump"
+    started = []
+
+    class _HangingProc:
+        def __init__(self) -> None:
+            self.returncode: int | None = None
+            self.terminated = False
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def terminate(self) -> None:
+            self.terminated = True
+            self.returncode = 1
+
+        def kill(self) -> None:
+            self.returncode = 9
+
+        def wait(self, timeout: float | None = None) -> int:
+            return self.returncode or 0
+
+    proc = _HangingProc()
+
+    def fake_popen(cmd, **kwargs):
+        started.append((cmd, kwargs.get("env")))
+        return proc
+
+    monkeypatch.setattr(supervisor.subprocess, "Popen", fake_popen)
+    with pytest.raises(InterruptedError):
+        supervisor.dump_database(backup, 5432, "secret", stopping=lambda: True, timeout=5)
+    assert proc.terminated is True
+    assert not backup.exists()
+    assert not backup.with_suffix(".tmp").exists()
+    assert started[0][1]["LC_ALL"] == "C"
+    assert started[0][1]["PGCLIENTENCODING"] == "UTF8"
+
+
+def test_download_file_uses_atomic_part_with_retries_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+    import io
+
+    dist_dir = str(Path(__file__).resolve().parent)
+    if dist_dir not in sys.path:
+        sys.path.insert(0, dist_dir)
+    import prepare_runtime
+
+    payload = b"verified-installer-payload"
+    expected = hashlib.sha256(payload).hexdigest()
+    target = tmp_path / "nested" / "downloads" / "asset.bin"
+    calls = 0
+
+    class _Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self.close()
+
+    def flaky_urlopen(url: str, timeout: int = 0):
+        nonlocal calls
+        calls += 1
+        assert timeout == 15
+        if calls == 1:
+            raise OSError("transient network reset")
+        return _Resp(payload)
+
+    monkeypatch.setattr(prepare_runtime.urllib.request, "urlopen", flaky_urlopen)
+    result = prepare_runtime.download_file(
+        "https://example.invalid/asset.bin", target, expected, timeout=15, attempts=3
+    )
+    assert result == target
+    assert target.read_bytes() == payload
+    assert calls == 2
+    assert not target.with_name(target.name + ".part").exists()
+
+    # Checksum mismatch removes .part and raises ValueError.
+    bad_target = tmp_path / "nested" / "bad.bin"
+    monkeypatch.setattr(
+        prepare_runtime.urllib.request, "urlopen", lambda _u, timeout=0: _Resp(b"corrupt")
+    )
+    with pytest.raises(ValueError, match="Unexpected SHA-256"):
+        prepare_runtime.download_file(
+            "https://example.invalid/bad.bin", bad_target, expected, attempts=1
+        )
+    assert not bad_target.exists()
+    assert not bad_target.with_name(bad_target.name + ".part").exists()
+
+
+def test_packaging_scripts_harden_inputs_downloads_and_utf8_reads() -> None:
+    dist_dir = Path(__file__).resolve().parent
+    if str(dist_dir) not in sys.path:
+        sys.path.insert(0, str(dist_dir))
+    import package_windows
+
+    digest_hex = package_windows.runtime_inputs_digest()
+    assert len(digest_hex) == 64
+
+    pkg_text = (dist_dir / "package_windows.py").read_text(encoding="utf-8")
+    for expected_input in (
+        "prepare_runtime.py",
+        "notices.py",
+        "source-assets.json",
+        "package_windows.py",
+        "frontend/package.json",
+        "frontend/pnpm-lock.yaml",
+        "desktop/src-tauri/Cargo.lock",
+        'download("ollama")',
+    ):
+        assert expected_input in pkg_text
+
+    for filename in ("package_windows.py", "prepare_runtime.py", "notices.py"):
+        text = (dist_dir / filename).read_text(encoding="utf-8")
+        assert "urlretrieve" not in text
+        assert ".read_text()" not in text

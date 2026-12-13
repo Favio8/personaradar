@@ -1,4 +1,4 @@
-use std::{sync::Mutex, time::Duration};
+use std::{collections::VecDeque, sync::Mutex, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -18,6 +18,12 @@ struct Notice {
 }
 
 const POPUP: &str = "delivery-popup";
+const MAX_PENDING_POPUPS: usize = 16;
+const ACK_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(0),
+    Duration::from_secs(1),
+    Duration::from_secs(3),
+];
 
 #[derive(Clone, Serialize)]
 pub struct Popup {
@@ -30,42 +36,180 @@ pub struct Popup {
     notice_ids: Vec<i64>,
     #[serde(skip_serializing)]
     acked: bool,
+    #[serde(skip_serializing)]
+    ack_in_flight: bool,
+    #[serde(skip_serializing)]
+    dismissed: bool,
 }
 
 #[derive(Default)]
-pub struct PopupState(Mutex<Option<Popup>>);
+struct PopupQueue {
+    active: Option<Popup>,
+    pending: VecDeque<Popup>,
+}
+
+impl PopupQueue {
+    fn should_skip_poll(&self) -> bool {
+        !self.pending.is_empty()
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|item| !item.acked && (!item.dismissed || item.ack_in_flight))
+    }
+
+    fn enqueue_or_activate(&mut self, popup: Popup) -> Option<Popup> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|curr| !curr.acked && (!curr.dismissed || curr.ack_in_flight))
+        {
+            let duplicate = self
+                .active
+                .as_ref()
+                .is_some_and(|curr| curr.lease_token == popup.lease_token)
+                || self
+                    .pending
+                    .iter()
+                    .any(|queued| queued.lease_token == popup.lease_token);
+            if !duplicate && self.pending.len() < MAX_PENDING_POPUPS {
+                self.pending.push_back(popup);
+            }
+            return None;
+        }
+        self.active = Some(popup.clone());
+        Some(popup)
+    }
+
+    fn begin_ack(
+        &mut self,
+        expected_token: Option<&str>,
+        dismiss: bool,
+    ) -> (Option<Popup>, Option<Popup>, Option<Popup>) {
+        let mut to_ack = None;
+        let mut next = None;
+        let mut advance = false;
+        if let Some(item) = self.active.as_mut() {
+            let token_matches =
+                expected_token.is_none() || expected_token == Some(item.lease_token.as_str());
+            if token_matches {
+                if dismiss {
+                    item.dismissed = true;
+                }
+                if !item.acked && !item.ack_in_flight {
+                    item.ack_in_flight = true;
+                    to_ack = Some(item.clone());
+                } else if item.acked && item.dismissed {
+                    advance = true;
+                }
+            }
+        }
+        let current = self.active.clone();
+        if advance {
+            if let Some(queued) = self.pending.pop_front() {
+                self.active = Some(queued.clone());
+                next = Some(queued);
+            }
+        }
+        (current, to_ack, next)
+    }
+
+    fn finish_ack(&mut self, lease_token: &str, succeeded: bool) -> Option<Popup> {
+        let mut advance = false;
+        if let Some(item) = self.active.as_mut() {
+            if item.lease_token == lease_token {
+                item.ack_in_flight = false;
+                if succeeded {
+                    item.acked = true;
+                }
+                if item.acked && item.dismissed {
+                    advance = true;
+                }
+            }
+        }
+        if advance {
+            if let Some(queued) = self.pending.pop_front() {
+                self.active = Some(queued.clone());
+                return Some(queued);
+            }
+        }
+        None
+    }
+
+    fn dismiss_by_token(&mut self, lease_token: &str) -> (bool, Option<Popup>) {
+        let mut matched = false;
+        let mut advance = false;
+        if let Some(item) = self.active.as_mut() {
+            if item.lease_token == lease_token {
+                matched = true;
+                item.dismissed = true;
+                if item.acked {
+                    advance = true;
+                }
+            }
+        }
+        let next = if advance {
+            self.pending.pop_front().map(|queued| {
+                self.active = Some(queued.clone());
+                queued
+            })
+        } else {
+            None
+        };
+        (matched, next)
+    }
+
+    fn clear_if_token(&mut self, lease_token: &str) -> Option<Popup> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|item| item.lease_token == lease_token)
+        {
+            self.active = self.pending.pop_front();
+            return self.active.clone();
+        }
+        None
+    }
+}
+
+#[derive(Default)]
+pub struct PopupState(Mutex<PopupQueue>);
 
 fn spawn_acknowledge(app: &AppHandle, popup: &Popup) {
     let target = app.clone();
     let token = popup.lease_token.clone();
     let ids = popup.notice_ids.clone();
     tauri::async_runtime::spawn(async move {
-        if let Ok(client) = reqwest::Client::builder()
+        let succeeded = match reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(6))
             .build()
         {
-            acknowledge(&client, &target, &token, &ids).await;
+            Ok(client) => acknowledge(&client, &target, &token, &ids).await,
+            Err(error) => {
+                eprintln!("无法初始化桌面提醒确认客户端：{error}");
+                false
+            }
+        };
+        let next = target
+            .state::<PopupState>()
+            .0
+            .lock()
+            .ok()
+            .and_then(|mut queue| queue.finish_ack(&token, succeeded));
+        if let Some(queued) = next {
+            present_overlay(&target, queued);
         }
     });
 }
 
-fn mark_and_take_unacked(
+fn begin_ack_for_action(
     app: &AppHandle,
     expected_token: Option<&str>,
-) -> Result<(Option<Popup>, Option<Popup>), String> {
+    dismiss: bool,
+) -> Result<(Option<Popup>, Option<Popup>, Option<Popup>), String> {
     let state = app.state::<PopupState>();
     let mut guard = state.0.lock().map_err(|_| "无法读取提醒")?;
-    let mut to_ack = None;
-    if let Some(item) = guard.as_mut() {
-        let token_matches =
-            expected_token.is_none() || expected_token == Some(item.lease_token.as_str());
-        if token_matches && !item.acked {
-            item.acked = true;
-            to_ack = Some(item.clone());
-        }
-    }
-    Ok((guard.clone(), to_ack))
+    Ok(guard.begin_ack(expected_token, dismiss))
 }
 
 #[tauri::command]
@@ -84,28 +228,38 @@ pub fn desktop_delivery_popup(
             .0
             .lock()
             .map_err(|_| "无法读取提醒")?
+            .active
             .clone(),
         Some("close") => {
             window.hide().map_err(|_| "无法关闭提醒")?;
-            let (payload, to_ack) = mark_and_take_unacked(app, lease_token.as_deref())?;
+            let (payload, to_ack, next) = begin_ack_for_action(app, lease_token.as_deref(), true)?;
             if let Some(popup) = to_ack {
                 spawn_acknowledge(app, &popup);
+            }
+            if let Some(queued) = next {
+                present_overlay(app, queued);
             }
             payload
         }
         Some("open") => {
             window.hide().map_err(|_| "无法关闭提醒")?;
-            let (payload, to_ack) = mark_and_take_unacked(app, lease_token.as_deref())?;
+            let (payload, to_ack, next) = begin_ack_for_action(app, lease_token.as_deref(), true)?;
             if let Some(popup) = to_ack {
                 spawn_acknowledge(app, &popup);
+            }
+            if let Some(queued) = next {
+                present_overlay(app, queued);
             }
             open_inbox(app, payload.as_ref().and_then(|item| item.target));
             payload
         }
         Some("shown") => {
-            let (payload, to_ack) = mark_and_take_unacked(app, lease_token.as_deref())?;
+            let (payload, to_ack, next) = begin_ack_for_action(app, lease_token.as_deref(), false)?;
             if let Some(popup) = to_ack {
                 spawn_acknowledge(app, &popup);
+            }
+            if let Some(queued) = next {
+                present_overlay(app, queued);
             }
             payload
         }
@@ -114,36 +268,96 @@ pub fn desktop_delivery_popup(
     Ok(payload)
 }
 
-async fn acknowledge(client: &reqwest::Client, app: &AppHandle, token: &str, ids: &[i64]) {
+async fn acknowledge_url_with_retry(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    ids: &[i64],
+    retry_delays: &[Duration],
+) -> bool {
     if ids.is_empty() {
-        return;
+        return true;
     }
-    if let Ok(base) = app.state::<super::runtime::Runtime>().api_base() {
-        match client
-            .post(format!("{base}/api/member/radar/delivery/notices/acknowledge"))
-            .json(&serde_json::json!({"lease_token": token, "ids": ids}))
-            .send()
-            .await
-        {
-            Ok(resp) if !resp.status().is_success() => {
-                eprintln!("桌面提醒确认返回异常状态：{}", resp.status());
+    let body = serde_json::json!({"lease_token": token, "ids": ids});
+    for (attempt, delay) in retry_delays.iter().enumerate() {
+        if !delay.is_zero() {
+            tokio::time::sleep(*delay).await;
+        }
+        match client.post(url).json(&body).send().await {
+            Ok(resp) if resp.status().is_success() => return true,
+            Ok(resp) => {
+                let status = resp.status();
+                eprintln!(
+                    "桌面提醒确认返回异常状态（第 {} 次）：{}",
+                    attempt + 1,
+                    status
+                );
+                if status.is_client_error() {
+                    return false;
+                }
             }
             Err(error) => {
-                eprintln!("桌面提醒确认请求失败：{error}");
+                eprintln!("桌面提醒确认请求失败（第 {} 次）：{error}", attempt + 1);
             }
-            _ => {}
+        }
+    }
+    false
+}
+
+async fn acknowledge(client: &reqwest::Client, app: &AppHandle, token: &str, ids: &[i64]) -> bool {
+    if ids.is_empty() {
+        return true;
+    }
+    let Ok(base) = app.state::<super::runtime::Runtime>().api_base() else {
+        eprintln!("桌面提醒确认跳过：本地工作台尚未就绪");
+        return false;
+    };
+    let url = format!("{base}/api/member/radar/delivery/notices/acknowledge");
+    acknowledge_url_with_retry(client, &url, token, ids, &ACK_RETRY_DELAYS).await
+}
+
+fn show_native_fallback(app: &AppHandle, popup: &Popup, reason: &str) {
+    let msg = format!("{reason}，已降级为系统通知");
+    eprintln!("{msg}");
+    app.state::<super::runtime::Runtime>().log_error(&msg);
+    let result = app
+        .notification()
+        .builder()
+        .title(popup.title.as_str())
+        .body(popup.body.as_str())
+        .extra("notice_id", popup.target)
+        .show();
+    if result.is_ok() {
+        if let Ok((_, to_ack, next)) =
+            begin_ack_for_action(app, Some(popup.lease_token.as_str()), true)
+        {
+            if let Some(ack_item) = to_ack {
+                spawn_acknowledge(app, &ack_item);
+            }
+            if let Some(queued) = next {
+                present_overlay(app, queued);
+            }
+        }
+    } else {
+        let err = "桌面提醒降级系统通知也未能提交，消息仍可在工作台查看";
+        eprintln!("{err}");
+        app.state::<super::runtime::Runtime>().log_error(err);
+        let next = app
+            .state::<PopupState>()
+            .0
+            .lock()
+            .ok()
+            .and_then(|mut queue| queue.clear_if_token(&popup.lease_token));
+        if let Some(queued) = next {
+            present_overlay(app, queued);
         }
     }
 }
 
-fn show_overlay(app: &AppHandle, popup: Popup) {
+fn present_overlay(app: &AppHandle, popup: Popup) {
     let token = popup.lease_token.clone();
     let target = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let state = target.state::<PopupState>();
-        if let Ok(mut current) = state.0.lock() {
-            *current = Some(popup);
-        }
         let window = match target.get_webview_window(POPUP) {
             Some(window) => window,
             None => match WebviewWindowBuilder::new(
@@ -162,7 +376,14 @@ fn show_overlay(app: &AppHandle, popup: Popup) {
             .build()
             {
                 Ok(window) => window,
-                Err(_) => return,
+                Err(error) => {
+                    show_native_fallback(
+                        &target,
+                        &popup,
+                        &format!("创建桌面提醒窗口失败：{error}"),
+                    );
+                    return;
+                }
             },
         };
         if let Ok(Some(monitor)) = window.primary_monitor() {
@@ -176,8 +397,14 @@ fn show_overlay(app: &AppHandle, popup: Popup) {
                 let _ = window.set_position(PhysicalPosition::new(x, y));
             }
         }
-        if window.show().is_ok() {
-            let _ = window.eval("window.dispatchEvent(new Event('personaradar-delivery-popup'))");
+        match window.show() {
+            Ok(()) => {
+                let _ =
+                    window.eval("window.dispatchEvent(new Event('personaradar-delivery-popup'))");
+            }
+            Err(error) => {
+                show_native_fallback(&target, &popup, &format!("显示桌面提醒窗口失败：{error}"));
+            }
         }
     });
     let expires = app.clone();
@@ -185,23 +412,46 @@ fn show_overlay(app: &AppHandle, popup: Popup) {
         tokio::time::sleep(Duration::from_secs(9)).await;
         let target = expires.clone();
         let _ = expires.run_on_main_thread(move || {
-            let state = target.state::<PopupState>();
-            let current_token = state
+            let (matched, next) = target
+                .state::<PopupState>()
                 .0
                 .lock()
                 .ok()
-                .and_then(|value| value.as_ref().map(|v| v.lease_token.clone()));
-            if current_token.as_deref() == Some(token.as_str()) {
+                .map(|mut queue| queue.dismiss_by_token(&token))
+                .unwrap_or((false, None));
+            if matched {
                 if let Some(window) = target.get_webview_window(POPUP) {
                     let _ = window.hide();
                 }
+            }
+            if let Some(queued) = next {
+                present_overlay(&target, queued);
             }
         });
     });
 }
 
+fn show_overlay(app: &AppHandle, popup: Popup) {
+    let activated = app
+        .state::<PopupState>()
+        .0
+        .lock()
+        .ok()
+        .and_then(|mut queue| queue.enqueue_or_activate(popup));
+    if let Some(active) = activated {
+        present_overlay(app, active);
+    }
+}
+
 #[tauri::command]
-pub fn desktop_autostart(app: AppHandle, enabled: Option<bool>) -> Result<bool, String> {
+pub fn desktop_autostart(
+    window: WebviewWindow,
+    app: AppHandle,
+    enabled: Option<bool>,
+) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("仅主窗口允许执行此操作".into());
+    }
     let manager = app.autolaunch();
     match enabled {
         Some(true) => manager.enable().map_err(|_| "无法启用登录启动")?,
@@ -220,7 +470,9 @@ pub fn open_inbox(app: &AppHandle, notice_id: Option<i64>) {
             .map(|id| format!("/?notice={id}"))
             .unwrap_or_else(|| "/?inbox=1".into());
         if let Ok(route) = serde_json::to_string(&route) {
-            let _ = window.eval(format!("location.assign({route})"));
+            let _ = window.eval(format!(
+                "(function(r){{var e=new CustomEvent('personaradar-navigate',{{detail:{{route:r}},cancelable:true}});window.dispatchEvent(e);if(!e.defaultPrevented){{location.assign(r);}}}})({route})"
+            ));
         }
     }
 }
@@ -255,6 +507,15 @@ pub fn start(app: &AppHandle) {
         };
         loop {
             tokio::time::sleep(Duration::from_secs(12)).await;
+            let skip_poll = desktop
+                .state::<PopupState>()
+                .0
+                .lock()
+                .map(|queue| queue.should_skip_poll())
+                .unwrap_or(false);
+            if skip_poll {
+                continue;
+            }
             let Ok(base) = desktop.state::<super::runtime::Runtime>().api_base() else {
                 continue;
             };
@@ -295,6 +556,8 @@ pub fn start(app: &AppHandle) {
                             first.body.clone()
                         },
                         acked: false,
+                        ack_in_flight: false,
+                        dismissed: false,
                     },
                 );
                 continue;
@@ -328,7 +591,8 @@ pub fn start(app: &AppHandle) {
                     .is_ok()
                 {
                     if job.kind == "realtime" && realtime_count > 1 {
-                        delivered.extend(jobs.iter().filter(|j| j.kind == "realtime").map(|j| j.id));
+                        delivered
+                            .extend(jobs.iter().filter(|j| j.kind == "realtime").map(|j| j.id));
                     } else {
                         delivered.push(job.id);
                     }
@@ -336,7 +600,139 @@ pub fn start(app: &AppHandle) {
                     eprintln!("桌面提醒未能提交，消息仍可在工作台查看");
                 }
             }
-            acknowledge(&client, &desktop, &token, &delivered).await;
+            let _ = acknowledge(&client, &desktop, &token, &delivered).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn sample_popup(id: i64, token: &str) -> Popup {
+        Popup {
+            id,
+            target: Some(id),
+            title: format!("Title {id}"),
+            body: format!("Body {id}"),
+            lease_token: token.into(),
+            notice_ids: vec![id],
+            acked: false,
+            ack_in_flight: false,
+            dismissed: false,
+        }
+    }
+
+    #[test]
+    fn popup_queue_does_not_overwrite_unacked_overlay_and_tracks_ack_completion() {
+        let mut queue = PopupQueue::default();
+        assert!(!queue.should_skip_poll());
+
+        let first = queue.enqueue_or_activate(sample_popup(1, "tok-1"));
+        assert_eq!(first.as_ref().map(|p| p.id), Some(1));
+        assert!(queue.should_skip_poll());
+
+        // Second overlay must be queued instead of overwriting the unacked active overlay.
+        assert!(queue
+            .enqueue_or_activate(sample_popup(2, "tok-2"))
+            .is_none());
+        assert_eq!(queue.active.as_ref().map(|p| p.id), Some(1));
+        assert_eq!(queue.pending.len(), 1);
+
+        // begin_ack marks in-flight but NOT acked until HTTP 2xx confirms it.
+        let (_, to_ack, next) = queue.begin_ack(Some("tok-1"), false);
+        assert_eq!(to_ack.as_ref().map(|p| p.id), Some(1));
+        assert!(next.is_none());
+        assert!(!queue.active.as_ref().unwrap().acked);
+        assert!(queue.active.as_ref().unwrap().ack_in_flight);
+
+        // Transient failure leaves acked=false and clears ack_in_flight so retry can happen.
+        assert!(queue.finish_ack("tok-1", false).is_none());
+        assert!(!queue.active.as_ref().unwrap().acked);
+        assert!(!queue.active.as_ref().unwrap().ack_in_flight);
+
+        // User closes popup -> triggers retry ack and dismisses.
+        let (_, retry_ack, next_before_2xx) = queue.begin_ack(Some("tok-1"), true);
+        assert_eq!(retry_ack.as_ref().map(|p| p.id), Some(1));
+        assert!(next_before_2xx.is_none());
+
+        // 2xx confirmation marks acked and advances to the queued overlay.
+        let promoted = queue.finish_ack("tok-1", true);
+        assert_eq!(promoted.as_ref().map(|p| p.id), Some(2));
+        assert_eq!(queue.active.as_ref().map(|p| p.id), Some(2));
+        assert!(queue.pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn acknowledge_retries_transient_5xx_and_succeeds_on_2xx() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut count = 0usize;
+            while count < 2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                count += 1;
+                let response = if count == 1 {
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+                };
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+            count
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let url = format!("http://{addr}/api/member/radar/delivery/notices/acknowledge");
+        let ok = acknowledge_url_with_retry(
+            &client,
+            &url,
+            "lease-1",
+            &[101],
+            &[Duration::from_millis(0), Duration::from_millis(20)],
+        )
+        .await;
+        assert!(ok);
+        assert_eq!(server.await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn acknowledge_stops_on_4xx_without_retrying() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf).await;
+            stream
+                .write_all(b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let url = format!("http://{addr}/api/member/radar/delivery/notices/acknowledge");
+        let ok = acknowledge_url_with_retry(
+            &client,
+            &url,
+            "lease-expired",
+            &[101],
+            &[Duration::from_millis(0), Duration::from_millis(20)],
+        )
+        .await;
+        assert!(!ok);
+        server.await.unwrap();
+    }
 }

@@ -1,5 +1,5 @@
-use reqwest::{Client, StatusCode, Url};
 use ed25519_dalek::{Signature, VerifyingKey};
+use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -236,11 +236,55 @@ fn rename_with_retry(src: &Path, dst: &Path) -> Result<(), String> {
 #[cfg(any(windows, test))]
 fn derive_install_dir(relaunch_exe: &Path) -> Option<PathBuf> {
     let app_dir = relaunch_exe.parent()?;
-    if app_dir.file_name().and_then(|n| n.to_str()) == Some("app") {
+    if matches!(
+        app_dir.file_name().and_then(|n| n.to_str()),
+        Some("app" | "app.previous")
+    ) {
         app_dir.parent().map(Path::to_path_buf)
     } else {
         None
     }
+}
+
+#[cfg(any(windows, test))]
+fn resolve_relaunch_exe(current_exe: &Path, install_dir: Option<&Path>) -> PathBuf {
+    install_dir
+        .map(|dir| dir.join("app").join("PersonaRadar.exe"))
+        .unwrap_or_else(|| current_exe.to_path_buf())
+}
+
+#[cfg(any(windows, test))]
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[cfg(any(windows, test))]
+fn encode_powershell_command(script: &str) -> String {
+    let mut utf16le = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        utf16le.extend_from_slice(&unit.to_le_bytes());
+    }
+    base64_encode(&utf16le)
 }
 
 #[cfg(any(windows, test))]
@@ -252,8 +296,8 @@ fn build_windows_update_script(app_pid: u32, supervisor_pid: Option<u32>) -> Str
             "$appPid = {app_pid}\r\n",
             "$supPid = {sup_pid}\r\n",
             "$installer = $env:PR_INSTALLER\r\n",
-            "$relaunch = $env:PR_RELAUNCH\r\n",
             "$installDir = $env:PR_INSTALL_DIR\r\n",
+            "$relaunch = if ($installDir) {{ Join-Path $installDir 'app\\PersonaRadar.exe' }} else {{ $env:PR_RELAUNCH }}\r\n",
             "$logPath = $env:PR_UPDATE_LOG\r\n",
             "$expectedHash = $env:PR_SHA256\r\n",
             "$targetVer = if ($env:PR_TARGET_VERSION) {{ $env:PR_TARGET_VERSION }} else {{ '新版本' }}\r\n",
@@ -278,12 +322,24 @@ fn build_windows_update_script(app_pid: u32, supervisor_pid: Option<u32>) -> Str
             "  return $null\r\n",
             "}}\r\n",
             "function Start-PersonaRadar {{\r\n",
-            "  if ($relaunch -and (Test-Path -LiteralPath $relaunch)) {{\r\n",
+            "  $target = if ($installDir) {{ Join-Path $installDir 'app\\PersonaRadar.exe' }} else {{ $relaunch }}\r\n",
+            "  if ($target -and (Test-Path -LiteralPath $target)) {{\r\n",
+            "    Start-Process -FilePath $target\r\n",
+            "  }} elseif ($relaunch -and (Test-Path -LiteralPath $relaunch)) {{\r\n",
             "    Start-Process -FilePath $relaunch\r\n",
             "  }} else {{\r\n",
             "    $fallback = Join-Path $env:LOCALAPPDATA 'Programs\\PersonaRadar Studio\\app\\PersonaRadar.exe'\r\n",
             "    if (Test-Path -LiteralPath $fallback) {{ Start-Process -FilePath $fallback }}\r\n",
             "  }}\r\n",
+            "}}\r\n",
+            "function Start-InteractiveInstaller {{\r\n",
+            "  try {{\r\n",
+            "    if ($installDir) {{\r\n",
+            "      Start-Process -FilePath $installer -ArgumentList \"/D=$installDir\"\r\n",
+            "    }} else {{\r\n",
+            "      Start-Process -FilePath $installer\r\n",
+            "    }}\r\n",
+            "  }} catch {{}}\r\n",
             "}}\r\n",
             "Write-Log \"Start update handoff appPid=$appPid supPid=$supPid target=$targetVer\"\r\n",
             "$uiOk = $false\r\n",
@@ -309,7 +365,7 @@ fn build_windows_update_script(app_pid: u32, supervisor_pid: Option<u32>) -> Str
             "  $proc = [System.Diagnostics.Process]::Start($psi)\r\n",
             "  $proc.WaitForExit()\r\n",
             "  Write-Log \"Headless silent installer exited code=$($proc.ExitCode)\"\r\n",
-            "  if ($proc.ExitCode -eq 0) {{ Start-PersonaRadar }} else {{ Start-Process -FilePath $installer }}\r\n",
+            "  if ($proc.ExitCode -eq 0) {{ Start-PersonaRadar }} else {{ Start-InteractiveInstaller }}\r\n",
             "  exit 0\r\n",
             "}}\r\n",
             "$form = New-Object System.Windows.Forms.Form\r\n",
@@ -431,7 +487,7 @@ fn build_windows_update_script(app_pid: u32, supervisor_pid: Option<u32>) -> Str
             "          $script:stage = 'failed'\r\n",
             "          Set-Progress 100 '自动安装启动失败，正在打开安装向导…'\r\n",
             "          $hintLbl.Text = \"请在安装向导中完成升级。日志：$logPath\"\r\n",
-            "          try {{ Start-Process -FilePath $installer }} catch {{}}\r\n",
+            "          Start-InteractiveInstaller\r\n",
             "          $script:doneAt = Get-Date\r\n",
             "        }}\r\n",
             "      }}\r\n",
@@ -452,7 +508,7 @@ fn build_windows_update_script(app_pid: u32, supervisor_pid: Option<u32>) -> Str
             "          Write-Log 'Silent upgrade failed; launching interactive installer fallback'\r\n",
             "          Set-Progress 100 \"静默安装未完成（退出码 $exitCode），正在打开安装向导…\"\r\n",
             "          $hintLbl.Text = \"请在弹出的安装向导中继续完成升级。日志：$logPath\"\r\n",
-            "          try {{ Start-Process -FilePath $installer }} catch {{}}\r\n",
+            "          Start-InteractiveInstaller\r\n",
             "          $script:stage = 'failed'\r\n",
             "          $script:doneAt = Get-Date\r\n",
             "        }}\r\n",
@@ -1047,8 +1103,17 @@ pub async fn desktop_check_update(app: tauri::AppHandle) -> Result<UpdateInfo, S
     .await
 }
 
+fn ensure_update_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if matches!(window.label(), "main" | crate::tray_panel::LABEL) {
+        Ok(())
+    } else {
+        Err("仅主窗口允许执行此操作".into())
+    }
+}
+
 #[tauri::command]
-pub fn desktop_open_release_page() -> Result<(), String> {
+pub fn desktop_open_release_page(window: tauri::WebviewWindow) -> Result<(), String> {
+    ensure_update_window(&window)?;
     tauri_plugin_opener::open_url(RELEASE_PAGE, None::<&str>)
         .map_err(|_| "无法打开 GitHub 发布页".into())
 }
@@ -1060,9 +1125,11 @@ pub fn desktop_update_status(state: tauri::State<'_, UpdateManager>) -> UpdatePr
 
 #[tauri::command]
 pub async fn desktop_start_update(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     tag: String,
 ) -> Result<UpdateProgress, String> {
+    ensure_update_window(&window)?;
     let version = stable_version(&tag).ok_or("发布版本格式无效")?;
     let version_str = format_version(version);
     let manager = app.state::<UpdateManager>();
@@ -1122,7 +1189,11 @@ pub async fn desktop_start_update(
 }
 
 #[tauri::command]
-pub fn desktop_cancel_update(state: tauri::State<'_, UpdateManager>) -> UpdateProgress {
+pub fn desktop_cancel_update(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, UpdateManager>,
+) -> Result<UpdateProgress, String> {
+    ensure_update_window(&window)?;
     if let Ok(mut guard) = state.state.lock() {
         if let Some(flag) = guard.cancel.take() {
             flag.store(true, Ordering::SeqCst);
@@ -1136,13 +1207,17 @@ pub fn desktop_cancel_update(state: tauri::State<'_, UpdateManager>) -> UpdatePr
             guard.progress.speed_bps = None;
             guard.progress.error = None;
         }
-        return guard.progress.clone();
+        return Ok(guard.progress.clone());
     }
-    UpdateProgress::default()
+    Ok(UpdateProgress::default())
 }
 
 #[tauri::command]
-pub async fn desktop_install_update(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn desktop_install_update(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    ensure_update_window(&window)?;
     let manager = app.state::<UpdateManager>();
     let staged = {
         let mut guard = manager.state.lock().map_err(|_| "无法读取安装包状态")?;
@@ -1195,20 +1270,18 @@ pub async fn desktop_install_update(app: tauri::AppHandle) -> Result<(), String>
         {
             let app_pid = std::process::id();
             let supervisor_pid = app.state::<crate::runtime::Runtime>().supervisor_pid();
-            let relaunch_exe = std::env::current_exe().map_err(|_| "无法定位当前程序路径")?;
-            let install_dir = derive_install_dir(&relaunch_exe);
+            let current_exe = std::env::current_exe().map_err(|_| "无法定位当前程序路径")?;
+            let install_dir = derive_install_dir(&current_exe);
+            let relaunch_exe = resolve_relaunch_exe(&current_exe, install_dir.as_deref());
             let updates_root = app
                 .path()
                 .app_local_data_dir()
                 .map_err(|_| "无法定位应用数据目录")?
                 .join("updates");
             fs::create_dir_all(&updates_root).map_err(|_| "无法准备更新脚本目录")?;
-            let script_path = updates_root.join("apply-update.ps1");
             let log_path = updates_root.join("apply-update.log");
             let script = build_windows_update_script(app_pid, supervisor_pid);
-            let mut bytes = vec![0xEF, 0xBB, 0xBF];
-            bytes.extend_from_slice(script.as_bytes());
-            fs::write(&script_path, bytes).map_err(|_| "无法写入自动安装脚本")?;
+            let encoded_command = encode_powershell_command(&script);
 
             let mut cmd = Command::new(powershell_executable());
             cmd.args([
@@ -1218,9 +1291,9 @@ pub async fn desktop_install_update(app: tauri::AppHandle) -> Result<(), String>
                 "Hidden",
                 "-ExecutionPolicy",
                 "Bypass",
-                "-File",
+                "-EncodedCommand",
             ])
-            .arg(&script_path)
+            .arg(&encoded_command)
             .env("PR_INSTALLER", &staged.path)
             .env("PR_RELAUNCH", &relaunch_exe)
             .env("PR_UPDATE_LOG", &log_path)
@@ -1240,12 +1313,10 @@ pub async fn desktop_install_update(app: tauri::AppHandle) -> Result<(), String>
                 .spawn()
                 .map_err(|_| "无法启动安装程序，请尝试打开所在目录手动安装")?;
             std::thread::sleep(Duration::from_millis(250));
-            if let Ok(Some(status)) = child.try_wait() {
-                if !status.success() {
-                    return Err(
-                        "自动安装脚本未能启动，请点击「打开安装包目录」手动运行安装程序".into(),
-                    );
-                }
+            if let Ok(Some(_)) = child.try_wait() {
+                return Err(
+                    "自动安装脚本未能启动，请点击「打开安装包目录」手动运行安装程序".into(),
+                );
             }
 
             let exit_handle = app.clone();
@@ -1275,7 +1346,11 @@ pub async fn desktop_install_update(app: tauri::AppHandle) -> Result<(), String>
 }
 
 #[tauri::command]
-pub fn desktop_reveal_update(app: tauri::AppHandle) -> Result<(), String> {
+pub fn desktop_reveal_update(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    ensure_update_window(&window)?;
     let staged = app
         .state::<UpdateManager>()
         .state
@@ -1292,8 +1367,12 @@ pub fn desktop_reveal_update(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn desktop_open_update(app: tauri::AppHandle, tag: String) -> Result<(), String> {
-    desktop_start_update(app, tag).await.map(|_| ())
+pub async fn desktop_open_update(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    tag: String,
+) -> Result<(), String> {
+    desktop_start_update(window, app, tag).await.map(|_| ())
 }
 
 #[cfg(test)]
@@ -1392,7 +1471,11 @@ e656ca0ee70ba2a9394d4b06ee39fdc7e887a9e72e3b7b6913d74f112c38b109\n";
             &other_key
         ));
 
-        assert!(!manifest_signed_by(manifest.as_bytes(), b"", RELEASE_PUBLIC_KEY_HEX));
+        assert!(!manifest_signed_by(
+            manifest.as_bytes(),
+            b"",
+            RELEASE_PUBLIC_KEY_HEX
+        ));
         assert!(!manifest_signed_by(
             manifest.as_bytes(),
             b"zz".repeat(64).as_slice(),
@@ -1406,34 +1489,53 @@ e656ca0ee70ba2a9394d4b06ee39fdc7e887a9e72e3b7b6913d74f112c38b109\n";
     fn windows_handoff_script_parses_and_refuses_a_swapped_installer() {
         let dir = std::env::temp_dir().join(format!("pr-update-script-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("apply-update.ps1");
-        let mut bytes = vec![0xEF, 0xBB, 0xBF];
-        bytes.extend_from_slice(build_windows_update_script(0, None).as_bytes());
-        fs::write(&script, bytes).unwrap();
+        let encoded = encode_powershell_command(&build_windows_update_script(0, None));
         let installer = dir.join("installer.exe");
         fs::write(&installer, b"verified bytes").unwrap();
         let good = format!("{:x}", Sha256::digest(b"verified bytes"));
 
-        // Parse the generated script, then call Lock-Installer from it in isolation.
+        // Decode the UTF-16LE -EncodedCommand payload as PowerShell does, parse it,
+        // and verify Lock-Installer accepts the verified file and rejects a mismatch.
         let probe = format!(
-            "$e=$null; $ast=[System.Management.Automation.Language.Parser]::ParseFile('{}',[ref]$null,[ref]$e); \
+            "$src=[System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($env:PR_TEST_SCRIPT)); \
+             $e=$null; $ast=[System.Management.Automation.Language.Parser]::ParseInput($src,[ref]$null,[ref]$e); \
              if ($e.Count) {{ $e | % {{ $_.Message }}; exit 2 }}; \
              $fn=$ast.FindAll({{ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }}, $true) | ? {{ $_.Name -in 'Lock-Installer','Write-Log' }}; \
              $fn | % {{ . ([scriptblock]::Create($_.Extent.Text)) }}; \
              $installer='{}'; $logPath=$null; \
              $expectedHash='{}'; $s=Lock-Installer; if (-not $s) {{ exit 3 }}; $s.Dispose(); \
              $expectedHash='{}'; if (Lock-Installer) {{ exit 4 }}; exit 0",
-            script.display(),
             installer.display(),
             good,
             "0".repeat(64),
         );
         let status = Command::new(powershell_executable())
-            .args(["-NoProfile", "-NonInteractive", "-Command", &probe])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                &encode_powershell_command(&probe),
+            ])
+            .env("PR_TEST_SCRIPT", &encoded)
             .status()
             .unwrap();
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(status.code(), Some(0));
+    }
+
+    #[test]
+    fn powershell_encoded_command_uses_utf16le_base64_and_fits_command_line_limit() {
+        // "hi" -> UTF-16LE bytes [0x68, 0x00, 0x69, 0x00] -> base64 "aABpAA=="
+        assert_eq!(encode_powershell_command("hi"), "aABpAA==");
+        // "更新" -> U+66F4 (F4 66), U+65B0 (B0 65) -> base64 "9GawZQ=="
+        assert_eq!(encode_powershell_command("更新"), "9GawZQ==");
+        // Verify the full handoff script fits cleanly under Windows' 32,767-char limit.
+        let encoded = encode_powershell_command(&build_windows_update_script(4242, Some(9001)));
+        assert!(
+            encoded.len() < 32_000,
+            "encoded script too long for CreateProcessW: {} chars",
+            encoded.len()
+        );
     }
 
     #[test]
@@ -1452,6 +1554,9 @@ e656ca0ee70ba2a9394d4b06ee39fdc7e887a9e72e3b7b6913d74f112c38b109\n";
         assert!(script.contains("$env:PR_TARGET_VERSION"));
         assert!(script.contains("$env:PR_SHA256"));
         assert!(script.contains("function Lock-Installer"));
+        assert!(script.contains("function Start-InteractiveInstaller"));
+        assert!(script.contains("-ArgumentList \"/D=$installDir\""));
+        assert!(script.contains("Join-Path $installDir 'app\\PersonaRadar.exe'"));
         assert!(script.contains("[System.IO.FileShare]::Read"));
         assert!(script.contains("System.Windows.Forms.ProgressBar"));
         assert!(script.contains("System.Diagnostics.ProcessStartInfo"));
@@ -1462,6 +1567,20 @@ e656ca0ee70ba2a9394d4b06ee39fdc7e887a9e72e3b7b6913d74f112c38b109\n";
         assert_eq!(
             derived.as_deref(),
             Some(Path::new(r"D:\Apps\PersonaRadar Studio"))
+        );
+        let from_previous = derive_install_dir(Path::new(
+            r"D:\Apps\PersonaRadar Studio\app.previous\PersonaRadar.exe",
+        ));
+        assert_eq!(
+            from_previous.as_deref(),
+            Some(Path::new(r"D:\Apps\PersonaRadar Studio"))
+        );
+        assert_eq!(
+            resolve_relaunch_exe(
+                Path::new(r"D:\Apps\PersonaRadar Studio\app.previous\PersonaRadar.exe"),
+                from_previous.as_deref()
+            ),
+            Path::new(r"D:\Apps\PersonaRadar Studio\app\PersonaRadar.exe")
         );
         assert!(derive_install_dir(Path::new(r"D:\Custom\PersonaRadar.exe")).is_none());
     }

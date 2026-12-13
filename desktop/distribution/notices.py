@@ -2,12 +2,12 @@
 
 import hashlib
 import json
+import shutil
 import subprocess
-import urllib.request
 from collections import defaultdict
 from pathlib import Path
 
-from prepare_runtime import BUILD, HERE, ROOT, digest
+from prepare_runtime import BUILD, HERE, ROOT, download_file
 
 
 def write_notices(destination: Path) -> None:
@@ -46,7 +46,7 @@ def write_notices(destination: Path) -> None:
         for dep in manifest.get("dependencies", {}):
             package(dep, path)
 
-    for name in json.loads((front / "package.json").read_text())["dependencies"]:
+    for name in json.loads((front / "package.json").read_text(encoding="utf-8"))["dependencies"]:
         package(name, front)
     metadata = subprocess.check_output(
         [
@@ -72,16 +72,11 @@ def write_notices(destination: Path) -> None:
     with (destination / "desktop-dependencies.txt").open("w", encoding="utf-8") as out:
         for key in sorted(groups, key=lambda k: sorted(groups[k])[0]):
             out.write("\n".join(sorted(groups[key])) + "\n\n" + texts[key] + "\n\n")
-    records = json.loads((HERE / "source-assets.json").read_text())
+    records = json.loads((HERE / "source-assets.json").read_text(encoding="utf-8"))
     sources = destination / "sources"
     sources.mkdir()
-    import shutil
 
     for name, (url, checksum) in records.items():
-        cache = BUILD / "downloads" / (name + "-sources.tar.gz")
-        if not cache.exists() or digest(cache) != checksum:
-            urllib.request.urlretrieve(url, cache)
-        if digest(cache) != checksum:
-            raise ValueError(f"Unexpected {name} source hash")
+        cache = download_file(url, BUILD / "downloads" / (name + "-sources.tar.gz"), checksum)
         shutil.copy2(cache, sources / cache.name)
     shutil.copy2(HERE / "source-assets.json", sources)

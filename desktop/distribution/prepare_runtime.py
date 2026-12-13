@@ -18,7 +18,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BUILD = ROOT / "build" / "windows"
-ASSETS = json.loads((HERE / "runtime-assets.json").read_text())
+ASSETS = json.loads((HERE / "runtime-assets.json").read_text(encoding="utf-8"))
 
 
 def digest(path):
@@ -26,27 +26,48 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def download_file(
+    url: str,
+    target: Path,
+    expected_sha256: str,
+    *,
+    timeout: int = 90,
+    attempts: int = 3,
+    cache_bust: bool = False,
+) -> Path:
+    """Download a verified file atomically via a .part file with retries and timeout."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_file() and digest(target) == expected_sha256:
+        return target
+    tmp = target.with_name(target.name + ".part")
+    for attempt in range(attempts):
+        try:
+            request_url = f"{url}?download={int(time.time())}" if cache_bust else url
+            with (
+                urllib.request.urlopen(request_url, timeout=timeout) as response,
+                tmp.open("wb") as out,
+            ):
+                shutil.copyfileobj(response, out, length=1024 * 1024)
+            if digest(tmp) != expected_sha256:
+                raise ValueError(f"Unexpected SHA-256 for {target.name}")
+            tmp.replace(target)
+            return target
+        except (OSError, ValueError):
+            tmp.unlink(missing_ok=True)
+            if attempt == attempts - 1:
+                raise
+    return target
+
+
 def download(name):
     repo, tag, filename, expected = ASSETS[name]
-    cache = BUILD / "downloads"
-    cache.mkdir(exist_ok=True, parents=True)
-    path = cache / filename
-    if path.is_file() and digest(path) == expected:
-        return path
+    path = BUILD / "downloads" / filename
+    already_cached = path.is_file() and digest(path) == expected
     url = f"https://github.com/{repo}/releases/download/{tag}/{urllib.parse.quote(filename)}"
-    tmp = path.with_suffix(".part")
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(url + f"?download={int(time.time())}", timeout=90) as response, tmp.open("wb") as out:
-                shutil.copyfileobj(response, out, length=1024 * 1024)
-            if digest(tmp) != expected:
-                raise ValueError(f"Unexpected SHA-256 for {filename}")
-            tmp.replace(path)
-            print("Verified", filename, flush=True)
-            return path
-        except (OSError, ValueError):
-            if attempt == 2:
-                raise
+    result = download_file(url, path, expected, timeout=90, attempts=3, cache_bust=True)
+    if not already_cached:
+        print("Verified", filename, flush=True)
+    return result
 
 
 def unpack(name, archive, destination):

@@ -13,8 +13,10 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from ctypes import wintypes
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -24,6 +26,10 @@ HIDDEN = subprocess.CREATE_NO_WINDOW
 PYTHON = ROOT / "python/python.exe"
 PG = ROOT / "postgres/bin"
 LOG = logging.getLogger("desktop")
+
+STOP_REQUEST_FILE = "stop.request"
+RESTART_WINDOW_SECONDS = 600.0
+RESTART_BACKOFF_SECONDS = (2.0, 5.0, 15.0, 30.0, 60.0)
 
 
 def atomic_json(path, value, *, sync=False, fallback_overwrite=False):
@@ -81,6 +87,124 @@ def pg_safe_path(path):
     return raw
 
 
+def pg_bin(name):
+    """Return an ASCII-safe path to a bundled PostgreSQL binary."""
+    return pg_safe_path(PG / name)
+
+
+def _warn_non_ascii_pg_path(pg_cwd, step):
+    if not str(pg_cwd).isascii():
+        LOG.error(
+            "%s failed under non-ASCII workspace path %s and NTFS 8.3 short names appear disabled. "
+            "Enable 8.3 short names on this volume (fsutil 8dot3name) or set PERSONARADAR_WORKSPACE "
+            "to an ASCII path.",
+            step,
+            pg_cwd,
+        )
+
+
+def _is_postgres_pid(pid):
+    """Return True if ``pid`` belongs to a currently running postgres.exe process."""
+    if pid <= 0:
+        return False
+    process_query_limited_info = 0x1000
+    still_active = 259
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.CloseHandle.restype = wintypes.BOOL
+        handle = kernel.OpenProcess(process_query_limited_info, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = wintypes.DWORD(0)
+            if not kernel.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            if exit_code.value != still_active:
+                return False
+            size = wintypes.DWORD(1024)
+            buf = ctypes.create_unicode_buffer(size.value)
+            if not kernel.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return False
+            return Path(buf.value).name.lower() == "postgres.exe"
+        finally:
+            kernel.CloseHandle(handle)
+    except OSError:
+        return False
+
+
+def cleanup_stale_postmaster_pid(cluster):
+    """Unlink a leftover postmaster.pid when no live postgres.exe matches its PID.
+
+    Caller must already hold ``workspace.lock`` exclusively so no sibling supervisor
+    is launching PostgreSQL concurrently.
+    """
+    pid_file = cluster / "postmaster.pid"
+    if not pid_file.is_file():
+        return False
+    try:
+        first_line = pid_file.read_text(encoding="utf-8", errors="ignore").splitlines()[0].strip()
+        pid = int(first_line)
+    except (OSError, IndexError, ValueError):
+        LOG.warning("Removing unreadable or malformed stale postmaster.pid in %s", cluster)
+        pid_file.unlink(missing_ok=True)
+        return True
+    if _is_postgres_pid(pid):
+        LOG.warning("Existing postmaster.pid refers to running postgres.exe (pid=%s); keeping file", pid)
+        return False
+    LOG.warning("Removing stale postmaster.pid (pid=%s is not a running postgres.exe)", pid)
+    pid_file.unlink(missing_ok=True)
+    return True
+
+
+def stop_postgres(cluster, pg_cwd, proc):
+    """Shut down PostgreSQL cleanly via pg_ctl fast -> immediate -> terminate -> kill."""
+    if proc.poll() is not None:
+        return
+    pg_env = os.environ | {"LC_ALL": "C", "PGCLIENTENCODING": "UTF8"}
+    for mode, wait_secs, timeout_secs in (("fast", "35", 40), ("immediate", "10", 15)):
+        if proc.poll() is not None:
+            return
+        try:
+            res = subprocess.run(
+                [pg_bin("pg_ctl.exe"), "stop", "-D", cluster.name, "-m", mode, "-w", "-t", wait_secs],
+                cwd=pg_cwd,
+                env=pg_env,
+                capture_output=True,
+                creationflags=HIDDEN,
+                timeout=timeout_secs,
+            )
+            if res.returncode == 0:
+                with contextlib.suppress(Exception):
+                    proc.wait(timeout=5)
+                if proc.poll() is not None:
+                    return
+                LOG.warning("pg_ctl stop (%s) exited 0 but postgres is still running", mode)
+            else:
+                err = (res.stderr or b"").decode("utf-8", errors="replace").strip()
+                LOG.warning("pg_ctl stop (%s) failed with code %s: %s", mode, res.returncode, err)
+        except Exception as exc:
+            LOG.warning("pg_ctl stop (%s) failed: %s", mode, exc)
+    if proc.poll() is None:
+        LOG.warning("pg_ctl stop did not complete cleanly; terminating postgres")
+        with contextlib.suppress(Exception):
+            proc.terminate()
+            proc.wait(timeout=5)
+    if proc.poll() is None:
+        LOG.warning("postgres did not exit after terminate; killing postgres")
+        with contextlib.suppress(Exception):
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 LAUNCH_FILES_KEPT = 5
 
 
@@ -115,6 +239,34 @@ def signal_ready_file(signal):
             Path(ready_file).touch()
 
         signal.connect(ready, weak=False)
+
+
+def _remove_beat_schedule_files(schedule_path):
+    parent = schedule_path.parent
+    prefix = schedule_path.name
+    for candidate in parent.glob(f"{prefix}*"):
+        with contextlib.suppress(OSError):
+            if candidate.is_file():
+                candidate.unlink()
+
+
+def run_beat(celery_app, schedule_path):
+    """Start Celery beat, removing corrupted schedule DB files once if startup fails."""
+    import dbm
+    import pickle
+
+    dbm_errors = dbm.error if isinstance(dbm.error, tuple) else (dbm.error,)
+    argv = ["beat", "--loglevel=WARNING", "--schedule", str(schedule_path)]
+    try:
+        celery_app.start(argv)
+    except (*dbm_errors, EOFError, pickle.UnpicklingError, OSError) as exc:
+        LOG.warning(
+            "Celery beat schedule %s appears corrupted (%s); resetting and retrying once",
+            schedule_path,
+            exc,
+        )
+        _remove_beat_schedule_files(schedule_path)
+        celery_app.start(argv)
 
 
 def child(role):
@@ -164,9 +316,7 @@ def child(role):
         from app.workers.celery_app import celery_app
 
         signal_ready_file(beat_init)
-        celery_app.start(
-            ["beat", "--loglevel=WARNING", "--schedule", str(Path.cwd() / "beat-schedule")]
-        )
+        run_beat(celery_app, Path.cwd() / "beat-schedule")
     else:
         from celery.signals import worker_ready
 
@@ -238,28 +388,71 @@ def mark_ready(data):
         marker.touch()
 
 
-def dump_database(backup, pg_port, password):
+def _run_interruptible(args, *, stdout=None, env=None, stopping=None, timeout=600):
+    """Run a child command with bounded timeout and cooperative stopping() cancellation."""
+    should_stop = stopping or (lambda: False)
+    cmd = [str(a) for a in args]
+    with tempfile.TemporaryFile() as stderr_file:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr_file,
+            env=env,
+            creationflags=HIDDEN,
+        )
+        deadline = time.monotonic() + timeout
+        while proc.poll() is None:
+            if should_stop():
+                with contextlib.suppress(Exception):
+                    proc.terminate()
+                    proc.wait(timeout=3)
+                if proc.poll() is None:
+                    with contextlib.suppress(Exception):
+                        proc.kill()
+                        proc.wait(timeout=3)
+                raise InterruptedError("主窗口已退出")
+            if time.monotonic() >= deadline:
+                with contextlib.suppress(Exception):
+                    proc.terminate()
+                    proc.wait(timeout=3)
+                if proc.poll() is None:
+                    with contextlib.suppress(Exception):
+                        proc.kill()
+                        proc.wait(timeout=3)
+                stderr_file.seek(0)
+                raise subprocess.TimeoutExpired(cmd, timeout, stderr=stderr_file.read())
+            time.sleep(0.25)
+        stderr_file.seek(0)
+        err_bytes = stderr_file.read()
+        if proc.returncode != 0:
+            raise subprocess.CalledProcessError(proc.returncode, cmd, stderr=err_bytes)
+
+
+def dump_database(backup, pg_port, password, *, stopping=None, timeout=600):
     """Write a pg_dump archive and keep it only after pg_restore can list it."""
     pending = backup.with_suffix(".tmp")
+    pg_env = os.environ | {"PGPASSWORD": password, "LC_ALL": "C", "PGCLIENTENCODING": "UTF8"}
     try:
         with pending.open("xb") as stream:
-            subprocess.run(
-                [PG / "pg_dump.exe", "-Fc", "-h", "127.0.0.1", "-p", str(pg_port),
+            _run_interruptible(
+                [pg_bin("pg_dump.exe"), "-Fc", "-h", "127.0.0.1", "-p", str(pg_port),
                  "-U", "radar", "postgres"],
                 stdout=stream,
-                stderr=subprocess.PIPE,
-                env=os.environ | {"PGPASSWORD": password},
-                creationflags=HIDDEN,
-                check=True,
+                env=pg_env,
+                stopping=stopping,
+                timeout=timeout,
             )
-        subprocess.run(
-            [PG / "pg_restore.exe", "-l", pg_safe_path(pending)],
+        _run_interruptible(
+            [pg_bin("pg_restore.exe"), "-l", pg_safe_path(pending)],
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            creationflags=HIDDEN,
-            check=True,
+            env=pg_env,
+            stopping=stopping,
+            timeout=min(timeout, 180),
         )
         pending.replace(backup)
+    except InterruptedError:
+        raise
     except (OSError, subprocess.SubprocessError) as exc:
         detail = getattr(exc, "stderr", b"") or b""
         LOG.error("Pre-upgrade backup failed: %s", detail.decode(errors="replace")[:4096])
@@ -403,6 +596,133 @@ def wait_for(check, process, stopping, limit=90):
     raise TimeoutError("服务启动超时")
 
 
+def make_stopping(parent_stopping, data):
+    """Return a stopping predicate that also honors data/stop.request."""
+    stop_file = data / STOP_REQUEST_FILE
+    return lambda: bool(parent_stopping()) or stop_file.exists()
+
+
+class ServiceRestartTracker:
+    """Bounded exponential-backoff restart policy within a sliding time window."""
+
+    def __init__(
+        self,
+        *,
+        backoff=RESTART_BACKOFF_SECONDS,
+        window_seconds=RESTART_WINDOW_SECONDS,
+    ):
+        self._backoff = tuple(backoff)
+        self._window = float(window_seconds)
+        self._history: dict[str, list[float]] = {}
+        self._next_retry: dict[str, float] = {}
+        self._exhausted: set[str] = set()
+
+    def record_crash(self, service: str, now: float) -> float | None:
+        cutoff = now - self._window
+        recent = [ts for ts in self._history.get(service, []) if ts >= cutoff]
+        self._history[service] = recent
+        if len(recent) >= len(self._backoff):
+            self._next_retry.pop(service, None)
+            self._exhausted.add(service)
+            return None
+        self._exhausted.discard(service)
+        delay = self._backoff[len(recent)]
+        recent.append(now)
+        self._next_retry[service] = now + delay
+        return delay
+
+    def is_scheduled(self, service: str) -> bool:
+        return service in self._next_retry
+
+    def is_exhausted(self, service: str) -> bool:
+        return service in self._exhausted
+
+    def due_for_restart(self, service: str, now: float) -> bool:
+        retry_at = self._next_retry.get(service)
+        return retry_at is not None and now >= retry_at
+
+    def consume_retry(self, service: str) -> None:
+        self._next_retry.pop(service, None)
+
+
+def broadcast_celery_shutdown(handles, worker_name, *, celery_app=None):
+    """Broadcast Celery shutdown only when at least one worker and Redis are alive."""
+    worker_roles = ("worker", "interactive", "news")
+    if not any(name in handles and handles[name].poll() is None for name in worker_roles):
+        return False
+    redis_proc = handles.get("redis")
+    if redis_proc is None or redis_proc.poll() is not None:
+        LOG.warning("Skipping Celery shutdown broadcast because Redis is no longer running")
+        return False
+    with contextlib.suppress(Exception):
+        if celery_app is None:
+            from app.workers.celery_app import celery_app as app
+
+            celery_app = app
+        celery_app.control.broadcast(
+            "shutdown",
+            destination=[
+                worker_name,
+                "interactive-" + worker_name,
+                "news-" + worker_name,
+            ],
+            timeout=2,
+        )
+        return True
+    return False
+
+
+def start_bundled_ollama(
+    start_fn, ready_fn, stopping, storage, used_ports, *, attempts=3, limit=30
+):
+    """Start bundled ollama.exe with port retry before locking OLLAMA_BASE_URL.
+
+    Returns ``(port, proc)`` on success, or ``(None, None)`` if startup fails
+    so the API can still boot in degraded ``model: "failed"`` mode.
+    """
+    def spawn_ollama(port):
+        managed = f"http://127.0.0.1:{port}"
+        return start_fn(
+            "ollama",
+            [ROOT / "ollama/ollama.exe", "serve"],
+            extra={
+                "OLLAMA_HOST": managed,
+                "OLLAMA_MODELS": str(storage),
+                "OLLAMA_NOPRUNE": "true",
+                "OLLAMA_MAX_LOADED_MODELS": "1",
+                "OLLAMA_NUM_PARALLEL": "1",
+            },
+            private=True,
+        )
+
+    try:
+        port, proc = start_with_port_retry(
+            "ollama",
+            spawn_ollama,
+            ready_fn,
+            stopping,
+            attempts=attempts,
+            limit=limit,
+            exclude=used_ports,
+        )
+        used_ports.add(port)
+        return port, proc
+    except InterruptedError:
+        raise
+    except (RuntimeError, TimeoutError, OSError):
+        LOG.exception("Could not start the bundled model service; continuing in degraded mode")
+        return None, None
+
+
+def _is_ollama_running(host):
+    import httpx
+
+    try:
+        return httpx.get(host + "/api/version", timeout=2, trust_env=False).is_success
+    except httpx.HTTPError:
+        return False
+
+
 def system_ollama_models(host):
     import httpx
     try:
@@ -444,6 +764,11 @@ def model_manifests(storage, models):
 
 
 def choose_ollama(data, text_model, vision_model, *, host):
+    """Select system Ollama (None) or a model store directory for bundled Ollama.
+
+    Bundled Ollama must never point at ``system_storage`` while a system Ollama
+    daemon is running, to avoid concurrent writes/corruption of the shared store.
+    """
     private_storage = data / "models"
     if os.environ.get("PERSONARADAR_PRIVATE_OLLAMA") == "1":
         return private_storage
@@ -457,11 +782,24 @@ def choose_ollama(data, text_model, vision_model, *, host):
     if system_compatible:
         # None means use the running service. Otherwise launch with the better local store.
         return None if coverage(system_models) >= coverage(private_models) else private_storage
+    if _is_ollama_running(host):
+        LOG.warning(
+            "System Ollama is running at %s but incompatible; isolating bundled model store to %s",
+            host,
+            private_storage,
+        )
+        return private_storage
     system_storage = Path(os.environ.get("OLLAMA_MODELS") or Path.home() / ".ollama/models")
     # The system app may be closed even when its models are already on disk.
     if system_storage.is_absolute() and coverage(
         model_manifests(system_storage, names)
     ) > coverage(private_models):
+        LOG.info(
+            "System Ollama is not running at %s; reusing its on-disk model store %s "
+            "with OLLAMA_NOPRUNE=true",
+            host,
+            system_storage,
+        )
         return system_storage
     return private_storage
 
@@ -545,7 +883,8 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
     pg_cwd = pg_safe_path(data)
     os.chdir(data)
     prune_launch_files(data, protect=state)
-    stopping = stopping or process_tree(parent)
+    base_stopping = stopping or process_tree(parent)
+    stopping = make_stopping(base_stopping, data)
     sys.path.insert(0, str(BACKEND))
     config_path = data / "credentials.json"
     if not config_path.exists():
@@ -608,7 +947,6 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
     log_dir = data / "logs"
     log_dir.mkdir(exist_ok=True)
     handles = {}
-    files = []
     timings = {}
     service_markers = {}
     r = None
@@ -623,16 +961,18 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             with contextlib.suppress(OSError):
                 os.replace(path, path.with_suffix(".old.log"))
         stream = path.open("ab")
-        files.append(stream)
-        proc = subprocess.Popen(
-            [str(a) for a in args],
-            stdin=subprocess.DEVNULL,
-            stdout=stream,
-            stderr=stream,
-            cwd=cwd,
-            env=(public_env(os.environ) if private else dict(os.environ)) | (extra or {}),
-            creationflags=HIDDEN,
-        )
+        try:
+            proc = subprocess.Popen(
+                [str(a) for a in args],
+                stdin=subprocess.DEVNULL,
+                stdout=stream,
+                stderr=stream,
+                cwd=cwd,
+                env=(public_env(os.environ) if private else dict(os.environ)) | (extra or {}),
+                creationflags=HIDDEN,
+            )
+        finally:
+            stream.close()
         handles[name] = proc
         return proc
 
@@ -716,26 +1056,30 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             try:
                 # Pass relative directory and password file names with cwd=pg_cwd so
                 # PostgreSQL does not choke on non-ASCII Windows user profile paths.
-                run_step(
-                    "initdb",
-                    [
-                        PG / "initdb.exe",
-                        "-D",
-                        temp.name,
-                        "-U",
-                        "radar",
-                        "--pwfile",
-                        pw.name,
-                        "-A",
-                        "scram-sha-256",
-                        "-E",
-                        "UTF8",
-                        "--no-locale",
-                    ],
-                    120,
-                    extra={"LC_ALL": "C", "PGCLIENTENCODING": "UTF8"},
-                    cwd=pg_cwd,
-                )
+                try:
+                    run_step(
+                        "initdb",
+                        [
+                            pg_bin("initdb.exe"),
+                            "-D",
+                            temp.name,
+                            "-U",
+                            "radar",
+                            "--pwfile",
+                            pw.name,
+                            "-A",
+                            "scram-sha-256",
+                            "-E",
+                            "UTF8",
+                            "--no-locale",
+                        ],
+                        120,
+                        extra={"LC_ALL": "C", "PGCLIENTENCODING": "UTF8"},
+                        cwd=pg_cwd,
+                    )
+                except Exception:
+                    _warn_non_ascii_pg_path(pg_cwd, "initdb")
+                    raise
                 if cluster.exists():
                     # A cluster without PG_VERSION may still hold the user's data after a
                     # partial restore or quarantine. Keep it aside instead of deleting it.
@@ -751,18 +1095,24 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                 if temp.exists():
                     shutil.rmtree(temp, ignore_errors=True)
 
+        cleanup_stale_postmaster_pid(cluster)
+
         def spawn_pg(port):
             return start(
                 "postgres",
-                [PG / "postgres.exe", "-D", cluster.name, "-h", "127.0.0.1", "-p", str(port),
+                [pg_bin("postgres.exe"), "-D", cluster.name, "-h", "127.0.0.1", "-p", str(port),
                  "-c", "timezone=UTC"],
                 cwd=pg_cwd,
                 extra={"LC_ALL": "C", "PGCLIENTENCODING": "UTF8"},
             )
 
-        pg_port, _pg = start_with_port_retry(
-            "postgres", spawn_pg, pg_ready, stopping, exclude=used_ports
-        )
+        try:
+            pg_port, _pg = start_with_port_retry(
+                "postgres", spawn_pg, pg_ready, stopping, exclude=used_ports
+            )
+        except Exception:
+            _warn_non_ascii_pg_path(pg_cwd, "postgres")
+            raise
         used_ports.add(pg_port)
         os.environ["DATABASE_URL"] = (
             f"postgresql+psycopg://radar:{creds['db']}@127.0.0.1:{pg_port}/postgres"
@@ -772,10 +1122,12 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             stage("正在将备份恢复到新资料目录")
             run_step(
                 "restore",
-                [PG / "pg_restore.exe", "--no-owner", "--no-privileges", "--exit-on-error",
+                [pg_bin("pg_restore.exe"), "--no-owner", "--no-privileges", "--exit-on-error",
                  "--single-transaction", "-h", "127.0.0.1", "-p", str(pg_port),
                  "-U", "radar", "-d", "postgres", pg_safe_path(restore_backup)],
-                300, extra={"PGPASSWORD": creds["db"]}, cwd=pg_cwd,
+                300,
+                extra={"PGPASSWORD": creds["db"], "LC_ALL": "C", "PGCLIENTENCODING": "UTF8"},
+                cwd=pg_cwd,
             )
             write_state({"phase": "restored", "detail": "备份恢复成功"}, fatal=True)
             return
@@ -790,9 +1142,14 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             )
             redis_holder["client"] = Redis.from_url(
                 f"redis://:{creds['redis']}@127.0.0.1:{port}/0",
-                socket_connect_timeout=1, socket_timeout=3,
+                socket_connect_timeout=1, socket_timeout=10,
             )
-            return start("redis", [ROOT / "redis/redis-server.exe", "redis.conf"], cwd=broker)
+            return start(
+                "redis",
+                [ROOT / "redis/redis-server.exe", "redis.conf"],
+                cwd=broker,
+                extra={"LC_ALL": "C.UTF-8", "LANG": "C.UTF-8"},
+            )
 
         def redis_ready(_port):
             from redis.exceptions import ConnectionError, TimeoutError
@@ -819,7 +1176,8 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
         from alembic.script import ScriptDirectory
 
         with psycopg.connect(
-            host="127.0.0.1", port=pg_port, dbname="postgres", user="radar", password=creds["db"]
+            host="127.0.0.1", port=pg_port, dbname="postgres", user="radar",
+            password=creds["db"], connect_timeout=5,
         ) as connection:
             exists = connection.execute("SELECT to_regclass('alembic_version')").fetchone()[0]
             revision_row = (
@@ -854,7 +1212,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                 if shutil.disk_usage(backups).free < database_bytes + 32 * 1024**2:
                     raise RuntimeError("备份磁盘空间不足，请清理空间后重新启动。")
                 backup = backups / f"before-{revision}-{time.time_ns()}.dump"
-                dump_database(backup, pg_port, creds["db"])
+                dump_database(backup, pg_port, creds["db"], stopping=stopping)
             prune_backups(backups, keep=BACKUPS_KEPT, protect=backup)
         if revision != head:
             # Large workspaces on slow disks can take minutes. run_step still stops
@@ -864,20 +1222,60 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
         from app.core.config import get_settings
 
         model_config = get_settings()
+        default_ollama_host = os.environ["OLLAMA_BASE_URL"]
         storage = choose_ollama(
             data, model_config.minicpm_text_model, model_config.minicpm_vision_model,
-            host=os.environ["OLLAMA_BASE_URL"],
+            host=default_ollama_host,
         )
+        # Re-check system Ollama right before spawning against a shared system store.
+        if storage is not None and storage != data / "models":
+            sys_compat, _ = system_ollama_models(default_ollama_host)
+            if sys_compat:
+                LOG.info(
+                    "System Ollama became available at %s before bundled startup; "
+                    "using system service instead of shared store %s",
+                    default_ollama_host,
+                    storage,
+                )
+                storage = None
+            elif _is_ollama_running(default_ollama_host):
+                LOG.warning(
+                    "Incompatible system Ollama detected at %s before bundled startup; "
+                    "isolating bundled model store to %s",
+                    default_ollama_host,
+                    data / "models",
+                )
+                storage = data / "models"
+
+        managed = None
         if storage is not None:
-            port = ports(1, exclude=used_ports)[0]
-            used_ports.add(port)
-            managed = f"http://127.0.0.1:{port}"
-            os.environ["OLLAMA_BASE_URL"] = managed
+            ollama_port, _ollama_proc = start_bundled_ollama(
+                start,
+                lambda p: url_ok(f"http://127.0.0.1:{p}/api/version"),
+                stopping,
+                storage,
+                used_ports,
+                attempts=3,
+                limit=30,
+            )
             os.environ["PERSONARADAR_MODEL_ENGINE"] = "bundled"
             os.environ["PERSONARADAR_MODEL_STORAGE"] = str(storage)
+            if ollama_port is not None:
+                managed = f"http://127.0.0.1:{ollama_port}"
+                os.environ["OLLAMA_BASE_URL"] = managed
+                initial_model_status = "ready"
+                checkpoint("model_ready")
+            else:
+                handles.pop("ollama", None)
+                fallback_port = ports(1, exclude=used_ports)[0]
+                used_ports.add(fallback_port)
+                managed = f"http://127.0.0.1:{fallback_port}"
+                os.environ["OLLAMA_BASE_URL"] = managed
+                initial_model_status = "failed"
         else:
             os.environ["PERSONARADAR_MODEL_ENGINE"] = "system"
             os.environ.pop("PERSONARADAR_MODEL_STORAGE", None)
+            initial_model_status = "ready"
         os.environ["PERSONARADAR_MODEL_HOST"] = os.environ["OLLAMA_BASE_URL"]
         stage("正在连接论文工作台")
 
@@ -900,8 +1298,11 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
         mark_ready(data)
 
         roles = ("worker", "interactive", "news")
-        services = dict.fromkeys((*roles, "model", "beat"), "starting")
+        services = dict.fromkeys((*roles, "beat"), "starting")
+        services["model"] = initial_model_status
         service_deadlines = {}
+        restart_tracker = ServiceRestartTracker()
+        beat_launched = False
 
         def start_background(role):
             try:
@@ -913,6 +1314,18 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             except OSError:
                 LOG.exception("Could not start %s", role)
                 services[role] = "failed"
+
+        def restart_bundled_ollama():
+            try:
+                start("ollama", [ROOT / "ollama/ollama.exe", "serve"], extra={
+                    "OLLAMA_HOST": managed, "OLLAMA_MODELS": str(storage), "OLLAMA_NOPRUNE": "true",
+                    "OLLAMA_MAX_LOADED_MODELS": "1", "OLLAMA_NUM_PARALLEL": "1",
+                }, private=True)
+                services["model"] = "starting"
+                service_deadlines["model"] = time.monotonic() + 60
+            except OSError:
+                LOG.exception("Could not restart the bundled model service")
+                services["model"] = "failed"
 
         def publish():
             background = "starting" if "starting" in services.values() else (
@@ -932,18 +1345,6 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             })
 
         publish()
-        if storage is None:
-            services["model"] = "ready"
-        else:
-            try:
-                start("ollama", [ROOT / "ollama/ollama.exe", "serve"], extra={
-                    "OLLAMA_HOST": managed, "OLLAMA_MODELS": str(storage), "OLLAMA_NOPRUNE": "true",
-                    "OLLAMA_MAX_LOADED_MODELS": "1", "OLLAMA_NUM_PARALLEL": "1",
-                }, private=True)
-                service_deadlines["model"] = time.monotonic() + 150
-            except OSError:
-                LOG.exception("Could not start the bundled model service")
-                services["model"] = "failed"
 
         recovered = False
         try:
@@ -966,11 +1367,42 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                 if handles[name].poll() is not None:
                     raise RuntimeError(f"{name} 已停止，请重新启动工作台")
             previous = services.copy()
+            now = time.monotonic()
             for service in (*roles, "model", "beat"):
-                proc = handles.get("ollama" if service == "model" else service)
-                if proc and proc.poll() is not None:
+                proc_key = "ollama" if service == "model" else service
+                proc = handles.get(proc_key)
+                if proc is not None and proc.poll() is not None:
+                    code = proc.returncode
+                    handles.pop(proc_key, None)
                     services[service] = "failed"
-                elif proc and services[service] in ("starting", "failed"):
+                    if service != "model" or (storage is not None and managed is not None):
+                        delay = restart_tracker.record_crash(service, now)
+                        if delay is not None:
+                            LOG.warning(
+                                "Background service %s exited (code=%s); scheduling restart in %.1fs",
+                                service,
+                                code,
+                                delay,
+                            )
+                        else:
+                            LOG.error(
+                                "Background service %s exited (code=%s) and exceeded max restarts "
+                                "(%d in %.0fs); leaving service failed",
+                                service,
+                                code,
+                                len(RESTART_BACKOFF_SECONDS),
+                                RESTART_WINDOW_SECONDS,
+                            )
+                elif proc is None and restart_tracker.due_for_restart(service, now) and not stopping():
+                    restart_tracker.consume_retry(service)
+                    if service == "model":
+                        LOG.info("Restarting bundled model service on %s", managed)
+                        restart_bundled_ollama()
+                    else:
+                        LOG.info("Restarting background service %s", service)
+                        services[service] = "starting"
+                        start_background(service)
+                elif proc is not None and services[service] in ("starting", "failed"):
                     if service == "model":
                         available = url_ok(os.environ["OLLAMA_BASE_URL"] + "/api/version")
                     else:
@@ -978,12 +1410,17 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                         available = marker is not None and marker.is_file()
                     if available:
                         services[service] = "ready"
-                        checkpoint(service + "_ready")
-                    elif time.monotonic() >= service_deadlines[service]:
+                        if (service + "_ready") not in timings:
+                            checkpoint(service + "_ready")
+                    elif now >= service_deadlines.get(service, 0):
                         services[service] = "failed"
 
-            if ("beat" not in handles and services["beat"] == "starting"
-                and all(services[role] != "starting" for role in roles)):
+            if (
+                not beat_launched
+                and services["beat"] == "starting"
+                and all(services[role] != "starting" for role in roles)
+            ):
+                beat_launched = True
                 if any(services[role] == "ready" for role in roles):
                     start_background("beat")
                 else:
@@ -998,17 +1435,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             time.sleep(0.6)
     finally:
         worker_roles = ("worker", "interactive", "news")
-        if any(name in handles and handles[name].poll() is None for name in worker_roles):
-            with contextlib.suppress(Exception):
-                from app.workers.celery_app import celery_app
-
-                celery_app.control.broadcast(
-                    "shutdown", destination=[
-                        os.environ["PERSONARADAR_WORKER"],
-                        "interactive-" + os.environ["PERSONARADAR_WORKER"],
-                        "news-" + os.environ["PERSONARADAR_WORKER"],
-                    ]
-                )
+        if broadcast_celery_shutdown(handles, os.environ["PERSONARADAR_WORKER"]):
             grace = time.monotonic() + 8
             while time.monotonic() < grace and any(
                 name in handles and handles[name].poll() is None for name in worker_roles
@@ -1036,35 +1463,22 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             with contextlib.suppress(Exception):
                 r.shutdown(nosave=True)
             with contextlib.suppress(Exception):
-                handles["redis"].wait(timeout=3)
+                handles["redis"].wait(timeout=10)
             if handles["redis"].poll() is None:
                 with contextlib.suppress(Exception):
                     handles["redis"].terminate()
                     handles["redis"].wait(timeout=3)
 
         if "postgres" in handles and handles["postgres"].poll() is None:
-            try:
-                subprocess.run(
-                    [PG / "pg_ctl.exe", "stop", "-D", cluster.name, "-m", "fast", "-w", "-t", "20"],
-                    cwd=pg_cwd,
-                    capture_output=True,
-                    creationflags=HIDDEN,
-                    timeout=25,
-                )
-            except Exception:
-                LOG.warning("pg_ctl stop did not complete cleanly; terminating postgres")
-                with contextlib.suppress(Exception):
-                    handles["postgres"].terminate()
-                    handles["postgres"].wait(timeout=5)
+            stop_postgres(cluster, pg_cwd, handles["postgres"])
 
-        for stream in files:
-            with contextlib.suppress(Exception):
-                stream.close()
         with contextlib.suppress(Exception):
             http.close()
         for marker in service_markers.values():
             with contextlib.suppress(Exception):
                 marker.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            (data / STOP_REQUEST_FILE).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
@@ -1087,26 +1501,30 @@ if __name__ == "__main__":
                 parser.error("恢复状态文件必须位于新资料目录内")
         args.data.mkdir(parents=True, exist_ok=True)
         (args.data/"logs").mkdir(exist_ok=True)
-        logging.basicConfig(
-            filename=args.data / "logs/startup.log", level=logging.INFO, encoding="utf-8"
+        log_handler = RotatingFileHandler(
+            args.data / "logs/startup.log",
+            maxBytes=5_000_000,
+            backupCount=2,
+            encoding="utf-8",
         )
+        logging.basicConfig(handlers=[log_handler], level=logging.INFO)
         logging.getLogger("httpx").setLevel(logging.WARNING)
         # Held until this process exits, including on a crash. The installer and
         # uninstaller wait for it so they never replace runtime files still in use.
         supervisor_mutex = hold_supervisor_mutex()
         try:
-            stopping = process_tree(args.parent)
+            stopping = make_stopping(process_tree(args.parent), args.data.resolve())
             with (args.data / "workspace.lock").open("a+b") as lock:
                 lock.seek(0)
                 # Allow the previous supervisor time to finish a graceful shutdown.
-                for attempt in range(80):
+                for attempt in range(180):
                     if stopping():
                         sys.exit(0)
                     try:
                         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
                         break
                     except OSError:
-                        if attempt == 79:
+                        if attempt == 179:
                             raise RuntimeError("此资料库仍被另一个工作台使用")
                         time.sleep(0.5)
                 supervise(

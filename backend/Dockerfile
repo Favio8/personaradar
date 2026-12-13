@@ -25,9 +25,9 @@ COPY --chown=appuser:appuser backend/app ./app
 COPY --chown=appuser:appuser backend/scripts ./scripts
 
 RUN install -d -m 0700 -o appuser -g appuser /app/data/workspace_settings \
-    && mkdir -p /app/data/topic_knowledge /app/data/paper_reviews /app/data/support \
-    && chown -R appuser:appuser /app/data/topic_knowledge /app/data/paper_reviews /app/data/support \
-    && chown appuser:appuser /app
+    && mkdir -p /app/data/topic_knowledge /app/data/paper_reviews /app/data/support /app/data/research_directions /app/data/lab_directions \
+    && chown -R appuser:appuser /app/data/topic_knowledge /app/data/paper_reviews /app/data/support /app/data/research_directions /app/data/lab_directions \
+    && chown appuser:appuser /app /app/data
 
 USER appuser
 

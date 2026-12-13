@@ -2,5 +2,5 @@
   "identifier": "delivery-popup",
   "description": "PersonaRadar notification popup",
   "windows": ["delivery-popup"],
-  "permissions": ["core:default"]
+  "permissions": ["core:event:default"]
 }

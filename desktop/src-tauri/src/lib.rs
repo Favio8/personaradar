@@ -15,6 +15,9 @@ const BACKEND: &str = "http://127.0.0.1:8000";
 
 #[tauri::command]
 fn desktop_window_action(window: tauri::WebviewWindow, action: &str) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("仅主窗口允许执行此操作".into());
+    }
     let result = match action {
         "drag" => window.start_dragging(),
         "minimize" => window.minimize(),
@@ -30,9 +33,13 @@ fn desktop_window_action(window: tauri::WebviewWindow, action: &str) -> Result<b
 
 #[tauri::command]
 async fn probe_local_services(
+    window: tauri::WebviewWindow,
     backend_url: String,
     app: AppHandle,
-) -> services::LocalServicesStatus {
+) -> Result<services::LocalServicesStatus, String> {
+    if window.label() != "main" {
+        return Err("仅主窗口允许执行此操作".into());
+    }
     let status = app.state::<runtime::Runtime>().status();
     let model_url = status["model_host"]
         .as_str()
@@ -41,16 +48,17 @@ async fn probe_local_services(
         } else {
             "http://127.0.0.1:11434"
         });
+    let validated_backend;
     let base = if cfg!(feature = "standalone") {
         status["base"].as_str().unwrap_or("")
     } else {
-        &backend_url
+        validated_backend = services::validate_loopback_url(&backend_url)?;
+        &validated_backend
     };
-    services::check_local_services(base, model_url, "http://127.0.0.1:23119").await
+    Ok(services::check_local_services(base, model_url, "http://127.0.0.1:23119").await)
 }
 
-#[tauri::command]
-async fn trigger_quick_scan(app: AppHandle) -> Result<String, String> {
+pub(crate) async fn trigger_quick_scan_inner(app: AppHandle) -> Result<String, String> {
     let runtime = app.state::<runtime::Runtime>();
     if let Some(state) = runtime.status()["services"]["worker"].as_str() {
         match state {
@@ -61,6 +69,17 @@ async fn trigger_quick_scan(app: AppHandle) -> Result<String, String> {
     }
     let base = runtime.api_base()?;
     services::trigger_scan(&base).await
+}
+
+#[tauri::command]
+async fn trigger_quick_scan(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<String, String> {
+    if !matches!(window.label(), "main" | tray_panel::LABEL) {
+        return Err("仅主窗口允许执行此操作".into());
+    }
+    trigger_quick_scan_inner(app).await
 }
 
 fn open_main(app: &AppHandle) {
@@ -85,7 +104,8 @@ pub fn run() -> tauri::Result<()> {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--autostart"]),
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--autostart"]),
         ))
         .invoke_handler(tauri::generate_handler![
             runtime::desktop_runtime,
@@ -112,8 +132,10 @@ pub fn run() -> tauri::Result<()> {
             app.manage(runtime);
             let handle = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
-                if let Err(error) = handle.state::<runtime::Runtime>().start() {
+                let runtime = handle.state::<runtime::Runtime>();
+                if let Err(error) = runtime.start() {
                     eprintln!("{error}");
+                    runtime.log_error(&error);
                 }
             });
             app.manage(updates::UpdateManager::default());

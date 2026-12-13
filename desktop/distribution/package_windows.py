@@ -6,12 +6,11 @@ import os
 import shutil
 import struct
 import subprocess
-import urllib.request
 import zipfile
 from pathlib import Path
 
 from notices import write_notices
-from prepare_runtime import BUILD, HERE, ROOT, digest, prepare
+from prepare_runtime import BUILD, HERE, ROOT, digest, download, download_file, prepare
 
 WEBVIEW_URL = (
     "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/"
@@ -29,9 +28,20 @@ def runtime_inputs_digest():
     import hashlib
 
     files = [
-        HERE / "supervisor.py", HERE / "runtime-assets.json", HERE / "README.zh.md",
-        HERE / "THIRD-PARTY.md", HERE / "DISTRIBUTION.zh.md",
-        ROOT / "backend/alembic.ini", ROOT / "backend/uv.lock",
+        HERE / "supervisor.py",
+        HERE / "runtime-assets.json",
+        HERE / "source-assets.json",
+        HERE / "prepare_runtime.py",
+        HERE / "notices.py",
+        HERE / "package_windows.py",
+        HERE / "README.zh.md",
+        HERE / "THIRD-PARTY.md",
+        HERE / "DISTRIBUTION.zh.md",
+        ROOT / "backend/alembic.ini",
+        ROOT / "backend/uv.lock",
+        ROOT / "frontend/package.json",
+        ROOT / "frontend/pnpm-lock.yaml",
+        ROOT / "desktop/src-tauri/Cargo.lock",
     ]
     for folder in ("backend/app", "backend/alembic", "desktop/distribution/notices"):
         files += [
@@ -51,7 +61,7 @@ INPUTS_RECORD = BUILD / "runtime.inputs"
 
 def reusable_runtime():
     path = BUILD / "runtime.zip"
-    recorded = INPUTS_RECORD.read_text("ascii").strip() if INPUTS_RECORD.is_file() else ""
+    recorded = INPUTS_RECORD.read_text(encoding="utf-8").strip() if INPUTS_RECORD.is_file() else ""
     if not path.is_file() or recorded != runtime_inputs_digest():
         raise SystemExit(
             "runtime.zip is missing or was built from different backend or supervisor "
@@ -65,13 +75,14 @@ def archive():
     stage = Path((BUILD / "payload-path.txt").read_text(encoding="utf-8"))
     shutil.copytree(HERE / "notices", stage / "notices")
     write_notices(stage / "notices")
-    shutil.copy2(HERE / "README.zh.md", stage / "使用说明.md")
+    shutil.copy2(HERE / "README.zh.md", stage / "README-zh.md")
     shutil.copy2(HERE / "THIRD-PARTY.md", stage / "THIRD-PARTY.md")
-    shutil.copy2(HERE / "DISTRIBUTION.zh.md", stage / "分发说明.md")
+    shutil.copy2(HERE / "DISTRIBUTION.zh.md", stage / "DISTRIBUTION-zh.md")
     # PostgreSQL and some Python extension modules import the Microsoft CRT.
     # Install it app-local so a machine without Visual Studio or an admin-
     # installed redist can load exactly the same binaries as the build machine.
-    with zipfile.ZipFile(BUILD / "downloads/ollama-windows-amd64.zip") as upstream:
+    ollama_archive = download("ollama")
+    with zipfile.ZipFile(ollama_archive) as upstream:
         for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
             content = upstream.read("lib/ollama/cuda_v12/" + name)
             for directory in ("runtime/python", "runtime/postgres/bin"):
@@ -89,7 +100,7 @@ def archive():
     path = BUILD / "runtime.zip"
     tmp = BUILD / "runtime.in-progress.zip"
     inputs = runtime_inputs_digest()
-    entries = ("runtime", "notices", "使用说明.md", "分发说明.md", "THIRD-PARTY.md")
+    entries = ("runtime", "notices", "README-zh.md", "DISTRIBUTION-zh.md", "THIRD-PARTY.md")
     excluded_prefixes = ("runtime/python/Scripts", "runtime/python/Lib/test")
     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
         for entry in entries:
@@ -185,14 +196,14 @@ def pe_imported_dlls(executable: Path) -> set[str]:
 
 
 def installer(payload, executable):
-    version = json.loads((HERE / "tauri.release.json").read_text())["version"]
+    version = json.loads((HERE / "tauri.release.json").read_text(encoding="utf-8"))["version"]
     output = ROOT / "dist/windows" / f"PersonaRadar-{version}-Windows-x64-Setup.exe"
     output.parent.mkdir(parents=True, exist_ok=True)
-    webview = BUILD / "downloads/MicrosoftEdgeWebview2Setup.exe"
-    if not webview.exists() or digest(webview) != WEBVIEW_HASH:
-        urllib.request.urlretrieve(WEBVIEW_URL, webview)
-    if digest(webview) != WEBVIEW_HASH:
-        raise ValueError("WebView2 bootstrapper checksum mismatch")
+    webview = download_file(
+        WEBVIEW_URL,
+        BUILD / "downloads/MicrosoftEdgeWebview2Setup.exe",
+        WEBVIEW_HASH,
+    )
     nsis = shutil.which("makensis.exe")
     if not nsis:
         for path in (

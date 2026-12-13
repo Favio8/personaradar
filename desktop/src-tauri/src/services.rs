@@ -1,4 +1,4 @@
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Client, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -30,7 +30,30 @@ pub struct LocalServicesStatus {
 }
 
 fn client(timeout: Duration) -> Result<Client, reqwest::Error> {
-    Client::builder().no_proxy().timeout(timeout).build()
+    Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .build()
+}
+
+pub fn validate_loopback_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let parsed = Url::parse(trimmed).map_err(|_| "本机服务地址格式无效".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("仅允许检测 http 或 https 本机回环地址".into());
+    }
+    let host = parsed
+        .host_str()
+        .map(|h| h.trim_start_matches('[').trim_end_matches(']'))
+        .unwrap_or("");
+    if !(host == "127.0.0.1" || host == "::1" || host.eq_ignore_ascii_case("localhost")) {
+        return Err("仅允许检测本机回环地址（127.0.0.1 / localhost / ::1）".into());
+    }
+    Ok(trimmed.trim_end_matches('/').to_owned())
 }
 
 fn request_error(error: &reqwest::Error) -> String {
@@ -275,5 +298,49 @@ pub(crate) mod tests {
         assert!(error.contains("409") && error.contains("已有扫描"));
         let api = serve(request, "202 Accepted", "", "{}").await;
         assert!(trigger_scan(&api).await.unwrap_err().contains("响应无效"));
+    }
+
+    #[test]
+    fn validates_only_loopback_http_and_https_urls() {
+        assert_eq!(
+            validate_loopback_url("http://127.0.0.1:8000/").unwrap(),
+            "http://127.0.0.1:8000"
+        );
+        assert_eq!(
+            validate_loopback_url("https://localhost:8443").unwrap(),
+            "https://localhost:8443"
+        );
+        assert_eq!(
+            validate_loopback_url("http://[::1]:8000/").unwrap(),
+            "http://[::1]:8000"
+        );
+        for bad in [
+            "",
+            "http://example.com",
+            "http://169.254.169.254/latest/meta-data",
+            "http://192.168.1.10:8000",
+            "file:///etc/passwd",
+            "http://user:pass@127.0.0.1:8000",
+        ] {
+            assert!(
+                validate_loopback_url(bad).is_err(),
+                "expected error for {bad}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn local_service_probe_does_not_follow_redirects() {
+        let api = serve(
+            "GET /health",
+            "302 Found",
+            "Location: http://example.com/\r\n",
+            "",
+        )
+        .await;
+        let ai = serve("GET /api/tags", "200 OK", "", r#"{"models":[]}"#).await;
+        let library = serve("GET /api/", "200 OK", "", "").await;
+        let result = check_local_services(&api, &ai, &library).await;
+        assert!(!result.backend.ok && result.backend.detail.contains("302"));
     }
 }

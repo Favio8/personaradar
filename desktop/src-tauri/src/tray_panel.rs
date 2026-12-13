@@ -80,7 +80,7 @@ pub async fn desktop_tray_action(window: WebviewWindow, action: String) -> Resul
             super::delivery::open_inbox(app, None);
         }
         "scan" => {
-            super::trigger_quick_scan(app.clone()).await?;
+            super::trigger_quick_scan_inner(app.clone()).await?;
         }
         "hide" => window.hide().map_err(|e| e.to_string())?,
         "quit" => app.exit(0),
