@@ -24,7 +24,10 @@ from app.services.pdf_table_evidence import (
     salient_table_cell_targets,
     table_crop,
 )
-from app.services.profile_learning import build_context_keywords
+from app.services.profile_learning import (
+    build_context_keywords,
+    build_inferred_negative_topics,
+)
 from app.services.recommendation_text import (
     ensure_paper_summary,
     sanitize_core_method,
@@ -105,12 +108,12 @@ def inspect_visual_evidence(
             crop, target = located
         else:
             crop = table_crop(pdf_bytes, selected[0], requested_table)
-    images: list[str]
+    pairs: list[tuple[int, str]]
     if crop is not None:
         image_kwargs: dict[str, Any] = {"crop": crop}
         if target:
             image_kwargs["min_side"] = 96
-        images = paper_documents.page_images(pdf_bytes, selected, **image_kwargs)
+        pairs = paper_documents.page_image_pairs(pdf_bytes, selected, **image_kwargs)
     else:
         # When no specific table was requested, locate salient visible data cells on
         # detected table pages (prioritizing Ours + same-column Baseline pair) so small
@@ -162,21 +165,28 @@ def inspect_visual_evidence(
                 )
                 if page_hits and not same_table_metric_pair:
                     continue
-                rendered = paper_documents.page_images(
+                rendered_pairs = paper_documents.page_image_pairs(
                     pdf_bytes, [page], max_side=480, crop=cell_crop, min_side=96
                 )
-                if not rendered:
+                if not rendered_pairs:
                     continue
                 attempts += 1
-                raw_reply = VisualInspection.model_validate(
-                    llm.inspect_paper_visuals(
-                        paper_title=paper.title,
-                        source_id=source_id,
-                        pages=[page],
-                        images=rendered,
-                        target=cell_target,
+                try:
+                    raw_reply = VisualInspection.model_validate(
+                        llm.inspect_paper_visuals(
+                            paper_title=paper.title,
+                            source_id=source_id,
+                            pages=[p for p, _ in rendered_pairs],
+                            images=[img for _, img in rendered_pairs],
+                            target=cell_target,
+                        )
                     )
-                )
+                except ValueError:
+                    continue
+                except LlmUnavailableError:
+                    if confirmed_cells:
+                        break
+                    raise
                 model = llm.last_call_metadata.get("model") or llm.model_in_use(vision=True)
                 page_items = [
                     item
@@ -202,19 +212,23 @@ def inspect_visual_evidence(
             page: page_table_crops(pdf_bytes, page) for page in selected
         }
         if any(detected.values()):
-            images = []
+            pairs = []
             for page in selected:
                 crops = detected.get(page) or []
                 if crops:
-                    rendered = paper_documents.page_images(
+                    rendered = paper_documents.page_image_pairs(
                         pdf_bytes, [page], max_side=1600, crop=crops[0][1], min_side=360
                     )
                 else:
-                    rendered = paper_documents.page_images(pdf_bytes, [page])
+                    rendered = paper_documents.page_image_pairs(pdf_bytes, [page])
                 if rendered:
-                    images.append(rendered[0])
+                    pairs.extend(rendered)
         else:
-            images = paper_documents.page_images(pdf_bytes, selected)
+            pairs = paper_documents.page_image_pairs(pdf_bytes, selected)
+    if not pairs:
+        return [], "未能渲染可核查的 PDF 图表页。", None
+    rendered_pages = [page for page, _ in pairs]
+    images = [image for _, image in pairs]
     visual_kwargs: dict[str, Any] = {}
     if focus:
         visual_kwargs["focus"] = focus
@@ -224,13 +238,15 @@ def inspect_visual_evidence(
         llm.inspect_paper_visuals(
             paper_title=paper.title,
             source_id=source_id,
-            pages=selected,
+            pages=rendered_pages,
             images=images,
             **visual_kwargs,
         )
     )
     items = [
-        item for item in result.evidence if item.source_id == source_id and item.page in selected
+        item
+        for item in result.evidence
+        if item.source_id == source_id and item.page in rendered_pages
     ]
     model = llm.last_call_metadata.get("model") or llm.model_in_use(vision=True)
     if not items or not result.sufficient:
@@ -267,15 +283,21 @@ def inspect_with_followup(
 
     overview: dict[str, Any] = {"stage": "overview", "pages": selected}
     trace.append(overview)
-    thumbs = paper_documents.page_images(pdf_bytes, selected, max_side=640)
+    thumb_pairs = paper_documents.page_image_pairs(pdf_bytes, selected, max_side=640)
+    if not thumb_pairs:
+        overview.update(outcome="render_failed", reason="未能渲染可核查的 PDF 图表页。")
+        return [], "未能渲染可核查的 PDF 图表页。", None
+    rendered_pages = [page for page, _ in thumb_pairs]
+    thumbs = [image for _, image in thumb_pairs]
+    overview["pages"] = rendered_pages
     plan = VisualFollowup.model_validate(llm.plan_visual_followup(
-        paper_title=paper.title, pages=selected, images=thumbs,
+        paper_title=paper.title, pages=rendered_pages, images=thumbs,
     ))
     model = llm.last_call_metadata.get("model") or llm.model_in_use(vision=True)
     overview.update(model=model, action=plan.action, reason=plan.reason)
     if plan.action == "stop":
         return [], plan.reason or "概览中缺少可核查的图表数据。", model
-    if plan.page is None or plan.page not in selected:
+    if plan.page is None or plan.page not in rendered_pages:
         overview.update(outcome="invalid_page")
         return [], "补查页超出已提供的候选页。", model
 
@@ -722,12 +744,17 @@ def evaluate_paper_decision(
         if all_direction_terms
         else strip_ungrounded_sentences(reason, title=paper.title, abstract=paper.abstract)
     )
+    soft_negatives = build_inferred_negative_topics(
+        profile,
+        positive_terms=[*keywords, *all_direction_terms],
+    )
     context = {
         "paper": {"title": paper.title, "abstract": paper.abstract},
         "profile": {
             "direction": direction,
             "keywords": keywords,
             "negative_keywords": negatives,
+            "soft_negative_topics": soft_negatives,
             "layers": profile.profile_data,
             "confirmed_directions": clean_directions,
         },

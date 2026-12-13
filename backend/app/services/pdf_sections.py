@@ -107,7 +107,7 @@ def extract_pdf_sections(
     }
     captions: list[str] = []
     seen_captions: set[str] = set()
-    full_pages: list[str] = []
+    full_pages: list[tuple[int, str]] = []
     current_bucket: str | None = None
     stopped_at_refs = False
     page_count = 0
@@ -120,7 +120,7 @@ def extract_pdf_sections(
         cleaned = _clean_page_text(raw_text)
         if not cleaned:
             continue
-        full_pages.append(cleaned)
+        full_pages.append((page, cleaned))
 
         for cap_match in _FIGURE_CAPTION_RE.finditer(cleaned):
             cap = " ".join(cap_match.group(1).split()).strip()
@@ -171,12 +171,15 @@ def extract_pdf_sections(
 
     # Fallback: if a non-standard PDF lacked recognized headings, sample early/middle/late pages.
     if not any(buckets.values()) and full_pages:
-        buckets["introduction"].append((1, full_pages[0][:800]))
+        first_page, first_text = full_pages[0]
+        buckets["introduction"].append((first_page, first_text[:800]))
         if len(full_pages) >= 3:
             mid = len(full_pages) // 2
-            buckets["method"].append((mid + 1, full_pages[mid][:1000]))
+            mid_page, mid_text = full_pages[mid]
+            buckets["method"].append((mid_page, mid_text[:1000]))
         if len(full_pages) >= 4:
-            buckets["experiments"].append((len(full_pages) - 1, full_pages[-2][:900]))
+            late_page, late_text = full_pages[-2]
+            buckets["experiments"].append((late_page, late_text[:900]))
 
     return {
         "introduction": _trim_excerpt(buckets["introduction"], max_intro),
@@ -185,5 +188,5 @@ def extract_pdf_sections(
         "limitations": _trim_excerpt(buckets["limitations"], max_limitations),
         "figure_captions": captions,
         "page_count": page_count,
-        "full_corpus": "\n".join(full_pages)[:60000],
+        "full_corpus": "\n".join(text for _, text in full_pages)[:60000],
     }

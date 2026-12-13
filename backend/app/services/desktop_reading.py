@@ -3,7 +3,7 @@
 import hashlib
 import re
 import unicodedata
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -35,11 +35,8 @@ def topic_labels(item: NewsItem) -> dict[str, str]:
 def matching_topic(item: NewsItem, key: str) -> bool:
     if key in topic_labels(item):
         return True
-    title = (
-        topic_key(item.title)
-        if len(item.title) <= 120
-        else unicodedata.normalize("NFKC", item.title).casefold()
-    )
+    normalized = " ".join(unicodedata.normalize("NFKC", item.title).casefold().split())
+    title = topic_key(normalized) if len(normalized) <= 120 else normalized
     # Match whole Latin words and explicit CJK phrases in a headline.
     if re.search(r"[\u3400-\u9fff]", key):
         return key in title
@@ -86,14 +83,43 @@ def paper_is_read_expr(recommendation_id_col: Any) -> ColumnElement[bool]:
     )
 
 
+_BULK_UPSERT_CHUNK_SIZE = 500
+
+
+def _reading_state_insert(session: Session) -> Any:
+    bind = session.get_bind() if hasattr(session, "get_bind") else None
+    dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+    if dialect_name == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+        return sqlite_insert(DesktopReadingState)
+    return insert(DesktopReadingState)
+
+
 def save_reading_state(session: Session, kind: str, identity: str, **changes: object) -> None:
     if not changes:
         return
     session.execute(
-        insert(DesktopReadingState)
+        _reading_state_insert(session)
         .values(kind=kind, identity=identity, **changes)
         .on_conflict_do_update(index_elements=["kind", "identity"], set_=changes)
     )
+
+
+def save_reading_states_bulk(
+    session: Session, kind: str, identities: Sequence[str], **changes: object
+) -> None:
+    if not changes or not identities:
+        return
+    unique_ids = list(dict.fromkeys(identities))
+    for start in range(0, len(unique_ids), _BULK_UPSERT_CHUNK_SIZE):
+        chunk = unique_ids[start : start + _BULK_UPSERT_CHUNK_SIZE]
+        rows = [{"kind": kind, "identity": identity, **changes} for identity in chunk]
+        session.execute(
+            _reading_state_insert(session)
+            .values(rows)
+            .on_conflict_do_update(index_elements=["kind", "identity"], set_=changes)
+        )
 
 
 def subscribed_news(

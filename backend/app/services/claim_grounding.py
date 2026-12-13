@@ -151,6 +151,10 @@ def _split_en(title: str, abstract: str) -> list[str]:
     return units
 
 
+def _number_token_re(bare: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![A-Za-z0-9.]){re.escape(bare)}%?(?![A-Za-z0-9.])")
+
+
 def ungrounded_numbers(claim_text: str | None, source_text: str | None) -> list[str]:
     """Return concrete decimals/percentages/3+ digit numbers absent from source_text."""
     norm_claim = _norm(claim_text)
@@ -165,7 +169,7 @@ def ungrounded_numbers(claim_text: str | None, source_text: str | None) -> list[
         if (
             num not in source_nums
             and bare not in source_bare
-            and bare not in norm_source
+            and not _number_token_re(bare).search(norm_source)
             and num not in missing
         ):
             missing.append(num)
@@ -173,7 +177,7 @@ def ungrounded_numbers(claim_text: str | None, source_text: str | None) -> list[
 
 
 def _source_sentences_containing_number(num: str, source_sentences: Sequence[str]) -> list[str]:
-    pat = re.compile(rf"(?<![A-Za-z0-9.]){re.escape(num.rstrip('%'))}%?(?![A-Za-z0-9.])")
+    pat = _number_token_re(num.rstrip("%"))
     return [s for s in source_sentences if pat.search(s)]
 
 
@@ -240,13 +244,14 @@ def _check_numeric_sentence_binding(
             and not _ZH_NEG_MISMATCH_RE.search(claim_win)
         ):
             issues.append(f"数值 {num} 对应原文不匹配率，摘要误写为正向匹配率")
+        num_pat = _number_token_re(bare)
         if all(_EN_NEG_METRIC_RE.search(s) for s in src_sents):
             if _ZH_POS_ACCURACY_RE.search(claim_win) and not _ZH_NEG_ERROR_RE.search(claim_win):
                 issues.append(f"数值 {num} 对应原文错误/失败类负向指标，摘要反转了指标极性")
             is_src_delta = any(
-                _EN_DELTA_BEFORE_NUM_RE.search(s[max(0, s.find(bare) - 45) : s.find(bare)])
+                _EN_DELTA_BEFORE_NUM_RE.search(s[max(0, m.start() - 45) : m.start()])
                 for s in src_sents
-                if bare in s
+                for m in num_pat.finditer(s)
             )
             if (
                 not is_src_delta
@@ -254,11 +259,18 @@ def _check_numeric_sentence_binding(
                 and not _ZH_REDUCE_VERB_RE.search(before_claim)
             ):
                 issues.append(f"数值 {num} 在原文中为负向绝对指标，摘要误写为提升幅度")
-        if all(
-            _EN_DEGRADE_RE.search(s[max(0, s.find(bare) - 40) : s.find(bare)])
+        degrade_hits = [
+            any(
+                _EN_DEGRADE_RE.search(s[max(0, m.start() - 40) : m.start()])
+                for m in num_pat.finditer(s)
+            )
             for s in src_sents
-            if bare in s
-        ) and re.search(r"(?:提升至|提高至|提升到|提高到)\s*$", before_claim):
+        ]
+        if (
+            degrade_hits
+            and all(degrade_hits)
+            and re.search(r"(?:提升至|提高至|提升到|提高到)\s*$", before_claim)
+        ):
             issues.append(f"数值 {num} 在原文中表示性能下降，摘要误写为提升")
 
         expected_fam = respectively_bindings.get(bare)

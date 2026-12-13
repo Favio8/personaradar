@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any
 
@@ -63,6 +64,7 @@ def handle_feedback(
     action_type: str,
     paper_id: int,
     card_message_id: str | None = None,
+    session: Session | None = None,
 ) -> dict[str, Any]:
     if action_type not in ALLOWED_ACTIONS:
         return {"ok": False, "message": "unsupported action"}
@@ -70,29 +72,29 @@ def handle_feedback(
         return {"ok": False, "message": "invalid paper_id"}
 
     learn_locally = get_settings().single_user_mode and open_id == LOCAL_SCHOLAR
-    with SessionLocal() as session:
-        member = resolve_member_for_feedback(session, open_id, paper_id)
+    session_ctx = nullcontext(session) if session is not None else SessionLocal()
+    with session_ctx as active_session:
+        member = resolve_member_for_feedback(active_session, open_id, paper_id)
         if member is None:
             logger.warning("feedback from unknown open_id=%s paper_id=%s", open_id, paper_id)
             return {"ok": False, "message": "unknown member"}
 
-        paper = session.get(Paper, paper_id)
+        paper = active_session.get(Paper, paper_id)
         if paper is None:
             logger.warning("feedback for unknown paper_id=%s", paper_id)
             return {"ok": False, "message": "unknown paper"}
 
-        if learn_locally:
-            session.refresh(member, with_for_update=True)
+        active_session.refresh(member, with_for_update=True)
 
         # Every card click can restore a cancelled bookmark, including an old card.
         if action_type == "read_later":
-            session.execute(
+            active_session.execute(
                 insert(MemberBookmark)
                 .values(member_profile_id=member.id, paper_id=paper.id)
                 .on_conflict_do_nothing()
             )
 
-        existing = session.scalar(
+        existing = active_session.scalar(
             select(MemberFeedback).where(
                 MemberFeedback.member_profile_id == member.id,
                 MemberFeedback.paper_id == paper.id,
@@ -100,8 +102,8 @@ def handle_feedback(
             )
         )
         correcting = False
-        if existing is not None and learn_locally and action_type in INTEREST_ACTIONS:
-            latest = session.scalar(
+        if existing is not None and action_type in INTEREST_ACTIONS:
+            latest = active_session.scalar(
                 select(MemberFeedback)
                 .where(
                     MemberFeedback.member_profile_id == member.id,
@@ -114,7 +116,7 @@ def handle_feedback(
             correcting = latest is not None and latest.action != action_type
         if existing is not None and not correcting:
             if action_type == "read_later":
-                session.commit()
+                active_session.commit()
             _maybe_reply(card_message_id, action_type)
             return {
                 "ok": True,
@@ -123,7 +125,7 @@ def handle_feedback(
                 "paper_id": paper.id,
             }
 
-        rec = session.scalar(
+        rec = active_session.scalar(
             select(MemberRecommendation)
             .where(
                 MemberRecommendation.member_profile_id == member.id,
@@ -144,8 +146,8 @@ def handle_feedback(
         assert feedback is not None
         if correcting:
             feedback.created_at = datetime.now(UTC)
-        session.add(feedback)
-        session.execute(
+        active_session.add(feedback)
+        active_session.execute(
             update(MemberRecommendation)
             .where(
                 MemberRecommendation.member_profile_id == member.id,
@@ -155,15 +157,15 @@ def handle_feedback(
         )
         try:
             if learn_locally and action_type in PROFILE_LEARNING_ACTIONS:
-                topics = topics_for_paper(session, paper)
+                topics = topics_for_paper(active_session, paper)
                 record_feedback_event(
-                    session, member.id, paper.id, action_type, topics=topics
+                    active_session, member.id, paper.id, action_type, topics=topics
                 )
-                session.flush()
-                update_inferred_profile(session, member.id)
-            session.commit()
+                active_session.flush()
+                update_inferred_profile(active_session, member.id)
+            active_session.commit()
         except IntegrityError:
-            session.rollback()
+            active_session.rollback()
             _maybe_reply(card_message_id, action_type)
             return {
                 "ok": True,

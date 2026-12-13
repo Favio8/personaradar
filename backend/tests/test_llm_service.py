@@ -43,8 +43,7 @@ def test_chat_model_options_are_configurable(json_mode: bool, thinking: bool) ->
         choices=[SimpleNamespace(message=SimpleNamespace(content='{"terms":["ok"]}'))]
     )
     with (
-        patch("app.services.llm_service.active_provider", return_value="primary"),
-        patch.object(service, "model_in_use", return_value="MiniCPM"),
+        patch("app.services.llm_service.active_state", return_value=("primary", "MiniCPM")),
         patch.object(service, "_call_api", return_value=response) as call,
     ):
         assert service._json_completion("Return JSON", "prompt") == {"terms": ["ok"]}
@@ -61,6 +60,22 @@ def test_extract_json_object_strips_reasoning_think_block() -> None:
         '```json\n{"terms": ["graph neural networks"]}\n```'
     )
     assert extract_json_object(raw) == {"terms": ["graph neural networks"]}
+
+
+def test_extract_json_rejects_unclosed_think_block() -> None:
+    with pytest.raises(ValueError, match="truncated inside <think>"):
+        extract_json_object('<think>reasoning with {"terms": ["fake"]}')
+    with pytest.raises(ValueError, match="truncated inside <think>"):
+        extract_json_object('<think>ok</think> <think>{"terms": ["fake"]}')
+
+
+def test_extract_json_does_not_slide_into_nested_object_of_truncated_outer() -> None:
+    with pytest.raises(ValueError, match="does not contain"):
+        extract_json_object('{"outer": {"inner": 1}, "tail": "trunc')
+    with pytest.raises(ValueError, match="does not contain"):
+        extract_json_object('{"a": "{", "nested": {"x": 1}')
+    # Prose braces closed before a valid top-level JSON object are still skipped cleanly.
+    assert extract_json_object('说明 {占位} {"terms": ["ok"]}') == {"terms": ["ok"]}
 
 
 class _NoopSemaphore:
@@ -100,12 +115,14 @@ def test_create_completion_falls_back_when_sampling_rejected() -> None:
     )
     service.model_in_use = lambda: "fake-model"  # type: ignore[method-assign]
 
-    def call_api(kwargs: dict[str, object], *, retries: int | None = None) -> object:
+    def call_api(
+        kwargs: dict[str, object], *, retries: int | None = None, **_extra: object
+    ) -> object:
         return create(**kwargs)
 
     service._call_api = call_api  # type: ignore[method-assign]
 
-    with patch("app.services.llm_service.active_provider", return_value="primary"):
+    with patch("app.services.llm_service.active_state", return_value=("primary", "fake-model")):
         content = service._create_completion("system", "user")
 
     assert content == '{"terms": ["ok"]}'
@@ -450,3 +467,206 @@ def test_analyze_comment_retries_then_raises_on_invalid_json() -> None:
 
     assert attempts["count"] == 3
     assert sleep.call_count == 2
+
+
+def test_openai_clients_disable_sdk_retries() -> None:
+    settings = Settings(
+        _env_file=None,
+        llm_provider="openai",
+        openai_api_key="primary-key",
+        openai_base_url="http://primary/v1",
+        openai_model="primary-model",
+        openai_max_retries=3,
+        fallback_openai_api_key="fb-key",
+        fallback_openai_base_url="http://fallback/v1",
+        fallback_openai_model="fb-model",
+    )
+    with patch("app.services.llm_service.build_llm_semaphore", return_value=_NoopSemaphore()):
+        svc = LlmService(settings)
+    assert svc._primary_client.max_retries == 0
+    assert svc._fallback_client is not None
+    assert svc._fallback_client.max_retries == 0
+
+
+def test_llm_fallback_atomic_state_and_legacy_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import llm_fallback
+
+    store: dict[str, str] = {}
+
+    class FakeRedis:
+        def get(self, key: str) -> str | None:
+            return store.get(key)
+
+        def set(self, key: str, value: str) -> bool:
+            store[key] = value
+            return True
+
+        def delete(self, *keys: str) -> int:
+            removed = 0
+            for k in keys:
+                if k in store:
+                    del store[k]
+                    removed += 1
+            return removed
+
+        def incr(self, key: str) -> int:
+            val = int(store.get(key, "0")) + 1
+            store[key] = str(val)
+            return val
+
+        def expire(self, key: str, ttl: int) -> bool:
+            return True
+
+    fake = FakeRedis()
+    monkeypatch.setattr(llm_fallback, "_client", lambda: fake)
+    monkeypatch.setattr(
+        llm_fallback,
+        "get_settings",
+        lambda: Settings(
+            _env_file=None,
+            openai_model="primary-m",
+            fallback_openai_model="fallback-m",
+        ),
+    )
+
+    # Legacy keys are still readable when atomic state key is absent.
+    store[llm_fallback._KEY_ACTIVE] = llm_fallback.PROVIDER_FALLBACK
+    store[llm_fallback._KEY_MODEL] = "legacy-fb"
+    assert llm_fallback.active_state() == ("fallback", "legacy-fb")
+    assert llm_fallback.active_provider() == "fallback"
+    assert llm_fallback.model_in_use() == "legacy-fb"
+
+    # Switching stores provider + model + timestamp atomically in a single key.
+    llm_fallback.increment_failure()
+    llm_fallback.switch_to_fallback()
+    assert llm_fallback._KEY_STATE in store
+    assert llm_fallback._KEY_ACTIVE not in store
+    assert llm_fallback._KEY_MODEL not in store
+    assert llm_fallback.consecutive_failures() == 0
+    assert llm_fallback.active_state() == ("fallback", "fallback-m")
+    assert llm_fallback.last_switch_at() > 0
+
+    llm_fallback.switch_to_primary()
+    assert llm_fallback.active_state() == ("primary", "primary-m")
+
+    llm_fallback.reset()
+    assert store == {}
+
+
+def test_call_api_clears_failures_on_primary_success_and_resolves_once() -> None:
+    settings = Settings(
+        _env_file=None,
+        llm_provider="openai",
+        openai_api_key="primary-key",
+        openai_base_url="http://primary/v1",
+        openai_model="primary-model",
+        fallback_openai_api_key="fb-key",
+        fallback_openai_base_url="http://fallback/v1",
+        fallback_openai_model="fb-model",
+    )
+    with patch("app.services.llm_service.build_llm_semaphore", return_value=_NoopSemaphore()):
+        svc = LlmService(settings)
+    svc._primary_semaphore = _NoopSemaphore()  # type: ignore[assignment]
+    svc._fallback_semaphore = _NoopSemaphore()  # type: ignore[assignment]
+    ok = SimpleNamespace(
+        model="primary-model",
+        usage=None,
+        choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'))],
+    )
+    svc._primary_client = SimpleNamespace(  # type: ignore[assignment]
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_kw: ok))
+    )
+    with (
+        patch(
+            "app.services.llm_service.active_state", return_value=("primary", "primary-model")
+        ) as state_call,
+        patch("app.services.llm_service.clear_failures") as clear_mock,
+    ):
+        result = svc._create_completion("sys", "usr")
+    assert result == '{"ok": true}'
+    assert state_call.call_count == 1
+    clear_mock.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "error_msg",
+    [
+        "This model's maximum context length is 8192 tokens, however you requested 9000 tokens",
+        "Request blocked by content_filter policy",
+        "Requested max_tokens exceeds context_length limit",
+    ],
+)
+def test_bad_request_non_sampling_error_does_not_disable_sampling(error_msg: str) -> None:
+    service = object.__new__(LlmService)
+    service._settings = Settings(_env_file=None)
+    service._send_sampling = True
+    service._primary_semaphore = _NoopSemaphore()  # type: ignore[assignment]
+    service._fallback_configured = False
+    request = httpx.Request("POST", "http://local/v1/chat/completions")
+    rejection = BadRequestError(
+        error_msg,
+        response=httpx.Response(400, request=request),
+        body={"error": {"message": error_msg}},
+    )
+    service._primary_client = SimpleNamespace(  # type: ignore[assignment]
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(create=lambda **_kw: (_ for _ in ()).throw(rejection))
+        )
+    )
+    with (
+        patch("app.services.llm_service.active_state", return_value=("primary", "fake-model")),
+        pytest.raises(BadRequestError),
+    ):
+        service._create_completion("sys", "usr")
+    assert service._send_sampling is True
+
+
+def test_thread_local_metadata_isolated_across_threads() -> None:
+    import threading
+
+    service = object.__new__(LlmService)
+    service._thread_local = threading.local()
+    barrier = threading.Barrier(2)
+    observed: dict[str, dict[str, object]] = {}
+
+    def worker(name: str) -> None:
+        service.last_call_metadata = {"model": name}
+        barrier.wait(timeout=2.0)
+        observed[name] = dict(service.last_call_metadata)
+
+    t1 = threading.Thread(target=worker, args=("model-a",))
+    t2 = threading.Thread(target=worker, args=("model-b",))
+    t1.start()
+    t2.start()
+    t1.join(timeout=3.0)
+    t2.join(timeout=3.0)
+    assert observed == {"model-a": {"model": "model-a"}, "model-b": {"model": "model-b"}}
+
+
+def test_retry_loops_respect_scan_deadline_instead_of_sleeping() -> None:
+    import time
+
+    from app.services.jobs import ScanTimeoutError
+
+    service = object.__new__(LlmService)
+    service._settings = Settings(_env_file=None)
+    service._deadline_monotonic = time.monotonic() + 0.05  # < 1.0s first retry delay
+    service._json_completion = lambda *_a, **_kw: {  # type: ignore[method-assign]
+        "topics": [],
+        "sentiment": "invalid",
+    }
+
+    with (
+        patch("app.services.llm_service.time.sleep") as sleep_mock,
+        pytest.raises(ScanTimeoutError),
+    ):
+        service.analyze_comment("comment", "title", [])
+    sleep_mock.assert_not_called()
+
+    service._json_completion = lambda *_a, **_kw: {"bad": True}  # type: ignore[method-assign]
+    with (
+        patch("app.services.llm_service.time.sleep") as sleep_mock,
+        pytest.raises(ScanTimeoutError),
+    ):
+        service.normalize_search_query("graph learning")
+    sleep_mock.assert_not_called()

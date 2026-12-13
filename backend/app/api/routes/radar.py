@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import Response
 from kombu.exceptions import OperationalError  # type: ignore[import-untyped]
 from pydantic import BaseModel, Field
+from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -113,7 +114,7 @@ def translate_abstract(rec_id: int, principal: Member, session: Db) -> dict[str,
             run_paper_abstract_translation.apply_async(
                 args=[job.id, attempt], task_id=attempt, expires=ABSTRACT_QUEUE_TIMEOUT, retry=False
             )
-        except (OperationalError, OSError):
+        except (OperationalError, OSError, RedisError):
             translation_dispatch_failed(session, job.id, attempt)
         session.refresh(job)
     return translation_payload(paper, job, datetime.now(UTC))
@@ -171,7 +172,7 @@ def reading_evidence_image(
     rec_id: int,
     principal: Member,
     session: Db,
-    page: int = Query(ge=1),
+    page: int = Query(ge=1, le=1_000_000),
     locator: str | None = Query(default=None, max_length=120),
     view: Literal["crop", "page"] = "crop",
 ) -> Response:
@@ -451,7 +452,7 @@ def _dispatch_scan(session: Session, job: JobRun, created: bool) -> dict[str, ob
             run_workspace_scan.apply_async(
                 args=[job.id], task_id=job.id, expires=QUEUE_TIMEOUT, retry=False
             )
-        except (OperationalError, OSError) as exc:
+        except (OperationalError, OSError, RedisError) as exc:
             current = session.get(JobRun, job.id, with_for_update=True, populate_existing=True)
             if current is not None and current.status == JobStatus.PENDING:
                 message = "扫描任务未能排队，请检查 Redis 和任务 Worker 后重试。"
@@ -471,7 +472,7 @@ def latest_scan(principal: Member, session: Db) -> dict[str, object] | None:
 @router.get("/scans")
 def list_scans(
     principal: Member, session: Db,
-    page: int = Query(1, ge=1), page_size: int = Query(12, ge=1, le=50),
+    page: int = Query(1, ge=1, le=1_000_000), page_size: int = Query(12, ge=1, le=50),
 ) -> dict[str, object]:
     rows = scan_history(session, principal.account_id, page_size + 1, (page - 1) * page_size)
     return {

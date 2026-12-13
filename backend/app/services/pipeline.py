@@ -1,6 +1,7 @@
 import logging
 import math
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -299,6 +300,33 @@ def _is_rate_limited(exc: BaseException) -> bool:
     return "429" in message or "rate limit" in message or "too many requests" in message
 
 
+_GOAL_TABLE_RE = re.compile(r"(?:\btable\s*|表\s*)(\d{1,3}[a-z]?)(?![a-z0-9])", re.I)
+_GOAL_ARXIV_RE = re.compile(
+    r"(?:\barxiv\s*:\s*|https?://arxiv\.org/(?:abs|pdf)/)(\d{4}\.\d{4,5})(?:v\d+)?\b", re.I
+)
+_GOAL_DOI_RE = re.compile(r"\b(10\.\d{4,9}/\S+)", re.I)
+
+
+def _goal_targets_paper(goal: str, paper: PaperCandidate | Paper) -> bool:
+    """Return True when an explicit scan goal targets a specific paper or table."""
+    clean = " ".join((goal or "").split())
+    if not clean:
+        return False
+    if _GOAL_TABLE_RE.search(clean):
+        return True
+    ext_base = (paper.external_id or "").split("v", 1)[0].strip().casefold()
+    for match in _GOAL_ARXIV_RE.finditer(clean):
+        if ext_base and match.group(1).casefold() == ext_base:
+            return True
+    paper_doi = (paper.doi or "").strip().casefold()
+    if paper_doi:
+        for match in _GOAL_DOI_RE.finditer(clean):
+            if match.group(1).rstrip(".,;)").casefold() == paper_doi:
+                return True
+    norm_title = " ".join((paper.title or "").split()).casefold()
+    return len(norm_title) >= 8 and norm_title in clean.casefold()
+
+
 _DAILY_DISCOVERY_KINDS = {
     "feishu_digest",
     "daily_digest",
@@ -489,17 +517,29 @@ def _profile_has_content(
     return False
 
 
+def _is_explicitly_excluded_term(term: str, excluded_folded: list[str]) -> bool:
+    folded = term.strip().casefold()
+    if not folded:
+        return False
+    return any(excl == folded or excl in folded for excl in excluded_folded)
+
+
 def to_member_context(
     profile: MemberProfile,
     session: Session | None = None,
     settings: Settings | None = None,
 ) -> MemberContext:
     resolved = settings or get_settings()
-    direction, keywords, _negatives = build_context_keywords(profile)
+    direction, keywords, negatives = build_context_keywords(profile)
+    explicitly_excluded = [word.strip().casefold() for word in negatives if word.strip()]
     if session is not None and resolved.member_search_available:
         from app.services.current_focus import active_focus_keywords
 
-        focus = active_focus_keywords(session, profile.id)
+        focus = [
+            word
+            for word in active_focus_keywords(session, profile.id)
+            if not _is_explicitly_excluded_term(word, explicitly_excluded)
+        ]
         if focus:
             keywords = list(dict.fromkeys([*focus, *keywords]))[:20]
     directions: list[DirectionContext] = []
@@ -528,13 +568,18 @@ def to_member_context(
         )
         else []
     )
+    fallback_keywords = [
+        word
+        for word in (profile.keywords or [])
+        if not _is_explicitly_excluded_term(word, explicitly_excluded)
+    ]
     return MemberContext(
         member_profile_id=profile.id,
         open_id=profile.open_id,
         # Confirmed structured directions replace legacy free text as the
         # primary explicit input; extra keywords stay as independent preferences.
         research_direction="" if directions else (direction or profile.research_direction),
-        keywords=keywords or list(profile.keywords or []),
+        keywords=keywords or fallback_keywords,
         directions=directions,
         lab_directions=lab,
     )
@@ -584,6 +629,12 @@ class PipelineService:
         self._llm = llm_service or LlmService(self._settings)
         self._feishu = feishu_service
         self._cancel_check = cancel_check or (lambda: False)
+        existing_cancel = getattr(self._llm, "_cancel_event", None)
+        self._cancel_event: threading.Event = (
+            existing_cancel if isinstance(existing_cancel, threading.Event) else threading.Event()
+        )
+        if existing_cancel is None and hasattr(self._llm, "set_cancel_event"):
+            self._llm.set_cancel_event(self._cancel_event)
         self._sources: dict[str, PaperSource] = {}
         self._group_follow_cache: dict[str, FollowKeys] = {}
         self._init_sources()
@@ -899,7 +950,8 @@ class PipelineService:
                 logger.warning("Crossref resolve failed for %s: %s", candidate.external_id, exc)
 
     def _check_cancelled(self) -> None:
-        if self._cancel_check():
+        if self._cancel_event.is_set() or self._cancel_check():
+            self._cancel_event.set()
             raise JobCancelledError("Job cancellation was requested")
 
     def _resolve_chats(self, chat_id: str | None) -> list[FeishuChat]:
@@ -2009,6 +2061,7 @@ class PipelineService:
                 if wanted_table:
                     decision_kwargs["requested_table"] = wanted_table[1]
                     decision_kwargs["evidence_focus"] = evidence_goal
+                targeted_reeval = _goal_targets_paper(evidence_goal, paper)
                 snapshot = evaluate_paper_decision(
                     self._llm,
                     paper=paper,
@@ -2027,7 +2080,9 @@ class PipelineService:
                     allow_deep=allow_deep,
                     **decision_kwargs,
                     withdrawn=bool((paper.raw or {}).get("withdrawn")),
-                    duplicate=bool(
+                    duplicate=False
+                    if targeted_reeval
+                    else bool(
                         self._session.scalar(
                             select(MemberRecommendation.id)
                             .where(
@@ -3033,7 +3088,12 @@ class PipelineService:
             or 0
         )
 
-        realtime = self.route_realtime(job, paper_ids=candidate_ids or None)
+        all_failed = int(analyzed) == 0 and int(failed) > 0
+        realtime = (
+            {"status": "skipped", "pushed": 0, "skipped": 0}
+            if all_failed
+            else self.route_realtime(job, paper_ids=candidate_ids or None)
+        )
         result = {
             **job.result,
             "prepared": 0,
@@ -3042,6 +3102,11 @@ class PipelineService:
             "realtime": realtime,
             "continuous_ingest": True,
         }
+        if all_failed:
+            job.result = result
+            mark_job_failed(job, "All candidate paper analyses failed")
+            self._session.commit()
+            return result
         # Keep chats payload; do not set paper_ids for digest push.
         mark_job_completed(job, result)
         self._session.commit()
@@ -3201,18 +3266,48 @@ class PipelineService:
             )
             or 0
         )
-        metrics = DigestMetrics(
-            job_id=job.id,
-            chat_id=job.chat_id or "",
-            digest_date=job.digest_date or datetime.now(ZoneInfo("UTC")).date(),
-            eligible_members=eligible_members,
-            covered_members=covered_members,
-            explore_impressions=explore_count,
-            llm_total=llm_total,
-            llm_failures=llm_failures,
-            model_in_use=self._llm.model_in_use(),
-        )
-        self._session.add(metrics)
+        values: dict[str, Any] = {
+            "job_id": job.id,
+            "chat_id": job.chat_id or "",
+            "digest_date": job.digest_date or datetime.now(ZoneInfo("UTC")).date(),
+            "eligible_members": eligible_members,
+            "covered_members": covered_members,
+            "explore_impressions": explore_count,
+            "llm_total": llm_total,
+            "llm_failures": llm_failures,
+            "model_in_use": self._llm.model_in_use(),
+        }
+        session_obj: object = self._session
+        bind = session_obj.get_bind() if isinstance(session_obj, Session) else None
+        dialect_name = bind.dialect.name if bind is not None else ""
+        if dialect_name == "postgresql":
+            stmt = insert(DigestMetrics).values(**values)
+            self._session.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=[DigestMetrics.job_id],
+                    set_={
+                        "chat_id": stmt.excluded.chat_id,
+                        "digest_date": stmt.excluded.digest_date,
+                        "eligible_members": stmt.excluded.eligible_members,
+                        "covered_members": stmt.excluded.covered_members,
+                        "explore_impressions": stmt.excluded.explore_impressions,
+                        "llm_total": stmt.excluded.llm_total,
+                        "llm_failures": stmt.excluded.llm_failures,
+                        "model_in_use": stmt.excluded.model_in_use,
+                    },
+                )
+            )
+            return
+        if isinstance(session_obj, Session):
+            existing = session_obj.scalar(
+                select(DigestMetrics).where(DigestMetrics.job_id == job.id)
+            )
+            if existing is not None:
+                for key, value in values.items():
+                    if key != "job_id":
+                        setattr(existing, key, value)
+                return
+        self._session.add(DigestMetrics(**values))
 
     def finalize_personalized(self, job: JobRun) -> dict[str, object]:
         self._check_cancelled()
@@ -3469,7 +3564,7 @@ class PipelineService:
                         # Each discovered identity is durable before independent
                         # analysis transactions can fail or be retried.
                         self._session.commit()
-                        if paper.id in already_pushed:
+                        if paper.id in already_pushed and not _goal_targets_paper(goal, candidate):
                             workspace_metrics["previously_pushed"] += 1
                             continue
                         pending.append((candidate, eligible, paper))
@@ -3551,9 +3646,19 @@ class PipelineService:
                                     except ValueError:
                                         pass
                                 workspace_metrics["analysis_requests"] += 1
-                            futures[
-                                executor.submit(self._llm.analyze_paper, candidate, member_contexts)
-                            ] = (candidate, eligible, paper)
+                            def _analyze_one(
+                                cand: PaperCandidate = candidate,
+                                ctxs: list[MemberContext] = member_contexts,
+                            ) -> PaperAnalysis:
+                                if self._cancel_event.is_set():
+                                    raise JobCancelledError("Job cancellation was requested")
+                                return self._llm.analyze_paper(cand, ctxs)
+
+                            futures[executor.submit(_analyze_one)] = (
+                                candidate,
+                                eligible,
+                                paper,
+                            )
                         for future in as_completed(futures):
                             self._check_cancelled()
                             candidate, eligible, paper = futures[future]
@@ -3578,6 +3683,7 @@ class PipelineService:
                                     )
                             except JobCancelledError:
                                 cancelled_mid_batch = True
+                                self._cancel_event.set()
                                 raise
                             except Exception as exc:
                                 analysis_failures += 1
@@ -3592,6 +3698,7 @@ class PipelineService:
                                 )
                     except JobCancelledError:
                         cancelled_mid_batch = True
+                        self._cancel_event.set()
                         raise
                     finally:
                         executor.shutdown(

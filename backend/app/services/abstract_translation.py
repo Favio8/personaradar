@@ -3,7 +3,7 @@
 import hashlib
 import logging
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from sqlalchemy import func, select
@@ -120,17 +120,25 @@ def find_translation(session: Session, paper: Paper) -> JobRun | None:
     return session.scalar(select(JobRun).where(JobRun.dedupe_key == cache_key(paper)))
 
 
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
 def translation_status(job: JobRun, now: datetime) -> str:
+    now_utc = _as_utc(now)
     if job.status == JobStatus.PENDING:
         return (
             "failed"
-            if now - job.created_at >= timedelta(seconds=ABSTRACT_QUEUE_TIMEOUT)
+            if job.created_at is not None
+            and now_utc - _as_utc(job.created_at) >= timedelta(seconds=ABSTRACT_QUEUE_TIMEOUT)
             else "queued"
         )
     if job.status == JobStatus.RUNNING:
+        anchor = job.started_at or job.created_at
         return (
             "failed"
-            if job.started_at and now - job.started_at >= timedelta(seconds=ABSTRACT_RUN_TIMEOUT)
+            if anchor is not None
+            and now_utc - _as_utc(anchor) >= timedelta(seconds=ABSTRACT_RUN_TIMEOUT)
             else "running"
         )
     if job.status == JobStatus.COMPLETED and job.result.get("translation"):

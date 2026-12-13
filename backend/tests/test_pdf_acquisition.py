@@ -327,3 +327,82 @@ def test_fetch_bytes_attaches_openalex_auth_only_on_openalex_host_and_strips_on_
     assert "Authorization" not in recorded[1][1]
 
 
+def test_render_page_png_rejects_degenerate_crop_and_scales_small_crop_natively() -> None:
+    from PIL import Image
+
+    pdf_bytes = _make_pdf("Table 1. Performance results 95.4")
+    # Degenerate crop leaving width <= 1 must return None instead of silently rendering full page.
+    assert paper_documents.render_page_png(pdf_bytes, 1, crop=(400, 0, 212, 0)) is None
+    assert paper_documents.render_page_png(pdf_bytes, 1, crop=(0, 500, 0, 292)) is None
+
+    # Small single-cell crop (40x20 pts) with min_side=96 renders crisply above 2.4x scale.
+    crop_png = paper_documents.render_page_png(
+        pdf_bytes, 1, max_side=480, crop=(70, 710, 502, 62), min_side=96
+    )
+    assert crop_png is not None
+    with Image.open(io.BytesIO(crop_png)) as img:
+        w, h = img.size
+        assert min(w, h) >= 96
+        assert max(w, h) <= 2400
+
+
+def test_page_image_pairs_preserves_exact_page_numbers_on_render_failure() -> None:
+    pdf_bytes = _make_pdf("Only page 1 exists")
+    # Page 99 fails to render; pairs must keep exact page numbers without shifting.
+    pairs = paper_documents.page_image_pairs(pdf_bytes, [99, 1, 100])
+    assert len(pairs) == 1
+    assert pairs[0][0] == 1
+    assert pairs[0][1].startswith("data:image/png;base64,")
+
+
+def test_visible_page_text_closes_handles_and_skips_corrupt_page(monkeypatch) -> None:
+    import pypdfium2 as pdfium
+
+    closed_pages: list[int] = []
+    closed_texts: list[int] = []
+
+    class FakeTextPage:
+        def __init__(self, idx: int) -> None:
+            self.idx = idx
+
+        def get_text_bounded(self) -> str:
+            return f"page-{self.idx + 1}"
+
+        def close(self) -> None:
+            closed_texts.append(self.idx)
+
+    class FakePage:
+        def __init__(self, idx: int) -> None:
+            self.idx = idx
+
+        def get_textpage(self) -> FakeTextPage:
+            if self.idx == 0:
+                raise pdfium.PdfiumError("corrupt text stream")
+            return FakeTextPage(self.idx)
+
+        def close(self) -> None:
+            closed_pages.append(self.idx)
+
+    class FakeDoc:
+        def __init__(self, _body: bytes) -> None:
+            pass
+
+        def __enter__(self) -> FakeDoc:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            pass
+
+        def __len__(self) -> int:
+            return 2
+
+        def __getitem__(self, idx: int) -> FakePage:
+            return FakePage(idx)
+
+    monkeypatch.setattr(pdfium, "PdfDocument", FakeDoc)
+    extracted = paper_documents.visible_page_text(b"%PDF-fake", [1, 2])
+    assert extracted == {2: "page-2"}
+    assert closed_pages == [0, 1]
+    assert closed_texts == [1]
+
+

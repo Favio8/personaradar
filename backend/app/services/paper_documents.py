@@ -375,7 +375,17 @@ def fetch_bytes(url: str, settings: Settings, deadline: float) -> tuple[bytes, s
     raise FulltextUnavailable("redirect_limit", "全文跳转次数过多")
 
 
-def parse_document(body: bytes, mime: str, url: str, settings: Settings) -> FullDocument:
+_MAX_DOCUMENT_CHARS = 200_000
+
+
+def parse_document(
+    body: bytes,
+    mime: str,
+    url: str,
+    settings: Settings,
+    *,
+    deadline: float | None = None,
+) -> FullDocument:
     links: list[dict[str, Any]] = []
     segments: list[dict[str, Any]] = []
     visual_pages: list[int] = []
@@ -385,9 +395,15 @@ def parse_document(body: bytes, mime: str, url: str, settings: Settings) -> Full
             raise FulltextUnavailable("encrypted", "PDF 已加密")
         if len(reader.pages) > settings.topic_knowledge_max_pages:
             raise FulltextUnavailable("page_limit", "PDF 页数超过完整评审上限")
+        total_chars = 0
         for number, page in enumerate(reader.pages, 1):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise FulltextUnavailable("parse_timeout", "PDF 解析超出时间预算")
             # Undefined glyphs can become NUL, which PostgreSQL JSONB rejects.
             text = extracted_text(page.extract_text() or "").strip()
+            total_chars += len(text)
+            if total_chars > _MAX_DOCUMENT_CHARS:
+                raise FulltextUnavailable("text_limit", "全文超过完整处理字符上限")
             locator = f"pdf:{number}"
             has_visual = bool(page.images) or bool(
                 re.search(r"(?:Figure|Fig\.|Table|图|表)\s*\d", text, re.I)
@@ -397,8 +413,21 @@ def parse_document(body: bytes, mime: str, url: str, settings: Settings) -> Full
             segments.append({"locator": locator, "text": text, "page": number})
             urls = observed_urls(text)
             for annotation in page.get("/Annots") or []:
-                action = annotation.get_object().get("/A") or {}
-                value = action.get("/URI") if hasattr(action, "get") else None
+                annot_obj: Any = (
+                    annotation.get_object() if hasattr(annotation, "get_object") else None
+                )
+                action: Any = (
+                    annot_obj.get("/A")
+                    if annot_obj is not None and hasattr(annot_obj, "get")
+                    else None
+                )
+                if action is not None and hasattr(action, "get_object"):
+                    action = action.get_object()
+                value = (
+                    action.get("/URI")
+                    if action is not None and hasattr(action, "get")
+                    else None
+                )
                 if value and safe_article_url(clean_url := extracted_text(str(value))):
                     urls.append(clean_url)
             links.extend({"url": value, "locator": locator} for value in dict.fromkeys(urls))
@@ -436,7 +465,7 @@ def parse_document(body: bytes, mime: str, url: str, settings: Settings) -> Full
         ]
         coverage = {"complete": True, "segments": len(segments), "format": "html"}
         mime = "text/html"
-    if sum(len(item["text"]) for item in segments) > 200000:
+    if sum(len(item["text"]) for item in segments) > _MAX_DOCUMENT_CHARS:
         raise FulltextUnavailable("text_limit", "全文超过完整处理字符上限")
     if not any(item["text"] for item in segments):
         raise FulltextUnavailable("ocr_required", "扫描全文需要可核实的 OCR 文字")
@@ -515,7 +544,7 @@ def fetch_fulltext(
                     ]
                     queue = [*fresh, *queue]
                 continue
-            document = parse_document(body, mime, final_url, settings)
+            document = parse_document(body, mime, final_url, settings, deadline=deadline)
             validate_document_identity(document, paper)
             return document
         except FulltextUnavailable as exc:
@@ -641,6 +670,7 @@ def render_page_png(
     """Render a single PDF page (or cropped table region) to PNG bytes."""
     import pypdfium2 as pdfium  # type: ignore[import-untyped]
 
+    has_crop = any(crop)
     with PDFIUM_LOCK:
         try:
             pdf = pdfium.PdfDocument(body)
@@ -649,20 +679,34 @@ def render_page_png(
         with pdf:
             if not 1 <= page_number <= len(pdf):
                 return None
-            page = pdf[page_number - 1]
+            try:
+                page = pdf[page_number - 1]
+            except pdfium.PdfiumError:
+                return None
             try:
                 width, height = page.get_size()
                 width -= crop[0] + crop[2]
                 height -= crop[1] + crop[3]
-                if width <= 1 or height <= 1:
-                    crop = (0, 0, 0, 0)
-                    width, height = page.get_size()
+                if has_crop and (width <= 1 or height <= 1):
+                    # Reject degenerate crop instead of silently rendering the full page.
+                    return None
                 if width <= 0 or height <= 0:
                     return None
-                bitmap = page.render(
-                    scale=min(2.4, max_side / max(1, width, height)), crop=crop
-                )
-                picture = bitmap.to_pil()
+                if has_crop:
+                    base_scale = max_side / max(1.0, width, height)
+                    if min_side > 0:
+                        base_scale = max(base_scale, min_side / max(1.0, min(width, height)))
+                    max_out = max(max_side, _MAX_RENDER_OUTPUT_SIDE)
+                    side_cap = max_out / max(1.0, width, height)
+                    pixel_cap = (_MAX_RENDER_PIXELS / max(1.0, width * height)) ** 0.5
+                    scale = min(base_scale, side_cap, pixel_cap, 12.0)
+                else:
+                    scale = min(2.4, max_side / max(1.0, width, height))
+                bitmap = page.render(scale=scale, crop=crop)
+                try:
+                    picture = bitmap.to_pil()
+                finally:
+                    bitmap.close()
                 try:
                     pw, ph = picture.size
                     if pw <= 0 or ph <= 0:
@@ -684,11 +728,27 @@ def render_page_png(
                     return buffer.getvalue()
                 finally:
                     picture.close()
-                    bitmap.close()
             except pdfium.PdfiumError:
                 return None
             finally:
                 page.close()
+
+
+def page_image_pairs(
+    body: bytes,
+    pages: list[int],
+    *,
+    max_side: int = 1800,
+    crop: tuple[float, float, float, float] = (0, 0, 0, 0),
+    min_side: int = 0,
+) -> list[tuple[int, str]]:
+    """Render each requested page and preserve exact ``(page_number, data_uri)`` pairs."""
+    result: list[tuple[int, str]] = []
+    for number in pages:
+        png = render_page_png(body, number, max_side=max_side, crop=crop, min_side=min_side)
+        if png is not None:
+            result.append((number, "data:image/png;base64," + base64.b64encode(png).decode()))
+    return result
 
 
 def page_images(
@@ -699,12 +759,12 @@ def page_images(
     crop: tuple[float, float, float, float] = (0, 0, 0, 0),
     min_side: int = 0,
 ) -> list[str]:
-    result: list[str] = []
-    for number in pages:
-        png = render_page_png(body, number, max_side=max_side, crop=crop, min_side=min_side)
-        if png is not None:
-            result.append("data:image/png;base64," + base64.b64encode(png).decode())
-    return result
+    return [
+        image
+        for _, image in page_image_pairs(
+            body, pages, max_side=max_side, crop=crop, min_side=min_side
+        )
+    ]
 
 
 def visible_page_text(body: bytes, pages: list[int]) -> dict[int, str]:
@@ -721,13 +781,18 @@ def visible_page_text(body: bytes, pages: list[int]) -> dict[int, str]:
             for number in pages:
                 if not 1 <= number <= len(pdf):
                     continue
-                page = pdf[number - 1]
-                text = page.get_textpage()
                 try:
-                    result[number] = text.get_text_bounded()
+                    page = pdf[number - 1]
+                except pdfium.PdfiumError:
+                    continue
+                try:
+                    text = page.get_textpage()
+                    try:
+                        result[number] = text.get_text_bounded()
+                    finally:
+                        text.close()
                 except pdfium.PdfiumError:
                     continue
                 finally:
-                    text.close()
                     page.close()
     return result

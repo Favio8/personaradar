@@ -631,8 +631,13 @@ def test_changed_directions_during_the_lead_prepare_again_instead_of_failing(
     assert due["published"] == 1
     assert runner.prepare.call_count == 2
     assert runner.prepare.call_args.kwargs["delivery_direction_ids"] == {1, 2}
-    assert job.parameters["delivery_direction_ids"] == [1, 2]
-    runner.push.assert_called_once_with(job, second)
+    # Re-preparation creates a fresh child JobRun so DigestMetrics.job_id cannot collide.
+    reprepared_job = runner.prepare.call_args.args[0]
+    assert reprepared_job.id != job.id
+    assert reprepared_job.parameters["delivery_direction_ids"] == [1, 2]
+    assert reprepared_job.parameters["reprepared_from"] == job.id
+    assert scan.result["papers"]["prepared_job_id"] == reprepared_job.id
+    runner.push.assert_called_once_with(reprepared_job, second)
 
 
 def test_desktop_keeps_legacy_news_requests_off_the_paper_scan(monkeypatch):
@@ -659,7 +664,13 @@ def test_prepared_scheduled_push_skips_papers_already_pushed_by_manual_scan(monk
     from app.db.models import MemberProfile, MemberRecommendation, Paper
     from app.services.pipeline import PipelineService
 
-    paper = Paper(id=42, source="arxiv", external_id="2601.00042", title="Event Camera", abstract="Abstract text.")
+    paper = Paper(
+        id=42,
+        source="arxiv",
+        external_id="2601.00042",
+        title="Event Camera",
+        abstract="Abstract text.",
+    )
     profile = MemberProfile(id=7, open_id="local", name="Reader", primary_chat_id="local_workspace")
     rec = MemberRecommendation(
         id=101,
@@ -697,3 +708,298 @@ def test_prepared_scheduled_push_skips_papers_already_pushed_by_manual_scan(monk
     assert items == []
     assert rec.status == "skipped"
     assert rec.combined_evidence["delivery_blocked_reason"] == "已在其他扫描中推送"
+
+
+def test_scan_papers_acquires_redis_lock_with_scan_id_token(monkeypatch):
+    scan = pending_job(goal="", profile_snapshot={"input_version": "v1"})
+    scan.id = "scan-lock-token-1"
+    job = JobRun(id="child-job-1", parameters={}, result={})
+    db = Mock()
+    db.execute.return_value = []
+    redis_client = Mock()
+    lock = Mock()
+    lock.acquire.return_value = True
+    redis_client.lock.return_value = lock
+    monkeypatch.setattr(radar_scan, "get_redis", Mock(return_value=redis_client))
+    llm = Mock(last_call_metadata={"model": "test-model"})
+    llm.plan_goal_search.return_value = plan_for("arxiv")
+    monkeypatch.setattr(radar_scan, "LlmService", Mock(return_value=llm))
+    pipeline = Mock()
+    pipeline.prepare.return_value = {"candidate_source": "goal_plan:arxiv", "candidates": 1}
+    pipeline.push.return_value = {"push": {LOCAL_CHAT: {"count": 1}}}
+    monkeypatch.setattr("app.services.pipeline.PipelineService", Mock(return_value=pipeline))
+
+    radar_scan._scan_papers(
+        db, Settings(_env_file=None, single_user_mode=True), job, scan=scan
+    )
+    lock.acquire.assert_called_once_with(token="scan-lock-token-1")
+    lock.release.assert_called_once()
+    assert "heartbeat_at" in scan.result
+
+
+def test_plan_cache_query_matches_top_level_papers_candidates_path(monkeypatch):
+    from sqlalchemy import JSON, BigInteger, Integer, MetaData, create_engine
+    from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+    from sqlalchemy.orm import Session
+
+    engine = create_engine("sqlite://")
+    meta = MetaData()
+    table = JobRun.__table__.to_metadata(meta)
+    for col in table.columns:
+        if isinstance(col.type, (ARRAY, JSONB)):
+            col.type = JSON()
+        elif isinstance(col.type, BigInteger):
+            col.type = Integer()
+    try:
+        meta.create_all(engine)
+        settings = Settings(
+            _env_file=None,
+            desktop_managed=True,
+            single_user_mode=True,
+            llm_provider="ollama",
+            minicpm_text_model="test-model",
+        )
+        cache_key = radar_scan.cache_fingerprint(
+            ["personal-search-plan-v2", "", "v1", [], "ollama", "test-model"]
+        )
+        cached_plan = plan_for("arxiv")
+        now = datetime.now(UTC)
+        with Session(engine) as session:
+            prior = JobRun(
+                id="prior-scan",
+                kind=radar_scan.SCAN_KIND,
+                chat_id=LOCAL_CHAT,
+                status=JobStatus.COMPLETED.value,
+                created_at=now - timedelta(hours=1),
+                parameters={"owner_account_id": 1, "goal": "", "profile_snapshot": {}},
+                result={
+                    "plan": {**cached_plan.model_dump(), "cache_key": cache_key},
+                    "papers": {"status": "completed", "candidates": 4, "published": 2},
+                },
+            )
+            current_scan = JobRun(
+                id="current-scan",
+                kind=radar_scan.SCAN_KIND,
+                chat_id=LOCAL_CHAT,
+                status=JobStatus.RUNNING.value,
+                created_at=now,
+                started_at=now,
+                parameters={
+                    "owner_account_id": 1,
+                    "goal": "",
+                    "profile_snapshot": {"input_version": "v1"},
+                },
+                result={},
+            )
+            child = JobRun(
+                id="current-child",
+                kind="manual_digest",
+                chat_id=LOCAL_CHAT,
+                status=JobStatus.RUNNING.value,
+                created_at=now,
+                started_at=now,
+                parameters={"scan_id": "current-scan"},
+                result={},
+            )
+            session.add_all([prior, current_scan, child])
+            session.commit()
+
+            monkeypatch.setattr(radar_scan, "get_redis", Mock())
+            llm = Mock(last_call_metadata={"model": "test-model"})
+            llm.model_in_use.return_value = "test-model"
+            monkeypatch.setattr(radar_scan, "LlmService", Mock(return_value=llm))
+            pipeline = Mock()
+            pipeline.prepare.return_value = {"candidate_source": "goal_plan:arxiv", "candidates": 2}
+            pipeline.push.return_value = {"push": {LOCAL_CHAT: {"count": 1}}}
+            monkeypatch.setattr(
+                "app.services.pipeline.PipelineService", Mock(return_value=pipeline)
+            )
+            monkeypatch.setattr(
+                "app.services.zotero_export.enqueue_auto_must_read_exports",
+                lambda *_a, **_kw: [],
+            )
+
+            radar_scan._scan_papers(session, settings, child, scan=current_scan)
+            llm.plan_goal_search.assert_not_called()
+            assert current_scan.result["plan"]["cache_hit"] is True
+    finally:
+        engine.dispose()
+
+
+def test_reconcile_stuck_jobs_handles_heartbeat_cancel_requested_and_lock_release(monkeypatch):
+    from sqlalchemy import JSON, BigInteger, Integer, MetaData, create_engine
+    from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+    from sqlalchemy.orm import sessionmaker
+
+    from app.workers import tasks
+
+    engine = create_engine("sqlite://")
+    meta = MetaData()
+    table = JobRun.__table__.to_metadata(meta)
+    for col in table.columns:
+        if isinstance(col.type, (ARRAY, JSONB)):
+            col.type = JSON()
+        elif isinstance(col.type, BigInteger):
+            col.type = Integer()
+    try:
+        meta.create_all(engine)
+        now = datetime.now(UTC)
+        factory = sessionmaker(bind=engine, expire_on_commit=False)
+        with factory() as session:
+            session.add_all([
+                JobRun(
+                    id="scan-active",
+                    kind=radar_scan.SCAN_KIND,
+                    chat_id=LOCAL_CHAT,
+                    status=JobStatus.RUNNING.value,
+                    created_at=now - timedelta(minutes=20),
+                    started_at=now - timedelta(minutes=20),
+                    parameters={},
+                    result={"heartbeat_at": (now - timedelta(minutes=1)).isoformat()},
+                ),
+                JobRun(
+                    id="scan-stale",
+                    kind=radar_scan.SCAN_KIND,
+                    chat_id=LOCAL_CHAT,
+                    status=JobStatus.RUNNING.value,
+                    created_at=now - timedelta(minutes=20),
+                    started_at=now - timedelta(minutes=20),
+                    parameters={},
+                    result={"heartbeat_at": (now - timedelta(minutes=18)).isoformat()},
+                ),
+                JobRun(
+                    id="scan-stale-child",
+                    kind="manual_digest",
+                    chat_id=LOCAL_CHAT,
+                    status=JobStatus.RUNNING.value,
+                    created_at=now - timedelta(minutes=19),
+                    started_at=now - timedelta(minutes=19),
+                    parameters={"scan_id": "scan-stale"},
+                    result={},
+                ),
+                JobRun(
+                    id="scan-cancel",
+                    kind=radar_scan.SCAN_KIND,
+                    chat_id=LOCAL_CHAT,
+                    status=JobStatus.CANCEL_REQUESTED.value,
+                    created_at=now - timedelta(minutes=20),
+                    started_at=now - timedelta(minutes=20),
+                    parameters={"include_news": False},
+                    result={"heartbeat_at": (now - timedelta(minutes=18)).isoformat()},
+                ),
+                JobRun(
+                    id="scan-prepared",
+                    kind=radar_scan.SCAN_KIND,
+                    chat_id=LOCAL_CHAT,
+                    status=JobStatus.RUNNING.value,
+                    created_at=now - timedelta(minutes=20),
+                    started_at=now - timedelta(minutes=20),
+                    scheduled_for=now + timedelta(minutes=10),
+                    parameters={},
+                    result={"papers": {"status": "prepared"}},
+                ),
+            ])
+            session.commit()
+
+        released: list[tuple[str | None, str]] = []
+        monkeypatch.setattr(tasks, "SessionLocal", factory)
+        monkeypatch.setattr(
+            tasks,
+            "_release_personalized_slot",
+            lambda chat_id, job_id: released.append((chat_id, job_id)),
+        )
+        monkeypatch.setattr(
+            "app.core.config.get_settings",
+            lambda: Settings(_env_file=None, stuck_job_timeout_minutes=15),
+        )
+
+        outcome = tasks.reconcile_stuck_jobs()
+        assert "scan-stale" in outcome["reconciled"]
+        assert "scan-cancel" in outcome["reconciled"]
+        assert "scan-active" not in outcome["reconciled"]
+        assert "scan-prepared" not in outcome["reconciled"]
+
+        with factory() as session:
+            assert session.get(JobRun, "scan-active").status == JobStatus.RUNNING.value
+            assert session.get(JobRun, "scan-prepared").status == JobStatus.RUNNING.value
+            assert session.get(JobRun, "scan-stale").status == JobStatus.FAILED.value
+            assert session.get(JobRun, "scan-stale-child").status == JobStatus.FAILED.value
+            assert session.get(JobRun, "scan-cancel").status == JobStatus.CANCELLED.value
+
+        assert (LOCAL_CHAT, "scan-stale") in released
+        assert (LOCAL_CHAT, "scan-cancel") in released
+    finally:
+        engine.dispose()
+
+
+def test_request_scan_conflicts_when_active_scan_is_cancel_requested(monkeypatch):
+    session = Mock()
+    dying = JobRun(
+        id="dying-scan",
+        kind=radar_scan.SCAN_KIND,
+        chat_id=LOCAL_CHAT,
+        status=JobStatus.CANCEL_REQUESTED,
+        created_at=datetime.now(UTC) - timedelta(seconds=20),
+        started_at=datetime.now(UTC) - timedelta(seconds=15),
+        parameters={"owner_account_id": 1, "goal": "agent memory", "include_news": False},
+        result={},
+    )
+    monkeypatch.setattr(radar_scan, "find_in_flight_scan", lambda *_a, **_kw: dying)
+    with pytest.raises(radar_scan.ScanGoalConflictError) as exc_info:
+        radar_scan.request_scan(session, 1, goal="agent memory", include_news=False)
+    assert exc_info.value.active_scan_id == "dying-scan"
+
+
+def test_dispatch_scan_marks_failed_on_redis_error(monkeypatch):
+    from fastapi import HTTPException
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    job = pending_job(owner_account_id=1, goal="", include_news=False)
+    session = Mock()
+    session.get.return_value = job
+    monkeypatch.setattr(
+        radar.run_workspace_scan,
+        "apply_async",
+        Mock(side_effect=RedisConnectionError("redis down")),
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        radar._dispatch_scan(session, job, created=True)
+    assert exc_info.value.status_code == 503
+    assert job.status == JobStatus.FAILED.value
+    assert job.error
+
+
+def test_execute_scan_uses_scheduled_date_and_all_skipped_is_not_partial(monkeypatch):
+    # Pre-midnight local time (Dec 2 23:50 Shanghai) preparing for Dec 3 00:10 Shanghai slot.
+    scheduled_for = datetime(2026, 12, 2, 16, 10, tzinfo=UTC)
+    scan = pending_job(include_news=False)
+    scan.scheduled_for = scheduled_for
+    session = Mock()
+    session.scalar.return_value = scan
+
+    created_dates: list[object] = []
+
+    def fake_create_job(_session, kind, chat_id, digest_date=None, parameters=None):
+        created_dates.append(digest_date)
+        return JobRun(id="papers-child", kind=kind, chat_id=chat_id, digest_date=digest_date)
+
+    monkeypatch.setattr(radar_scan, "create_job", fake_create_job)
+    monkeypatch.setattr(radar_scan, "_cancel_requested", lambda *_a, **_kw: False)
+    # Simulate papers phase returning "skipped" while news is also skipped.
+    monkeypatch.setattr(
+        radar_scan,
+        "_scan_papers",
+        Mock(return_value={"status": "skipped", "retrieval_note": "已关闭"}),
+    )
+    settings = Settings(
+        _env_file=None,
+        single_user_mode=True,
+        desktop_managed=True,
+        schedule_timezone="Asia/Shanghai",
+    )
+    radar_scan.execute_scan(session, settings, scan.id)
+    assert created_dates == [scheduled_for.astimezone(radar_scan.ZoneInfo("Asia/Shanghai")).date()]
+    assert scan.status == JobStatus.COMPLETED.value
+    assert scan.result["partial"] is False
+    assert radar_scan.scan_status(scan) == "completed"
+

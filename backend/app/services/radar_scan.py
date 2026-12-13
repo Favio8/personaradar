@@ -3,11 +3,13 @@
 import hashlib
 import json
 import logging
+import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from kombu.exceptions import OperationalError  # type: ignore[import-untyped]
@@ -45,9 +47,14 @@ IN_FLIGHT_SCAN_STATES = {"queued", "waiting_for_worker", "running", "cancel_requ
 ACTIVE_SCAN_STATES = IN_FLIGHT_SCAN_STATES | {"prepared"}
 
 
+def _as_utc(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
 def scan_deadline_reached(scan: JobRun) -> bool:
     return bool(
-        scan.started_at and datetime.now(UTC) - scan.started_at >= timedelta(seconds=SCAN_TIMEOUT)
+        scan.started_at
+        and datetime.now(UTC) - _as_utc(scan.started_at) >= timedelta(seconds=SCAN_TIMEOUT)
     )
 
 
@@ -55,7 +62,7 @@ def scan_deadline_monotonic(scan: JobRun | None) -> float | None:
     """Wall-clock monotonic deadline matching ``SCAN_TIMEOUT`` for in-flight HTTP/LLM calls."""
     if scan is None or scan.started_at is None:
         return None
-    elapsed = (datetime.now(UTC) - scan.started_at).total_seconds()
+    elapsed = (datetime.now(UTC) - _as_utc(scan.started_at)).total_seconds()
     return time.monotonic() + max(0.0, SCAN_TIMEOUT - elapsed)
 
 
@@ -132,7 +139,7 @@ def _as_str_list(value: object, default: tuple[str, ...] = ()) -> list[str]:
 def scan_status(job: JobRun) -> str:
     now = datetime.now(UTC)
     if job.status == JobStatus.PENDING:
-        wait = now - job.created_at
+        wait = now - _as_utc(job.created_at)
         if wait >= timedelta(seconds=QUEUE_TIMEOUT):
             return "expired"
         return "waiting_for_worker" if wait >= timedelta(seconds=45) else "queued"
@@ -145,14 +152,14 @@ def scan_status(job: JobRun) -> str:
         zone = ZoneInfo(tz_name)
         if (
             job.scheduled_for
-            and job.scheduled_for.astimezone(zone).date() < now.astimezone(zone).date()
+            and _as_utc(job.scheduled_for).astimezone(zone).date() < now.astimezone(zone).date()
         ):
             return "expired"
         return "prepared"
     if (
         job.status in {JobStatus.RUNNING, JobStatus.CANCEL_REQUESTED}
         and job.started_at
-        and now - job.started_at >= timedelta(seconds=SCAN_TIMEOUT + 60)
+        and now - _as_utc(job.started_at) >= timedelta(seconds=SCAN_TIMEOUT + 60)
     ):
         return "expired"
     if job.status == JobStatus.COMPLETED and (job.result or {}).get("partial"):
@@ -310,7 +317,9 @@ def request_scan(
     if in_flight is not None:
         active_goal = normalize_goal(str(in_flight.parameters.get("goal") or ""))
         if (
-            active_goal == norm_goal
+            in_flight.status != JobStatus.CANCEL_REQUESTED
+            and scan_status(in_flight) != "cancel_requested"
+            and active_goal == norm_goal
             and include_news == in_flight.parameters.get("include_news", True)
             and in_flight.parameters.get("retry_of") == (retry_of.id if retry_of else None)
             and bool(in_flight.scheduled_for) == bool(scheduled_for)
@@ -351,11 +360,17 @@ def _cancel_requested(session: Session, scan: JobRun, *, lock: bool = False) -> 
     return session.scalar(statement) in {JobStatus.CANCEL_REQUESTED, JobStatus.CANCELLED}
 
 
+def _heartbeat_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
 def _begin_publication(session: Session, scan: JobRun, phase: str) -> None:
     if _cancel_requested(session, scan, lock=True):
         raise JobCancelledError("Scan cancellation requested")
     scan.result = {
-        **scan.result, phase: {**_as_dict(scan.result.get(phase)), "stage": "publishing"},
+        **scan.result,
+        phase: {**_as_dict(scan.result.get(phase)), "stage": "publishing"},
+        "heartbeat_at": _heartbeat_iso(),
     }
     session.commit()
 
@@ -391,10 +406,11 @@ def _scan_papers(
     from app.workers.radar_tasks import run_zotero_export
     from app.workers.tasks import personalized_lock_key
 
+    lock_token = scan.id if scan is not None else job.id
     lock = get_redis().lock(
         personalized_lock_key(LOCAL_CHAT), timeout=SCAN_TIMEOUT, blocking_timeout=25
     )
-    if not lock.acquire():
+    if not lock.acquire(token=lock_token):
         raise RuntimeError("Another paper job owns the workspace")
     try:
         goal = str(scan.parameters.get("goal") or "") if scan else ""
@@ -413,9 +429,37 @@ def _scan_papers(
             )
             if saved_direction_ids != direction_ids:
                 # The user changed the scheduled directions during the preparation lead.
-                # Prepare again for the current directions instead of failing the slot.
+                # Prepare again with a fresh child job so metrics/recommendations do not collide.
                 logger.info("Scheduled directions changed after preparation; preparing again")
                 prepared_before = False
+                if scan is not None:
+                    zone = ZoneInfo(settings.schedule_timezone)
+                    fallback_date = (
+                        _as_utc(scan.scheduled_for).astimezone(zone).date()
+                        if scan.scheduled_for is not None
+                        else datetime.now(zone).date()
+                    )
+                    fresh_job = create_job(
+                        session,
+                        job.kind or "manual_digest",
+                        job.chat_id or LOCAL_CHAT,
+                        digest_date=job.digest_date or fallback_date,
+                        parameters={"scan_id": scan.id, "reprepared_from": job.id},
+                    )
+                    if not fresh_job.id:
+                        fresh_job.id = str(uuid4())
+                    mark_job_running(fresh_job)
+                    job = fresh_job
+                    scan.result = {
+                        **scan.result,
+                        "papers": {
+                            **_as_dict(scan.result.get("papers")),
+                            "status": "running",
+                            "prepared_job_id": job.id,
+                        },
+                        "heartbeat_at": _heartbeat_iso(),
+                    }
+                    session.commit()
         if prepared_before:
             service = PipelineService(session, pipeline_settings)
             prepared = dict(job.result)
@@ -436,10 +480,11 @@ def _scan_papers(
                 }
                 job.parameters = {**job.parameters, "delivery_direction_ids": sorted(direction_ids)}
             deadline = scan_deadline_monotonic(scan)
+            cancel_event = threading.Event()
             llm = (
-                LlmService(settings, deadline_monotonic=deadline)
+                LlmService(settings, deadline_monotonic=deadline, cancel_event=cancel_event)
                 if deadline is not None
-                else LlmService(settings)
+                else LlmService(settings, cancel_event=cancel_event)
             )
             planning = time.monotonic()
             key = (
@@ -474,7 +519,7 @@ def _scan_papers(
                         JobRun.status == JobStatus.COMPLETED,
                         JobRun.created_at >= datetime.now(UTC) - timedelta(hours=8),
                         JobRun.result["plan"]["cache_key"].as_string() == key,
-                        JobRun.result["phases"]["papers"]["candidates"].as_integer() > 0,
+                        JobRun.result["papers"]["candidates"].as_integer() > 0,
                     )
                     .order_by(JobRun.created_at.desc())
                     .limit(1)
@@ -513,15 +558,21 @@ def _scan_papers(
                     else {}
                 ),
             }
-            scan.result = {**scan.result, "plan": plan_record}
+            scan.result = {**scan.result, "plan": plan_record, "heartbeat_at": _heartbeat_iso()}
             session.commit()
+            def _is_scan_cancelled() -> bool:
+                if cancel_event.is_set():
+                    return True
+                if scan_deadline_reached(scan) or _cancel_requested(session, scan):
+                    cancel_event.set()
+                    return True
+                return False
+
             service = PipelineService(
                 session,
                 pipeline_settings,
                 llm_service=llm,
-                cancel_check=lambda: (
-                    scan_deadline_reached(scan) or _cancel_requested(session, scan)
-                ),
+                cancel_check=_is_scan_cancelled,
             )
 
             def show_progress(details: dict[str, Any]) -> None:
@@ -529,7 +580,7 @@ def _scan_papers(
                 stage = {**previous_papers, **details, "status": "running"}
                 if details.get("previews") and "first_candidate_seconds" not in previous_papers:
                     stage["first_candidate_seconds"] = round(time.monotonic() - planning, 2)
-                scan.result = {**scan.result, "papers": stage}
+                scan.result = {**scan.result, "papers": stage, "heartbeat_at": _heartbeat_iso()}
                 session.commit()
 
             prepare_kwargs: dict[str, Any] = {}
@@ -559,6 +610,7 @@ def _scan_papers(
                     **({"search_steps": prepared["search_steps"]} if prepared.get("search_steps")
                        else {}),
                 },
+                "heartbeat_at": _heartbeat_iso(),
             }
             session.commit()
         else:
@@ -649,6 +701,7 @@ def _scan_papers(
         notes.append("部分精读候选的视觉核查服务暂不可用")
     if prepared.get("table_target_unconfirmed"):
         notes.append("未能核验研究目标指定的图表读数")
+    already_pushed = _as_dict(prepared.get("performance")).get("previously_pushed", 0)
     if not published:
         if not candidates and prepared.get("errors"):
             notes.append("部分文献源或筛选步骤未成功，未得到可用候选")
@@ -659,7 +712,10 @@ def _scan_papers(
         elif not candidates:
             notes.append("回溯窗口内没有检索到候选论文")
         elif not prepared.get("prepared"):
-            notes.append("已分析候选论文，暂无达到画像相关性门槛的论文")
+            if already_pushed and already_pushed >= candidates:
+                notes.append("候选论文已在历史扫描中推送，暂无新增")
+            else:
+                notes.append("已分析候选论文，暂无达到画像相关性门槛的论文")
         else:
             notes.append("已筛出相关论文，去重和推送资格复核后暂无新增")
     performance = {}
@@ -669,7 +725,6 @@ def _scan_papers(
             "performance": prepared["performance"],
             "first_candidate_seconds": paper_progress.get("first_candidate_seconds"),
         }
-    already_pushed = _as_dict(prepared.get("performance")).get("previously_pushed", 0)
     goal_unmet = goal and not published and not prepared.get("prepared") and not already_pushed
     return {
         **({"executed_sources": executed_sources} if scan is not None else {}),
@@ -771,12 +826,21 @@ def execute_scan(session: Session, settings: Settings, scan_id: str) -> None:
         if not read_preferences(settings).enabled:
             return
         scan.result = {
-            **previous, "papers": {**_as_dict(previous.get("papers")), "status": "running"}
+            **previous,
+            "papers": {**_as_dict(previous.get("papers")), "status": "running"},
+            "heartbeat_at": _heartbeat_iso(),
         }
+    else:
+        scan.result = {**previous, "heartbeat_at": _heartbeat_iso()}
     mark_job_running(scan)
     session.commit()
 
-    today = datetime.now(ZoneInfo(settings.schedule_timezone)).date()
+    zone = ZoneInfo(settings.schedule_timezone)
+    today = (
+        _as_utc(scan.scheduled_for).astimezone(zone).date()
+        if scan.scheduled_for is not None
+        else datetime.now(zone).date()
+    )
     if settings.desktop_managed and scan.parameters.get("include_news", False):
         from app.workers.radar_tasks import run_desktop_news
 
@@ -823,6 +887,7 @@ def execute_scan(session: Session, settings: Settings, scan_id: str) -> None:
             mark_job_running(job)
         job_id = job.id
         results[phase] = {"status": "running"}
+        results["heartbeat_at"] = _heartbeat_iso()
         scan.result = dict(results)
         session.commit()
         try:
@@ -840,7 +905,8 @@ def execute_scan(session: Session, settings: Settings, scan_id: str) -> None:
                 session.commit()
                 return
             logger.exception("Radar scan failed id=%s phase=%s", scan_id, phase)
-            child = session.get(JobRun, job_id)
+            active_job_id = _as_dict(scan.result.get(phase)).get("prepared_job_id") or job_id
+            child = session.get(JobRun, active_job_id) if isinstance(active_job_id, str) else None
             if child is not None:
                 mark_job_failed(child, "Radar scan stage failed")
             results[phase] = {
@@ -861,6 +927,7 @@ def execute_scan(session: Session, settings: Settings, scan_id: str) -> None:
             return
         if "plan" in scan.result:
             results["plan"] = scan.result["plan"]
+        results["heartbeat_at"] = _heartbeat_iso()
         scan.result = dict(results)
         session.commit()
         if results[phase]["status"] == "prepared":
@@ -874,5 +941,6 @@ def execute_scan(session: Session, settings: Settings, scan_id: str) -> None:
     if states == {"failed"}:
         mark_job_failed(scan, "扫描失败，请查看各阶段的错误。")
     else:
-        mark_job_completed(scan, {**results, "partial": states != {"completed"}})
+        partial = bool(states) and states != {"completed"}
+        mark_job_completed(scan, {**results, "partial": partial})
     session.commit()

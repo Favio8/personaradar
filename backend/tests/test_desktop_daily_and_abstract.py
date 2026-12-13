@@ -286,3 +286,100 @@ def test_sync_paper_notices_read_marks_notice_once_all_linked_papers_read():
     _sync_paper_notices_read(db, {15}, NOW)
     assert notice_multi.read_at == NOW
 
+
+def test_save_preferences_clears_dedupe_key_on_cancelled_prepared_job(tmp_path):
+    from sqlalchemy import JSON, BigInteger, Integer, MetaData, create_engine
+    from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+    from sqlalchemy.orm import Session
+
+    engine = create_engine("sqlite://")
+    meta = MetaData()
+    table = JobRun.__table__.to_metadata(meta)
+    for col in table.columns:
+        if isinstance(col.type, (ARRAY, JSONB)):
+            col.type = JSON()
+        elif isinstance(col.type, BigInteger):
+            col.type = Integer()
+    try:
+        meta.create_all(engine)
+        settings = desktop_settings(tmp_path)
+        now = datetime(2026, 12, 2, 0, 45, tzinfo=UTC)  # 08:45 Shanghai
+        slot = datetime(2026, 12, 2, 1, 0, tzinfo=UTC)  # 09:00 Shanghai
+        with Session(engine) as session:
+            # Skip PG advisory lock on SQLite.
+            original_lock = daily_scan.lock_workspace_scans
+            daily_scan.lock_workspace_scans = lambda _s: None  # type: ignore[assignment]
+            try:
+                daily_scan.save_preferences(
+                    session,
+                    settings,
+                    daily_scan.DailyScanInput(enabled=True, time_of_day="09:00"),
+                    now - timedelta(days=1),
+                )
+                prepared = JobRun(
+                    id="prepared-1",
+                    kind="radar_scan",
+                    chat_id="local_workspace",
+                    status=JobStatus.RUNNING.value,
+                    scheduled_for=slot,
+                    dedupe_key=daily_scan.slot_key(2, slot),
+                    parameters={"owner_account_id": 2},
+                    result={"papers": {"status": "prepared"}},
+                )
+                session.add(prepared)
+                session.commit()
+
+                # Disable (or move time earlier <= now) cancels prepared job AND clears dedupe_key.
+                daily_scan.save_preferences(
+                    session,
+                    settings,
+                    daily_scan.DailyScanInput(enabled=False, time_of_day="09:00"),
+                    now,
+                )
+                session.refresh(prepared)
+                assert prepared.status == JobStatus.CANCELLED.value
+                assert prepared.dedupe_key is None
+                # Same-day slot_job is now None so rescheduling forward later today won't deadlock!
+                assert daily_scan.slot_job(session, 2, slot) is None
+            finally:
+                daily_scan.lock_workspace_scans = original_lock  # type: ignore[assignment]
+    finally:
+        engine.dispose()
+
+
+def test_preferences_payload_reports_prepared_during_pre_midnight_lead(tmp_path, monkeypatch):
+    from zoneinfo import ZoneInfo
+
+    settings = desktop_settings(tmp_path)
+    db = Mock()
+    zone = ZoneInfo("Asia/Shanghai")
+    # Pick a future local date so scan_status() sees the scheduled slot as current (not expired).
+    future_local_day = datetime.now(zone).date() + timedelta(days=2)
+    late_local = datetime(
+        future_local_day.year, future_local_day.month, future_local_day.day, 23, 50, tzinfo=zone
+    )
+    late = late_local.astimezone(UTC)
+    tomorrow_slot = (late_local + timedelta(minutes=20)).astimezone(UTC)
+    values = daily_scan.DailyScanInput(enabled=True, time_of_day="00:10")
+    daily_scan.save_preferences(db, settings, values, late - timedelta(days=2))
+    prepared_job = JobRun(
+        id="pre-midnight-prepared",
+        status=JobStatus.RUNNING,
+        scheduled_for=tomorrow_slot,
+        parameters={"schedule_timezone": "Asia/Shanghai"},
+        result={"papers": {"status": "prepared"}},
+    )
+    seen_slots: list[datetime] = []
+
+    def fake_slot_job(_session, _account_id, slot):
+        seen_slots.append(slot)
+        return prepared_job if slot == tomorrow_slot else None
+
+    monkeypatch.setattr(daily_scan, "slot_job", fake_slot_job)
+    payload = daily_scan.preferences_payload(db, settings, 2, late)
+    assert seen_slots == [tomorrow_slot]
+    assert payload["prepared"] is True
+    assert payload["next_run_at"] == tomorrow_slot
+    assert payload["due"] is False
+
+

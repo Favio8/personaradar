@@ -28,21 +28,33 @@ def installed() -> set[str]:
     return {item["name"] for item in response.json()["models"]}
 
 
+def _model_present(model: str, present: set[str]) -> bool:
+    candidates = {model, f"{model}:latest"} if ":" not in model else {model}
+    return bool(candidates & present)
+
+
 def status(settings: Settings | None = None) -> dict[str, Any]:
     with _lock:
         result = dict(_progress)
-    active_host = bool(
-        settings
-        and settings.llm_provider == "ollama"
-        and settings.ollama_base_url.rstrip("/") == _host().rstrip("/")
-    )
     result.update(
         engine=os.environ.get("PERSONARADAR_MODEL_ENGINE", "system"),
         model_count=len(MODELS),
-        configured_text_ready=False if active_host else None,
-        configured_vision_ready=False if active_host else None,
+        configured_text_ready=None,
+        configured_vision_ready=None,
     )
+    active_host = False
     try:
+        host = _host()
+        active_host = bool(
+            settings
+            and settings.llm_provider == "ollama"
+            and settings.ollama_base_url.rstrip("/") == host.rstrip("/")
+        )
+        if active_host:
+            result.update(
+                configured_text_ready=False,
+                configured_vision_ready=False,
+            )
         present = installed()
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         message = "系统 Ollama 未连接。请重新打开它，或退出并重新启动 PersonaRadar 以使用内置引擎。"
@@ -56,14 +68,16 @@ def status(settings: Settings | None = None) -> dict[str, Any]:
         }
     if active_host and settings:
         result.update(
-            configured_text_ready=settings.minicpm_text_model in present,
+            configured_text_ready=_model_present(settings.minicpm_text_model, present),
             configured_vision_ready=not settings.minicpm_vision_model
-            or settings.minicpm_vision_model in present,
+            or _model_present(settings.minicpm_vision_model, present),
         )
     return {
         **result,
         "available": True,
-        "models": [{"name": model, "installed": model in present} for model in MODELS],
+        "models": [
+            {"name": model, "installed": _model_present(model, present)} for model in MODELS
+        ],
     }
 
 

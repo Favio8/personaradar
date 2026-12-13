@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -186,6 +187,37 @@ def news_readable(session: Session, item: NewsItem, account_id: int) -> bool:
     )
 
 
+def readable_news_ids(
+    session: Session, items: Sequence[NewsItem], account_id: int
+) -> set[int]:
+    readable: set[int] = set()
+    material_item_ids: list[int] = []
+    for item in items:
+        if (item.raw or {}).get("material_candidate_id"):
+            material_item_ids.append(item.id)
+        else:
+            readable.add(item.id)
+    if not material_item_ids:
+        return readable
+    accessible_ids = session.scalars(
+        select(Candidate.news_item_id)
+        .join(LabDirectionMaterial, LabDirectionMaterial.id == Candidate.material_id)
+        .join(LabDirection, LabDirection.id == Candidate.direction_id)
+        .where(
+            Candidate.news_item_id.in_(set(material_item_ids)),
+            LabDirectionMaterial.removed_at.is_(None),
+            or_(
+                LabDirection.status == "active",
+                LabDirection.owner_account_id == account_id,
+                LabDirection.created_by_account_id == account_id,
+            ),
+        )
+        .distinct()
+    )
+    readable.update(item_id for item_id in accessible_ids if item_id is not None)
+    return readable
+
+
 def _valid_review_origins(session: Session, usage: dict[str, Any]) -> list[Candidate]:
     records = usage.get("material_sources") or [
         {
@@ -231,6 +263,8 @@ def review_source_visible(session: Session, usage: dict[str, Any], account_id: i
 
 
 def material_fulltext(session: Session, paper: Paper, settings: Settings) -> FullDocument:
+    from pypdf.errors import PdfReadError
+
     from app.services.lab_materials import read_file_bytes
     from app.services.paper_documents import (
         FulltextUnavailable,
@@ -249,7 +283,14 @@ def material_fulltext(session: Session, paper: Paper, settings: Settings) -> Ful
             settings.admin_frontend_url.rstrip("/")
             + f"/portal/lab-directions/{material.direction_id}"
         )
-        document = parse_document(body, "application/pdf", url, settings)
+        try:
+            document = parse_document(body, "application/pdf", url, settings)
+        except FulltextUnavailable:
+            raise
+        except (PdfReadError, RecursionError, ValueError, OSError) as exc:
+            raise FulltextUnavailable(
+                "invalid_pdf", f"资料 PDF 解析失败（{type(exc).__name__}）"
+            ) from exc
         validate_document_identity(document, paper)
         document.coverage.update(
             material_candidate_id=origin.id, material_content_hash=origin.content_hash

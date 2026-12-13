@@ -3,9 +3,16 @@
 from typing import Any
 from unittest.mock import patch
 
-from app.db.models import MemberChatSubscription, MemberProfile
+from sqlalchemy import JSON, BigInteger, Integer, MetaData, create_engine, update
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.orm import Session
+
+from app.db.models import FeishuChat, MemberChatSubscription, MemberProfile, ProfileEvent
 from app.services.profile_learning import record_admin_update
 from app.services.profiles import (
+    add_keywords,
+    add_negative_keywords,
     inherit_explicit_profile,
     propagate_explicit_profile,
     set_direction,
@@ -185,3 +192,111 @@ def test_update_member_updates_person_profile() -> None:
     assert response.status_code == 200
     assert member.research_direction == "多模态大模型"
     assert "多模态大模型" in explicit_names(member)
+
+
+def test_mutators_preserve_concurrent_profile_data_and_use_for_update() -> None:
+    engine = create_engine("sqlite://")
+    engine.dialect.colspecs = {**engine.dialect.colspecs, ARRAY: JSON, JSONB: JSON}
+    meta = MetaData()
+    for model in (FeishuChat, MemberProfile, ProfileEvent):
+        table = model.__table__.to_metadata(meta)
+        for col in table.columns:
+            if isinstance(col.type, (ARRAY, JSONB)):
+                col.type = JSON()
+            elif isinstance(col.type, BigInteger):
+                col.type = Integer()
+    try:
+        meta.create_all(engine)
+        with Session(engine) as setup_session:
+            p = MemberProfile(
+                primary_chat_id="oc_a",
+                open_id="ou_lock",
+                research_direction="旧方向",
+                keywords=["旧词"],
+                negative_keywords=["旧排除"],
+                profile_data={
+                    "explicit": {"directions": [], "negative_topics": []},
+                    "inferred": {"directions": [], "negative_topics": []},
+                    "temporary": {"directions": []},
+                },
+            )
+            setup_session.add(p)
+            setup_session.commit()
+            pid = p.id
+
+        with Session(engine) as s1, Session(engine) as s2:
+            loaded = s1.get(MemberProfile, pid)
+            assert loaded is not None
+            # Simulate a concurrent worker updating inferred profile_data and keywords.
+            s2.execute(
+                update(MemberProfile)
+                .where(MemberProfile.id == pid)
+                .values(
+                    keywords=["旧词", "并发词"],
+                    profile_data={
+                        "explicit": {"directions": [], "negative_topics": []},
+                        "inferred": {
+                            "directions": [{"name": "并发学习主题", "weight": 0.6}],
+                            "negative_topics": [],
+                        },
+                        "temporary": {"directions": []},
+                    },
+                )
+            )
+            s2.commit()
+
+            add_keywords(loaded, "新关键词")
+            s1.commit()
+            assert "并发词" in loaded.keywords
+            assert "新关键词" in loaded.keywords
+            assert loaded.profile_data["inferred"]["directions"] == [
+                {"name": "并发学习主题", "weight": 0.6}
+            ]
+
+            # Also verify record_admin_update merges fresh profile_data before syncing explicit.
+            s2.execute(
+                update(MemberProfile)
+                .where(MemberProfile.id == pid)
+                .values(
+                    profile_data={
+                        "explicit": {"directions": [], "negative_topics": []},
+                        "inferred": {
+                            "directions": [{"name": "第二次并发主题", "weight": 0.7}],
+                            "negative_topics": [],
+                        },
+                        "temporary": {"directions": []},
+                    }
+                )
+            )
+            s2.commit()
+            loaded.research_direction = "新方向"
+            record_admin_update(loaded, source="admin")
+            s1.commit()
+            assert loaded.profile_data["inferred"]["directions"] == [
+                {"name": "第二次并发主题", "weight": 0.7}
+            ]
+            assert "新方向" in explicit_names(loaded)
+
+            add_negative_keywords(loaded, "广告")
+            s1.commit()
+            assert "广告" in loaded.negative_keywords
+
+        # Verify propagate_explicit_profile emits FOR UPDATE in PostgreSQL dialect.
+        captured: list[str] = []
+
+        class SqlProbeSession:
+            def scalars(self, stmt):  # type: ignore[no-untyped-def]
+                captured.append(str(stmt.compile(dialect=postgresql.dialect())))
+
+                class Empty:
+                    def all(self):  # type: ignore[no-untyped-def]
+                        return []
+
+                return Empty()
+
+        probe_profile = make_profile(id=1, open_id="ou_probe")
+        with patch("app.services.profiles.object_session", return_value=SqlProbeSession()):
+            propagate_explicit_profile(probe_profile)
+        assert captured and "FOR UPDATE" in captured[0]
+    finally:
+        engine.dispose()

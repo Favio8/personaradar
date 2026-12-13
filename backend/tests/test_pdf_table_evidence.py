@@ -249,3 +249,57 @@ def test_method_extraction_primary_row_label_and_ours_vs_baseline_comparison():
     assert comps[0]["delta"] == "-14"
     assert "63.0 vs" in comps[0]["summary"]
 
+
+@pytest.mark.parametrize("rotation", [90, 270])
+def test_rotated_landscape_table_crop_and_corroboration(rotation: int) -> None:
+    from app.services.pdf_table_evidence import page_table_crops, salient_table_cell_targets
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=250, height=500)
+    key = NameObject
+    page[key("/Resources")] = DictionaryObject({key("/Font"): DictionaryObject({
+        key("/F1"): DictionaryObject({
+            key("/Type"): key("/Font"), key("/Subtype"): key("/Type1"),
+            key("/BaseFont"): key("/Helvetica"),
+        }),
+    })})
+    content = DecodedStreamObject()
+    if rotation == 90:
+        # /Rotate 90 CW: user +Y -> display +X, user +X -> display -Y.
+        content.set_data(
+            b"BT /F1 12 Tf "
+            b"0 1 -1 0 40 40 Tm (Table 3: Rotated benchmark) Tj "
+            b"0 1 -1 0 70 40 Tm (Method) Tj 0 1 -1 0 70 200 Tm (Accuracy) Tj "
+            b"0 1 -1 0 100 40 Tm (Baseline) Tj 0 1 -1 0 100 200 Tm (78.2) Tj "
+            b"0 1 -1 0 125 40 Tm (Ours) Tj 0 1 -1 0 125 200 Tm (91.6) Tj ET"
+        )
+    else:
+        # /Rotate 270 CW (90 CCW): user -Y -> display +X, user +X -> display +Y.
+        content.set_data(
+            b"BT /F1 12 Tf "
+            b"0 -1 1 0 210 460 Tm (Table 3: Rotated benchmark) Tj "
+            b"0 -1 1 0 180 460 Tm (Method) Tj 0 -1 1 0 180 300 Tm (Accuracy) Tj "
+            b"0 -1 1 0 150 460 Tm (Baseline) Tj 0 -1 1 0 150 300 Tm (78.2) Tj "
+            b"0 -1 1 0 125 460 Tm (Ours) Tj 0 -1 1 0 125 300 Tm (91.6) Tj ET"
+        )
+    page.replace_contents(content)
+    page.rotate(rotation)
+    stream = io.BytesIO()
+    writer.write(stream)
+    pdf_bytes = stream.getvalue()
+
+    crops = page_table_crops(pdf_bytes, 1)
+    assert [label for label, _ in crops] == ["3"]
+    assert table_crop(pdf_bytes, 1, "3") is not None
+    targets = salient_table_cell_targets(pdf_bytes, 1)
+    assert targets
+    item = EvidenceItem(
+        source_id="document-1",
+        page=1,
+        locator="Table 3",
+        observed="Ours · Accuracy = 91.6",
+    )
+    corroborated = corroborate_table_cells(pdf_bytes, [item])
+    assert [r.observed for r in corroborated] == ["Ours · Accuracy = 91.6"]
+
+

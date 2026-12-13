@@ -94,3 +94,34 @@ def test_configured_model_readiness_is_independent_of_official_downloads(monkeyp
     assert not any(item["installed"] for item in result["models"])
     settings.ollama_base_url = "http://different.example"
     assert models.status(settings)["configured_text_ready"] is None
+
+
+def test_status_handles_missing_host_env_and_latest_tag_fallback(monkeypatch):
+    monkeypatch.delenv("PERSONARADAR_MODEL_HOST", raising=False)
+    missing = models.status(Settings(_env_file=None, llm_provider="ollama"))
+    assert missing["available"] is False
+    assert missing["models"] == []
+
+    host = "http://127.0.0.1:7654"
+    monkeypatch.setenv("PERSONARADAR_MODEL_HOST", host)
+    monkeypatch.setattr(models, "installed", lambda: {"custom-text:latest", "custom-vision:latest"})
+    settings = Settings(
+        _env_file=None,
+        llm_provider="ollama",
+        ollama_base_url=host,
+        minicpm_text_model="custom-text",
+        minicpm_vision_model="custom-vision",
+    )
+    ready = models.status(settings)
+    assert ready["available"] is True
+    assert ready["configured_text_ready"] is True
+    assert ready["configured_vision_ready"] is True
+
+    pinned = Settings(
+        _env_file=None,
+        llm_provider="ollama",
+        ollama_base_url=host,
+        minicpm_text_model="custom-text:v2",
+        minicpm_vision_model="",
+    )
+    assert models.status(pinned)["configured_text_ready"] is False

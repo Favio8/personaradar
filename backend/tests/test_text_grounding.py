@@ -791,3 +791,33 @@ def test_pipeline_resolves_translated_aliases_for_unpersisted_cjk_direction() ->
     assert second == {"事件流去噪": ["event stream denoising"]}
     assert svc._json_completion.call_count == 1
 
+
+def test_ungrounded_numbers_rejects_substring_inside_year_or_larger_number() -> None:
+    from app.services.claim_grounding import ungrounded_numbers
+
+    # "20" and "25" are substrings of "2025", but must NOT ground "20%" / "25%".
+    assert ungrounded_numbers("性能提升20%和25%", "Published in 2025.") == ["20%", "25%"]
+    assert ungrounded_numbers("准确率提升10%", "Evaluated on 100 tasks.") == ["10%"]
+    # Boundary-delimited "10" in "10 percentage points" still grounds "10%".
+    assert ungrounded_numbers("提升10%", "Improves accuracy by 10 percentage points.") == []
+
+
+def test_numeric_sentence_binding_uses_boundary_match_not_substring_find() -> None:
+    from app.services.claim_grounding import find_numeric_binding_issues
+
+    # "10" must match "10%" (negative absolute error rate), NOT "100" after "by ".
+    src_err = (
+        "Improved by 100 samples across multiple evaluation benchmarks in total, "
+        "the final error rate is 10%."
+    )
+    issues_err = find_numeric_binding_issues("错误率提升10%。", src_err)
+    assert any("负向绝对指标" in issue for issue in issues_err)
+
+    # "10" must match "10%" after "drops to", NOT the earlier "100".
+    src_deg = (
+        "Evaluated on 100 benchmarks across diverse settings, "
+        "performance drops to 10% under shift."
+    )
+    issues_deg = find_numeric_binding_issues("性能提升至10%。", src_deg)
+    assert any("性能下降" in issue for issue in issues_deg)
+

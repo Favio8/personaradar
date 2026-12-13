@@ -34,6 +34,7 @@ from app.db.models_research_directions import (
     PARSE_USER_ONLY,
     DirectionPaperReference,
 )
+from app.services.paper_documents import PDFIUM_LOCK
 from app.services.pdf_text import extracted_text
 from app.services.research_directions import (
     DirectionError,
@@ -497,7 +498,7 @@ def parse_pdf_bytes(
         raise ValueError("PDF 已加密，无法读取")
     info: Any = reader.metadata or {}
     try:
-        with pdfium.PdfDocument(data) as document:
+        with PDFIUM_LOCK, pdfium.PdfDocument(data) as document:
             pages = []
             first_page = []
             for index in range(min(len(document), settings.rd_max_pdf_pages)):

@@ -188,8 +188,46 @@ def page_has_table_caption(text: str) -> bool:
     return any(caption_table_label(line) is not None for line in (text or "").splitlines())
 
 
-def _rows(page: Any) -> list[list[Cell]]:
-    left, bottom, right, top = page.get_bbox()
+def _display_bbox(
+    bbox: tuple[float, float, float, float], rotation: int
+) -> tuple[float, float, float, float]:
+    rot = rotation % 360
+    if rot == 0:
+        return bbox
+    bl, bb, br, bt = bbox
+    uw, uh = br - bl, bt - bb
+    if rot in (90, 270):
+        return (0.0, 0.0, uh, uw)
+    return (0.0, 0.0, uw, uh)
+
+
+def _transform_box(
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    bbox: tuple[float, float, float, float],
+    rotation: int,
+) -> tuple[float, float, float, float]:
+    rot = rotation % 360
+    if rot == 0:
+        return (x1, y1, x2, y2)
+    bl, bb, br, bt = bbox
+    uw, uh = br - bl, bt - bb
+    ux1, uy1, ux2, uy2 = x1 - bl, y1 - bb, x2 - bl, y2 - bb
+    if rot == 90:
+        return (uy1, uw - ux2, uy2, uw - ux1)
+    if rot == 180:
+        return (uw - ux2, uh - uy2, uw - ux1, uh - uy1)
+    if rot == 270:
+        return (uh - uy2, ux1, uh - uy1, ux2)
+    return (x1, y1, x2, y2)
+
+
+def _rows(page: Any, *, rotation: int = 0) -> list[list[Cell]]:
+    bbox = page.get_bbox()
+    left, bottom, right, top = bbox
+    rot = rotation % 360
     text = page.get_textpage()
     try:
         # Store (x1, y1, x2, y2, ch, index, lx1, ly1, lx2, ly2):
@@ -210,6 +248,9 @@ def _rows(page: Any) -> list[list[Cell]]:
             if x1 >= x2 or y1 >= y2:
                 x1, y1, x2, y2 = lx1, ly1, lx2, ly2
             if left <= lx1 < lx2 <= right and bottom <= ly1 < ly2 <= top:
+                if rot:
+                    x1, y1, x2, y2 = _transform_box(x1, y1, x2, y2, bbox, rot)
+                    lx1, ly1, lx2, ly2 = _transform_box(lx1, ly1, lx2, ly2, bbox, rot)
                 chars.append((x1, y1, x2, y2, ch, index, lx1, ly1, lx2, ly2))
         bands: list[list[_Glyph]] = []
         for item in sorted(chars, key=lambda c: (-c[7], c[6])):
@@ -768,9 +809,10 @@ def _page_rows_and_bbox(
                 return None
             page = pdf[number - 1]
             try:
-                if page.get_rotation():
+                rot = page.get_rotation() % 360
+                if rot not in (0, 90, 180, 270):
                     return None
-                return _rows(page), page.get_bbox()
+                return _rows(page, rotation=rot), _display_bbox(page.get_bbox(), rot)
             except pdfium.PdfiumError:
                 return None
             finally:
@@ -1087,10 +1129,11 @@ def corroborate_table_cells(body: bytes, items: list[EvidenceItem]) -> list[Evid
                 if item.page not in layouts:
                     page = pdf[item.page - 1]
                     try:
+                        rot = page.get_rotation() % 360
                         layouts[item.page] = (
-                            ([], page.get_bbox())
-                            if page.get_rotation()
-                            else (_rows(page), page.get_bbox())
+                            (_rows(page, rotation=rot), _display_bbox(page.get_bbox(), rot))
+                            if rot in (0, 90, 180, 270)
+                            else ([], page.get_bbox())
                         )
                     except pdfium.PdfiumError:
                         layouts[item.page] = ([], (0.0, 0.0, 0.0, 0.0))

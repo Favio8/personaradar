@@ -72,7 +72,7 @@ def save_preferences(
             JobRun.kind == "radar_scan", JobRun.scheduled_for.is_not(None),
             JobRun.status == JobStatus.RUNNING,
             JobRun.result["papers"]["status"].as_string() == "prepared",
-        ).values(status=JobStatus.CANCELLED, finished_at=now))
+        ).values(status=JobStatus.CANCELLED, finished_at=now, dedupe_key=None))
     write_workspace_preferences(settings, SECTION, prefs.model_dump(mode="json"))
     session.commit()
 
@@ -121,15 +121,18 @@ def preferences_payload(
     session: Session, settings: Settings, account_id: int, now: datetime
 ) -> dict[str, object]:
     prefs = read_preferences(settings)
-    slot = local_occurrence(now, settings, prefs)
+    slot = preparation_slot(now, settings, prefs)
     job = slot_job(session, account_id, slot) if prefs.enabled else None
+    prepared = bool(job and scan_status(job) == "prepared")
     retry = retry_at(job)
     eligible = prefs.enabled_since is None or slot >= prefs.enabled_since
     available = eligible and (job is None or job.status == JobStatus.PENDING)
     if eligible and retry is not None and retry.astimezone(slot.tzinfo).date() == slot.date():
         next_run = retry
+    elif available or (eligible and prepared):
+        next_run = slot
     else:
-        next_run = slot if available else slot + timedelta(days=1)
+        next_run = slot + timedelta(days=1)
     return {
         "enabled": prefs.enabled,
         "time_of_day": prefs.time_of_day,
@@ -137,7 +140,7 @@ def preferences_payload(
         "timezone": settings.schedule_timezone,
         "next_run_at": next_run if prefs.enabled else None,
         "due": prefs.enabled and available and slot <= now,
-        "prepared": bool(job and scan_status(job) == "prepared"),
+        "prepared": prepared,
         "last_error": job.error if job is not None and job.status == JobStatus.FAILED else None,
     }
 

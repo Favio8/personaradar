@@ -45,3 +45,54 @@ def test_pdf_metadata_uses_complete_title_lines_and_ignores_reference_doi():
     assert paper["year"] == 2026
     assert paper["abstract"] == "We study efficient retrieval from agent memory."
     assert paper["doi"] is None
+
+
+def test_parse_pdf_bytes_acquires_pdfium_lock(monkeypatch):
+    from contextlib import contextmanager
+
+    from app.services import direction_papers
+
+    events: list[str] = []
+
+    class TrackingLock:
+        def __enter__(self):
+            events.append("enter")
+            return self
+
+        def __exit__(self, *args):
+            events.append("exit")
+            return False
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({
+            NameObject("/F1"): DictionaryObject({
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+            }),
+        }),
+    })
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F1 16 Tf 60 715 Td (Thread Safe PDFium Test Paper) Tj ET\n")
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    output = BytesIO()
+    writer.write(output)
+
+    orig_doc = direction_papers.pdfium.PdfDocument
+
+    @contextmanager
+    def tracked_doc(data):
+        assert events == ["enter"], "PdfDocument opened outside PDFIUM_LOCK"
+        with orig_doc(data) as doc:
+            yield doc
+
+    monkeypatch.setattr(direction_papers, "PDFIUM_LOCK", TrackingLock())
+    monkeypatch.setattr(direction_papers.pdfium, "PdfDocument", tracked_doc)
+
+    paper = parse_pdf_bytes(
+        output.getvalue(), settings=Settings(_env_file=None), source="pdf_upload"
+    )
+    assert paper["title"] == "Thread Safe PDFium Test Paper"
+    assert events == ["enter", "exit"]

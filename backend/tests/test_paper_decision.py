@@ -110,7 +110,10 @@ def evaluate(service, **kwargs):
 
 
 def test_complete_and_missing_visuals(llm):
-    with patch("app.services.paper_documents.page_images", return_value=["a", "b", "c"]) as render:
+    with patch(
+        "app.services.paper_documents.page_image_pairs",
+        return_value=[(8, "a"), (9, "b"), (10, "c")],
+    ) as render:
         llm.inspect_paper_visuals.return_value["evidence"] += [
             dict(table(), page=12),
             dict(table(), source_id="other"),
@@ -193,7 +196,8 @@ def test_v47_can_promote_digest_after_one_model_selected_followup(llm):
         "action": "inspect_page", "page": 8, "reason": "有可辨认的数据行",
     }
     with patch(
-        "app.services.paper_documents.page_images", side_effect=[["thumbnail"], ["detail"]],
+        "app.services.paper_documents.page_image_pairs",
+        side_effect=[[(8, "thumbnail")], [(8, "detail")]],
     ) as render:
         result = evaluate(llm, settings=single_v47(), pdf_bytes=b"pdf", visual_pages=[8])
     assert result["deliverable"] and result["decision"]["tier"] == "must_read"
@@ -211,7 +215,7 @@ def test_v47_can_promote_digest_after_one_model_selected_followup(llm):
 def test_v47_followup_respects_stop_and_page_allowlist(llm, action, page):
     llm.assess_paper_decision.return_value["tier"] = "daily_digest"
     llm.plan_visual_followup.return_value = {"action": action, "page": page, "reason": "证据不足"}
-    with patch("app.services.paper_documents.page_images", return_value=["thumbnail"]):
+    with patch("app.services.paper_documents.page_image_pairs", return_value=[(8, "thumbnail")]):
         result = evaluate(llm, settings=single_v47(), pdf_bytes=b"pdf", visual_pages=[8])
     llm.inspect_paper_visuals.assert_not_called()
     assert result["decision"]["tier"] == "daily_digest"
@@ -225,7 +229,7 @@ def test_v47_does_not_promote_unconfirmed_reading(llm):
         "action": "inspect_page", "page": 8, "reason": "补读数据行",
     }
     llm.inspect_paper_visuals.return_value["evidence"][0]["observed"] = "Method A · Latency = 99.9"
-    with patch("app.services.paper_documents.page_images", return_value=["png"]):
+    with patch("app.services.paper_documents.page_image_pairs", return_value=[(8, "png")]):
         result = evaluate(llm, settings=single_v47(), pdf_bytes=b"pdf", visual_pages=[8])
     assert result["decision"]["tier"] == "daily_digest"
     assert result["visual_review"][1]["outcome"] == "insufficient"
@@ -303,7 +307,7 @@ def test_grounded_critic_rejects_invalid_verdicts(reply):
 def test_must_read_rejection_retains_verdict(llm, passed, results):
     llm.assess_paper_decision.return_value["key_results"] = results
     llm.critic_paper_decision.return_value.update(critic_passed=passed, critic_reason="review")
-    with patch("app.services.paper_documents.page_images", return_value=["png"]):
+    with patch("app.services.paper_documents.page_image_pairs", return_value=[(8, "png")]):
         result = evaluate(llm, pdf_bytes=b"pdf", visual_pages=[8])
     assert result["deliverable"] is passed and result["proposed_tier"] == "must_read"
     assert result["decision"]["tier"] == ("must_read" if passed else "discard")
@@ -332,7 +336,7 @@ def test_leaving_full_pdf_review_for_top_candidates_still_checks_abstract_eviden
 
 def test_unconfirmed_visual_cell_is_not_presented_as_evidence(llm):
     llm.inspect_paper_visuals.return_value["evidence"][0]["observed"] = "Method A · Latency = 99.9"
-    with patch("app.services.paper_documents.page_images", return_value=["png"]):
+    with patch("app.services.paper_documents.page_image_pairs", return_value=[(8, "png")]):
         result = evaluate(llm, pdf_bytes=b"pdf", visual_pages=[8])
     assert result["deliverable"] and result["decision"]["tier"] == "daily_digest"
     assert result["decision"]["evidence"] == [abstract()]
@@ -340,7 +344,7 @@ def test_unconfirmed_visual_cell_is_not_presented_as_evidence(llm):
 
 def test_temporary_vision_outage_does_not_publish_duplicate_blocking_digest(llm):
     llm.inspect_paper_visuals.side_effect = LlmUnavailableError("offline")
-    with patch("app.services.paper_documents.page_images", return_value=["png"]):
+    with patch("app.services.paper_documents.page_image_pairs", return_value=[(8, "png")]):
         result = evaluate(llm, pdf_bytes=b"pdf", visual_pages=[8])
     assert result["vision_retryable"] and not result["deliverable"]
     assert "vision_temporarily_unavailable" in result["gate_reasons"]
@@ -571,13 +575,13 @@ def test_direct_visual_inspection_records_visual_review_and_crops_detected_table
     )
     pdf = _pdf(False)
     crops_used: list[tuple[float, float, float, float]] = []
-    real_page_images = paper_documents.page_images
+    real_page_image_pairs = paper_documents.page_image_pairs
 
-    def spy_page_images(body, pages, **kwargs):
+    def spy_page_image_pairs(body, pages, **kwargs):
         crops_used.append(kwargs.get("crop", (0, 0, 0, 0)))
-        return real_page_images(body, pages, **kwargs)
+        return real_page_image_pairs(body, pages, **kwargs)
 
-    monkeypatch.setattr(paper_documents, "page_images", spy_page_images)
+    monkeypatch.setattr(paper_documents, "page_image_pairs", spy_page_image_pairs)
     llm.inspect_paper_visuals.return_value = {
         "sufficient": True,
         "reason": "已提取待核对读数",
@@ -822,5 +826,70 @@ def test_regenerate_deep_reading_note_replaces_legacy_html():
     assert "原文定位证据" not in new_html
     assert "质检理由与模型版本" not in new_html
     assert "五、局限性与风险边界" not in new_html
+
+
+def test_partial_render_preserves_exact_page_numbers_without_drift(llm):
+    # Page 9 fails to render out of [8, 9, 10] -> only pages [8, 10] and their 2 images are passed.
+    with patch(
+        "app.services.paper_documents.page_image_pairs",
+        return_value=[(8, "img-8"), (10, "img-10")],
+    ):
+        result = evaluate(llm, pdf_bytes=b"pdf", visual_pages=[8, 9, 10], max_pdf_pages=12)
+    assert result["deliverable"] and result["decision"]["tier"] == "must_read"
+    assert llm.inspect_paper_visuals.call_args.kwargs["pages"] == [8, 10]
+    assert llm.inspect_paper_visuals.call_args.kwargs["images"] == ["img-8", "img-10"]
+
+    # Followup overview passes only rendered pages [8, 10] so plan_visual_followup never drifts.
+    llm.assess_paper_decision.return_value["tier"] = "daily_digest"
+    llm.plan_visual_followup.return_value = {"action": "inspect_page", "page": 8, "reason": "ok"}
+    with patch(
+        "app.services.paper_documents.page_image_pairs",
+        side_effect=[[(8, "thumb-8"), (10, "thumb-10")], [(8, "detail-8")]],
+    ):
+        followup_res = evaluate(
+            llm, settings=single_v47(), pdf_bytes=b"pdf", visual_pages=[8, 9, 10], max_pdf_pages=12
+        )
+    assert followup_res["decision"]["tier"] == "must_read"
+    assert llm.plan_visual_followup.call_args.kwargs["pages"] == [8, 10]
+    assert llm.plan_visual_followup.call_args.kwargs["images"] == ["thumb-8", "thumb-10"]
+
+
+def test_cell_loop_preserves_confirmed_cells_on_value_error_and_midloop_outage(llm, monkeypatch):
+    from app.services import paper_decision, pdf_table_evidence
+
+    monkeypatch.setattr(
+        paper_decision, "corroborate_table_cells", pdf_table_evidence.corroborate_table_cells
+    )
+    pdf = _pdf(False)
+    # Two cell targets on page 1: first confirms, second raises LlmUnavailableError.
+    # Confirmed cell from the first call must be preserved instead of discarded!
+    first_reply = {
+        "sufficient": True,
+        "reason": "已提取",
+        "evidence": [
+            {
+                "source_id": "document-1",
+                "page": 1,
+                "locator": "Table 2",
+                "observed": "Transformer base · BLEU / EN-DE = 27.3",
+            }
+        ],
+    }
+    llm.inspect_paper_visuals.side_effect = [first_reply, LlmUnavailableError("mid-loop outage")]
+    items, reason, _ = paper_decision.inspect_visual_evidence(
+        llm, make_paper(1, "Transformer"), pdf, [1]
+    )
+    assert len(items) == 1
+    assert "27.3" in items[0].observed
+    assert "已核对" in reason
+
+    # First cell raises ValueError (malformed JSON), second cell confirms -> preserved!
+    llm.inspect_paper_visuals.side_effect = [ValueError("bad json"), first_reply]
+    items2, _, _ = paper_decision.inspect_visual_evidence(
+        llm, make_paper(1, "Transformer"), pdf, [1]
+    )
+    assert len(items2) == 1
+    assert "27.3" in items2[0].observed
+
 
 
