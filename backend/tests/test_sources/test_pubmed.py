@@ -151,3 +151,32 @@ def test_pubmed_retries_on_429(monkeypatch) -> None:
     assert mock_get.call_count == 2
     assert len(sleeps) == 1
 
+
+def test_pubmed_retries_500_handles_non_json_and_shares_throttle(monkeypatch) -> None:
+    import httpx
+
+    sleeps: list[float] = []
+    monkeypatch.setattr("app.services.sources.pubmed.time.sleep", sleeps.append)
+    source_a = PubMedSource()
+    source_b = PubMedSource()
+
+    # Shared class-level throttle applies across separate instances.
+    PubMedSource._last_request_ts = 0.0
+    source_a._throttle()
+    source_b._throttle()
+    assert len(sleeps) >= 1
+
+    # Retries HTTP 500 and returns [] on non-JSON 200 error page.
+    sleeps.clear()
+    monkeypatch.setattr(source_a, "_throttle", lambda: None)
+    req = httpx.Request("GET", "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi")
+    responses = [
+        httpx.Response(500, text="Server Error", request=req),
+        httpx.Response(200, text="<html>unavailable</html>", request=req),
+    ]
+    with patch("app.services.sources.pubmed.httpx.get", side_effect=responses) as mock_get:
+        assert source_a.search("medical imaging", max_results=3) == []
+    assert mock_get.call_count == 2
+    assert len(sleeps) == 1
+
+

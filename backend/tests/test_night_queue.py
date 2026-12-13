@@ -48,3 +48,42 @@ def test_min_interval_from_config() -> None:
     chat = _chat(push_config={"min_interval_minutes": 10})
     assert min_interval_seconds(chat) == 600
     assert min_interval_seconds(None) == 300
+
+
+def test_dequeue_due_uses_for_update_skip_locked() -> None:
+    from sqlalchemy.dialects import postgresql
+
+    from app.services.night_queue import NightQueueService
+
+    captured: list[object] = []
+
+    class _Recorder:
+        def scalars(self, stmt: object) -> list[object]:
+            captured.append(stmt)
+            return []
+
+    NightQueueService(_Recorder()).dequeue_due(limit=10)  # type: ignore[arg-type]
+    sql = str(captured[0].compile(dialect=postgresql.dialect())).upper()  # type: ignore[union-attr]
+    assert "FOR UPDATE SKIP LOCKED" in sql
+
+
+def test_process_night_queue_skips_when_redis_lock_is_held(monkeypatch) -> None:
+    from app.workers import tasks
+
+    class _BusyLock:
+        def acquire(self, blocking: bool = False) -> bool:
+            assert blocking is False
+            return False
+
+    class _BusyRedis:
+        def lock(self, *_args: object, **_kwargs: object) -> _BusyLock:
+            return _BusyLock()
+
+    monkeypatch.setattr(tasks, "_redis", lambda decode_responses=False: _BusyRedis())
+    monkeypatch.setattr(
+        tasks,
+        "SessionLocal",
+        lambda: (_ for _ in ()).throw(AssertionError("should not open DB when lock is held")),
+    )
+    result = tasks.process_night_queue()
+    assert result == {"sent": 0, "failed": 0, "checked": 0, "skipped": True}

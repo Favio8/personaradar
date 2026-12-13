@@ -6,6 +6,7 @@ from datetime import UTC, datetime, time, timedelta
 from itertools import islice
 from zoneinfo import ZoneInfo
 
+from redis.exceptions import LockError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -191,7 +192,7 @@ def refresh_news(session: Session, settings: Settings, *, force: bool = False) -
         return
     try:
         service = NewsPipelineService(session, settings=settings)
-        result = service.ingest(open_id=LOCAL_SCHOLAR, desktop_delivery=True)
+        result = service.ingest(open_id=LOCAL_SCHOLAR, desktop_delivery=True, force=force)
         now = datetime.now(UTC)
         prefs = read_delivery(settings)
         failed, feeds = result["failed"], result["feeds"]
@@ -203,5 +204,8 @@ def refresh_news(session: Session, settings: Settings, *, force: bool = False) -
         _realtime(session, prefs, now)
         _daily(session, settings, prefs, now, usable)
     finally:
-        if lock.owned():
-            lock.release()
+        try:
+            if lock.owned():
+                lock.release()
+        except LockError:
+            pass

@@ -1079,3 +1079,299 @@ def test_collections_cache_and_status_endpoint(session, monkeypatch):
         assert refreshed["can_write"] and calls == 2
     clear_collections_cache()
 
+
+def test_collections_cache_isolates_different_api_keys_and_strategy_fallback(session, monkeypatch):
+    from app.services.zotero_export import clear_collections_cache, get_collections_payload
+
+    clear_collections_cache()
+    seen_keys: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        key = req.headers.get("Zotero-API-Key", "")
+        if req.url.path == "/keys/current":
+            seen_keys.append(key)
+            return httpx.Response(
+                200,
+                json={"userID": 123, "access": {"user": {"library": True, "write": True}}},
+            )
+        if req.url.path == "/users/123/collections":
+            return httpx.Response(200, json=[collection(key[:4].upper(), f"Col-{key}")])
+        raise AssertionError(f"Unexpected {req.method} {req.url}")
+
+    member = MemberProfile(open_id="reader-keys")
+    session.add(member)
+    session.flush()
+    settings_a = config("web").model_copy(update={"zotero_api_key": SecretStr("key-alpha-111")})
+    settings_b = config("web").model_copy(update={"zotero_api_key": SecretStr("key-bravo-222")})
+    with http_client(handler) as http:
+        monkeypatch.setattr(
+            "app.services.zotero_export.ZoteroClient",
+            lambda s, **kw: ZoteroClient(s, http_client=http, **kw),
+        )
+        res_a = get_collections_payload(session, settings_a, member.id)
+        res_b = get_collections_payload(session, settings_b, member.id)
+        assert res_a["items"][0]["name"] == "Col-key-alpha-111"
+        assert res_b["items"][0]["name"] == "Col-key-bravo-222"
+        assert seen_keys == ["key-alpha-111", "key-bravo-222"]
+
+    # Defensive fallback: unexpected strategy never raises KeyError.
+    corrupt_settings = config("web").model_copy(
+        update={"zotero_web_pdf_strategy": "unexpected_value"}
+    )
+    payload = get_settings_payload(session, corrupt_settings, member.id)
+    assert payload["external_transfer_notice"]
+    clear_collections_cache()
+
+
+def test_zotero_for_update_never_holds_outbound_http_calls(session, paper, monkeypatch):
+    from sqlalchemy import event
+
+    from app.services import zotero_export
+
+    member = MemberProfile(open_id="reader-lock-order")
+    session.add_all([member, paper])
+    session.flush()
+
+    events: list[str] = []
+    bind = session.get_bind()
+
+    def before_cursor_execute(_conn, _cursor, statement, _params, _ctx, _executemany):
+        if "member_profiles" in statement and "FOR UPDATE" in statement.upper():
+            events.append("for_update")
+
+    # SQLite omits FOR UPDATE in SQL, so also wrap session.execute to detect with_for_update().
+    real_execute = session.execute
+
+    def tracked_execute(stmt, *args, **kwargs):
+        if getattr(stmt, "_for_update_arg", None) is not None:
+            events.append("for_update")
+        return real_execute(stmt, *args, **kwargs)
+
+    monkeypatch.setattr(session, "execute", tracked_execute)
+    event.listen(bind, "before_cursor_execute", before_cursor_execute)
+
+    settings = config("web")
+    remote = Library("web")
+    with http_client(remote) as http:
+        client = ZoteroClient(settings, http_client=http)
+        real_dest = zotero_export._destination
+
+        def tracked_dest(c, k):
+            events.append("http_destination")
+            return real_dest(c, k)
+
+        monkeypatch.setattr(zotero_export, "_destination", tracked_dest)
+
+        # 1. update_settings_payload runs _destination BEFORE FOR UPDATE.
+        events.clear()
+        update_settings_payload(
+            session,
+            settings,
+            member.id,
+            default_collection_key="AI",
+            auto_export_must_read=True,
+            client=client,
+        )
+        assert events.index("http_destination") < events.index("for_update")
+
+        # 2. enqueue_paper_export runs _destination BEFORE FOR UPDATE.
+        events.clear()
+        row, created = enqueue_paper_export(
+            session,
+            settings,
+            member_profile_id=member.id,
+            paper=paper,
+            decision_snapshot=None,
+            client=client,
+        )
+        assert created
+        assert events.index("http_destination") < events.index("for_update")
+
+        # 3. Re-enqueueing a succeeded export probes remote PDF BEFORE FOR UPDATE.
+        row.status = "succeeded"
+        row.item_key = "PARENT"
+        row.note_key = "NOTE"
+        row.recommendation_note_key = "REASON"
+        row.pdf_status = "saved"
+        row.pdf_attachment_key = "PDFKEY"
+        row.pdf_md5 = "deadbeef"
+        session.flush()
+
+        def tracked_stored_pdf(*_args, **_kwargs) -> bool:
+            events.append("http_pdf_probe")
+            return True
+
+        monkeypatch.setattr(client, "stored_pdf_matches", tracked_stored_pdf)
+        events.clear()
+        again, created_again = enqueue_paper_export(
+            session,
+            settings,
+            member_profile_id=member.id,
+            paper=paper,
+            decision_snapshot=None,
+            client=client,
+        )
+        assert again.id == row.id and not created_again
+        assert events.index("http_destination") < events.index("for_update")
+        assert events.index("http_pdf_probe") < events.index("for_update")
+
+    event.remove(bind, "before_cursor_execute", before_cursor_execute)
+
+
+def test_ensure_parent_in_collection_uses_deterministic_key_and_recovers_on_412(paper):
+    from app.services.zotero_client import _client_item_key
+
+    # 1. Live matching parent at client key -> PATCHes collection without duplicate POST.
+    token_live = "parent-live-token"
+    live_key = _client_item_key(token_live)
+    patched: list[tuple[str, dict]] = []
+    live_item = {
+        "key": live_key,
+        "version": 7,
+        "data": {
+            "itemType": "preprint",
+            "DOI": "10.1234/abc",
+            "collections": ["OLD"],
+        },
+    }
+
+    def live_handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET" and req.url.path.endswith("/items/top"):
+            return httpx.Response(200, json=[])
+        if req.method == "POST" and req.url.path.endswith("/items"):
+            (body,) = json.loads(req.content)
+            assert body["key"] == live_key and body["version"] == 0
+            return httpx.Response(412)
+        if req.method == "GET" and req.url.path.endswith("/items/" + live_key):
+            return httpx.Response(200, json=live_item)
+        if req.method == "PATCH" and req.url.path.endswith("/items/" + live_key):
+            assert req.headers["If-Unmodified-Since-Version"] == "7"
+            patched.append((live_key, json.loads(req.content)))
+            return httpx.Response(204)
+        raise AssertionError(f"Unexpected request: {req.method} {req.url}")
+
+    client = ZoteroClient(config("web"), http_client=http_client(live_handler))
+    assert (
+        client.ensure_parent_in_collection(paper=paper, collection_key="AI", write_token=token_live)
+        == live_key
+    )
+    assert patched == [(live_key, {"collections": ["OLD", "AI"]})]
+
+    # 2. Tombstoned/404 client key -> falls back to fresh write token without key/version.
+    token_dead = "parent-dead-token"
+    dead_key = _client_item_key(token_dead)
+    posts: list[tuple[dict, str]] = []
+
+    def tombstone_handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET" and req.url.path.endswith("/items/top"):
+            return httpx.Response(200, json=[])
+        if req.method == "POST" and req.url.path.endswith("/items"):
+            (body,) = json.loads(req.content)
+            posts.append((body, req.headers["Zotero-Write-Token"]))
+            if len(posts) == 1:
+                assert body["key"] == dead_key and body["version"] == 0
+                return httpx.Response(412)
+            assert "key" not in body and "version" not in body
+            return httpx.Response(
+                200, json={"successful": {"0": {"key": "SRVPARENT", "data": body}}, "failed": {}}
+            )
+        if req.method == "GET" and req.url.path.endswith("/items/" + dead_key):
+            return httpx.Response(404)
+        raise AssertionError(f"Unexpected request: {req.method} {req.url}")
+
+    tombstone_client = ZoteroClient(config("web"), http_client=http_client(tombstone_handler))
+    assert (
+        tombstone_client.ensure_parent_in_collection(
+            paper=paper, collection_key="AI", write_token=token_dead
+        )
+        == "SRVPARENT"
+    )
+    assert len(posts) == 2 and posts[0][1] != posts[1][1]
+
+
+def test_find_existing_parent_probes_all_three_identifiers(paper):
+    queries: list[str] = []
+    match_item = {
+        "key": "FOUND3",
+        "version": 1,
+        "data": {"itemType": "preprint", "DOI": "10.1234/abc", "collections": ["AI"]},
+    }
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET" and req.url.path.endswith("/items/top"):
+            q = req.url.params.get("q")
+            if q is not None:
+                queries.append(q)
+                return httpx.Response(200, json=[match_item] if len(queries) == 3 else [])
+            return httpx.Response(200, json=[])
+        raise AssertionError(f"Unexpected request: {req.method} {req.url}")
+
+    client = ZoteroClient(config("web"), http_client=http_client(handler))
+    found = client.find_existing_parent(normalize_paper_identifiers(paper), title=paper.title)
+    assert found is not None and found["key"] == "FOUND3"
+    assert queries == ["10.1234/abc", "2501.12345", paper.title]
+
+
+def test_manual_upgrade_rewrites_recommendation_note_when_reason_changes(session, paper):
+    settings = config("web")
+    remote = Library("web")
+    client = ZoteroClient(settings, http_client=http_client(remote))
+    member = MemberProfile(open_id="reader-upgrade-reason")
+    session.add_all([paper, member])
+    session.flush()
+
+    old_reading = "<h1>阅读笔记</h1><p>旧版阅读笔记</p>"
+    old_reason = "<h1>推荐理由</h1><p>旧版推荐理由</p>"
+    remote.items.update(
+        {
+            "PARENT": {"key": "PARENT", "version": 3, "data": {"collections": ["AI"]}},
+            "OLDNOTE": {
+                "key": "OLDNOTE",
+                "version": 3,
+                "data": {"itemType": "note", "parentItem": "PARENT", "note": old_reading},
+            },
+            "REASON": {
+                "key": "REASON",
+                "version": 3,
+                "data": {"itemType": "note", "parentItem": "PARENT", "note": old_reason},
+            },
+        }
+    )
+    old = ZoteroExport(
+        member_profile_id=member.id,
+        paper_id=paper.id,
+        mode="web",
+        library_id="123",
+        collection_key="AI",
+        dedupe_key="old-reason-dedupe",
+        note_version="reading-v2-old",
+        note_context={"title": paper.title, "has_fulltext": False},
+        item_key="PARENT",
+        note_key="OLDNOTE",
+        note_html=old_reading,
+        recommendation_note_key="REASON",
+        recommendation_note_html=old_reason,
+        status="succeeded",
+        pdf_status="unavailable",
+    )
+    session.add(old)
+    session.commit()
+
+    queued, created = enqueue_paper_export(
+        session,
+        settings,
+        member_profile_id=member.id,
+        paper=paper,
+        decision_snapshot={
+            "decision": {"must_read_reason": "新版强相关理由：提出关键稀疏注意力机制。"}
+        },
+        client=client,
+    )
+    assert queued.id == old.id and created
+    assert queued.recommendation_note_key is None
+    execute_zotero_export(session, settings, queued.id, client=client)
+    assert queued.status == "succeeded"
+    assert queued.recommendation_note_key == "REASON"
+    assert "新版强相关理由" in remote.items["REASON"]["data"]["note"]
+
+

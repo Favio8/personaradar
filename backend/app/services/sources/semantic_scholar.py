@@ -2,20 +2,22 @@ from __future__ import annotations
 
 import logging
 import random
+import threading
 import time
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, ClassVar
 from urllib.parse import quote
 
 import httpx
 
+from app.services.paper_ingestion import normalized_doi
 from app.services.sources.base import PaperCandidate, PaperSource
 
 logger = logging.getLogger(__name__)
 
 
-_RETRYABLE_STATUSES = {429, 502, 503, 504}
+_RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 _MAX_RETRY_AFTER_SECONDS = 15.0
 
 
@@ -39,6 +41,8 @@ def _parse_retry_after(raw: str | None) -> float | None:
 
 class SemanticScholarSource(PaperSource):
     source_type = "semantic_scholar"
+    _rate_lock: ClassVar[threading.Lock] = threading.Lock()
+    _last_request_ts: ClassVar[float] = 0.0
 
     def __init__(self, api_key: str = "", timeout: float = 15.0) -> None:
         clean_key = (api_key or "").strip()
@@ -46,7 +50,6 @@ class SemanticScholarSource(PaperSource):
         self.base_url = "https://api.semanticscholar.org/graph/v1"
         self.headers = {"x-api-key": clean_key} if clean_key else {}
         self.timeout = timeout
-        self._last_request = 0.0
 
     def search(
         self,
@@ -74,7 +77,11 @@ class SemanticScholarSource(PaperSource):
             params["publicationDateOrYear"] = f"{since:%Y-%m-%d}:{datetime.now(UTC):%Y-%m-%d}"
         response = self._get_with_retry(f"{self.base_url}/paper/search", params=params)
         response.raise_for_status()
-        payload = response.json()
+        try:
+            payload = response.json()
+        except ValueError:
+            logger.warning("Semantic Scholar search returned non-JSON response")
+            return []
         rows = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(rows, list):
             return []
@@ -92,7 +99,7 @@ class SemanticScholarSource(PaperSource):
     ) -> list[PaperCandidate]:
         terms = [value.strip() for value in categories if value.strip()]
         query = " ".join(terms) if terms else "computer science"
-        candidates = self.search(query, max_results=max_results)
+        candidates = self.search(query, max_results=max_results, since=since)
         since_aware = since if since.tzinfo else since.replace(tzinfo=UTC)
         filtered: list[PaperCandidate] = []
         for candidate in candidates:
@@ -119,12 +126,17 @@ class SemanticScholarSource(PaperSource):
         if response.status_code == 404:
             return None
         response.raise_for_status()
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError:
+            logger.warning("Semantic Scholar lookup returned non-JSON response")
+            return None
         return self._parse(data) if isinstance(data, dict) and data.get("paperId") else None
 
     def enrich(self, paper: PaperCandidate) -> PaperCandidate:
-        if paper.doi:
-            paper_id = paper.doi
+        norm_doi = normalized_doi(paper.doi) if paper.doi else None
+        if norm_doi:
+            paper_id = f"DOI:{norm_doi}"
         elif paper.source == "arxiv":
             paper_id = f"ARXIV:{paper.external_id}"
         elif paper.source == "semantic_scholar":
@@ -143,7 +155,11 @@ class SemanticScholarSource(PaperSource):
             return paper
         if response.status_code != 200:
             return paper
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError:
+            logger.warning("Semantic Scholar enrich returned non-JSON response")
+            return paper
         if not isinstance(data, dict):
             return paper
         paper.raw["citation_count"] = data.get("citationCount")
@@ -210,10 +226,11 @@ class SemanticScholarSource(PaperSource):
 
     def _rate_limit(self) -> None:
         min_interval = 0.35 if self.api_key else 1.1
-        elapsed = time.monotonic() - self._last_request
-        if elapsed < min_interval:
-            time.sleep(min_interval - elapsed)
-        self._last_request = time.monotonic()
+        with self._rate_lock:
+            elapsed = time.monotonic() - SemanticScholarSource._last_request_ts
+            if elapsed < min_interval:
+                time.sleep(min_interval - elapsed)
+            SemanticScholarSource._last_request_ts = time.monotonic()
 
     def _parse(self, data: dict[str, Any]) -> PaperCandidate:
         paper_id = str(data["paperId"])

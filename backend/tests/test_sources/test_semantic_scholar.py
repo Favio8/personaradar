@@ -154,3 +154,65 @@ def test_whitespace_only_api_key_is_ignored() -> None:
     assert trimmed.api_key == "clean-key"
     assert trimmed.headers == {"x-api-key": "clean-key"}
 
+
+def test_fetch_recent_forwards_since_and_enrich_normalizes_doi(monkeypatch) -> None:
+    import httpx
+
+    monkeypatch.setattr("app.services.sources.semantic_scholar.time.sleep", lambda _s: None)
+    source = SemanticScholarSource()
+    req = httpx.Request("GET", "https://api.semanticscholar.org/graph/v1/paper/search")
+    resp = httpx.Response(200, json={"data": []}, request=req)
+    with patch("app.services.sources.semantic_scholar.httpx.get", return_value=resp) as mock_get:
+        source.fetch_recent(
+            ["cs.AI"],
+            since=datetime(2026, 2, 1, tzinfo=UTC),
+            max_results=5,
+        )
+    assert mock_get.call_args.kwargs["params"]["publicationDateOrYear"].startswith("2026-02-01:")
+
+    paper = PaperCandidate(
+        source="crossref",
+        external_id="10.1000/XYZ.",
+        title="DOI Normalize",
+        authors=[],
+        abstract="",
+        url="https://doi.org/10.1000/XYZ.",
+        doi="https://doi.org/10.1000/XYZ.",
+    )
+    enrich_resp = httpx.Response(200, json={"citationCount": 7}, request=req)
+    with patch(
+        "app.services.sources.semantic_scholar.httpx.get", return_value=enrich_resp
+    ) as mock_enrich:
+        enriched = source.enrich(paper)
+    assert mock_enrich.call_args.args[0].endswith("/paper/DOI:10.1000/xyz")
+    assert enriched.raw["citation_count"] == 7
+
+
+def test_retries_http_500_handles_non_json_and_shares_rate_limit(monkeypatch) -> None:
+    import httpx
+
+    sleeps: list[float] = []
+    monkeypatch.setattr("app.services.sources.semantic_scholar.time.sleep", sleeps.append)
+    source_a = SemanticScholarSource()
+    source_b = SemanticScholarSource()
+
+    # Shared class-level rate limiter applies across separate instances.
+    SemanticScholarSource._last_request_ts = 0.0
+    source_a._rate_limit()
+    source_b._rate_limit()
+    assert len(sleeps) >= 1
+
+    # Retries HTTP 500 and handles non-JSON 200 cleanly.
+    sleeps.clear()
+    monkeypatch.setattr(source_a, "_rate_limit", lambda: None)
+    req = httpx.Request("GET", "https://api.semanticscholar.org/graph/v1/paper/search")
+    responses = [
+        httpx.Response(500, text="Internal Server Error", request=req),
+        httpx.Response(200, text="<html>maintenance</html>", request=req),
+    ]
+    with patch("app.services.sources.semantic_scholar.httpx.get", side_effect=responses) as mg:
+        assert source_a.search("agents", max_results=5) == []
+    assert mg.call_count == 2
+    assert len(sleeps) == 1
+
+

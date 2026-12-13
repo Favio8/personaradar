@@ -67,3 +67,47 @@ def test_fetch_failure_leaves_original_link_available(introduction_client):
     response = client.post(ENDPOINT)
     assert response.status_code == 502
     assert "打开原文" in response.json()["detail"]
+
+
+def test_refresh_news_threads_force_flag_to_ingest(monkeypatch):
+    from app.services import desktop_news
+
+    captured: dict[str, object] = {}
+
+    class _Lock:
+        def acquire(self, blocking: bool = False) -> bool:
+            return True
+
+        def owned(self) -> bool:
+            return True
+
+        def release(self) -> None:
+            return None
+
+    class _Redis:
+        def lock(self, *_args: object, **_kwargs: object) -> _Lock:
+            return _Lock()
+
+    class _Pipeline:
+        def __init__(self, _session: object, *, settings: Settings) -> None:
+            self._settings = settings
+
+        def ingest(
+            self,
+            *,
+            open_id: str | None = None,
+            desktop_delivery: bool = False,
+            force: bool = False,
+        ) -> dict[str, object]:
+            captured.update(open_id=open_id, desktop_delivery=desktop_delivery, force=force)
+            return {"feeds": 1, "failed": []}
+
+    monkeypatch.setattr(desktop_news, "get_redis", lambda: _Redis())
+    monkeypatch.setattr(desktop_news, "NewsPipelineService", _Pipeline)
+    monkeypatch.setattr(desktop_news, "read_delivery", lambda _s: Mock())
+    monkeypatch.setattr(desktop_news, "_realtime", lambda *_a: None)
+    monkeypatch.setattr(desktop_news, "_daily", lambda *_a: None)
+
+    settings = Settings(_env_file=None, desktop_managed=True, single_user_mode=True)
+    desktop_news.refresh_news(Mock(), settings, force=True)
+    assert captured == {"open_id": LOCAL_SCHOLAR, "desktop_delivery": True, "force": True}

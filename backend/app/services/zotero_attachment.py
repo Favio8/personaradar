@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
 
 from sqlalchemy import Select
 from sqlalchemy.orm import Session
@@ -12,7 +13,15 @@ from app.core.config import Settings
 from app.db.models import MemberRecommendation, Paper
 from app.db.models_paper_insights import PaperDocument
 from app.db.models_zotero import ZoteroExport
-from app.services.paper_documents import FulltextUnavailable, personal_pdf, read_document
+from app.services.paper_documents import (
+    FulltextUnavailable,
+    _discover_oa_pdf_urls,
+    _extract_doi,
+    discover_html_pdf_urls,
+    fetch_bytes,
+    personal_pdf,
+    read_document,
+)
 from app.services.safe_http import safe_article_url
 from app.services.zotero_client import (
     ZoteroClient,
@@ -24,6 +33,7 @@ from app.services.zotero_notes import latest_paper_pdf_document, recommendation_
 from app.services.zotero_webdav import ZoteroWebDAVClient
 
 logger = logging.getLogger(__name__)
+_REVIEW_ONLY_LIMIT_CODES = frozenset({"page_limit", "text_limit", "ocr_required"})
 
 
 def _public_url(value: str) -> str:
@@ -56,6 +66,54 @@ def _verified_document_bytes(
     return None
 
 
+def _fetch_raw_export_pdf(paper: Paper, settings: Settings) -> tuple[bytes, str] | None:
+    """Fallback raw PDF acquisition when fulltext-review limits (pages/chars/OCR) reject a PDF."""
+    deadline = time.monotonic() + 30.0
+    limit_bytes = settings.topic_knowledge_max_file_mb * 1024 * 1024
+    doi = _extract_doi(paper)
+    seed_urls: list[str | None] = [paper.pdf_url, paper.url]
+    if doi:
+        seed_urls.append(f"https://doi.org/{doi}")
+    if paper.source == "arxiv":
+        seed_urls.append(f"https://arxiv.org/pdf/{paper.external_id}")
+    queue: list[str] = list(dict.fromkeys(value for value in seed_urls if value))
+    tried: set[str] = set()
+    oa_checked = False
+    while queue or (doi and not oa_checked):
+        if time.monotonic() >= deadline:
+            break
+        if not queue:
+            oa_checked = True
+            discovered_oa, _closed = _discover_oa_pdf_urls(doi, settings, deadline)
+            for discovered in discovered_oa:
+                if discovered not in tried and discovered not in queue:
+                    queue.append(discovered)
+            if not queue:
+                break
+        url = queue.pop(0)
+        if url in tried:
+            continue
+        tried.add(url)
+        try:
+            body, mime, final_url = fetch_bytes(url, settings, deadline)
+        except Exception:
+            continue
+        if body.startswith(b"%PDF-"):
+            if len(body) > limit_bytes:
+                raise FulltextUnavailable("document_too_large", "全文超过文件大小上限")
+            return body, final_url
+        is_html = "html" in mime.casefold() or body[:512].lstrip().startswith(
+            (b"<", b"<!DOCTYPE", b"<!doctype")
+        )
+        if is_html:
+            discovered_links = discover_html_pdf_urls(
+                body.decode("utf-8", "replace"), final_url, doi=doi
+            )
+            fresh = [link for link in discovered_links if link not in tried and link not in queue]
+            queue = [*fresh, *queue]
+    return None
+
+
 def resolve_export_pdf(
     session: Session, settings: Settings, paper: Paper, row: ZoteroExport
 ) -> tuple[bytes, str]:
@@ -74,7 +132,15 @@ def resolve_export_pdf(
     hit = _verified_document_bytes(cached, settings)
     if hit is not None:
         return hit
-    document, body = personal_pdf(session, paper, settings)
+    try:
+        document, body = personal_pdf(session, paper, settings)
+    except FulltextUnavailable as exc:
+        if exc.code not in _REVIEW_ONLY_LIMIT_CODES:
+            raise
+        raw_hit = _fetch_raw_export_pdf(paper, settings)
+        if raw_hit is not None:
+            return raw_hit
+        raise
     return body, document.source_url
 
 
@@ -89,6 +155,30 @@ def _missing_pdf(row: ZoteroExport, exc: FulltextUnavailable) -> None:
         "document_too_large": "PDF 超过工作台允许的文件大小。",
         "encrypted": "PDF 需要解密后保存。",
     }.get(exc.code, "暂未取得可核验的 PDF，可查看论文原文。")
+
+
+def _pdf_attempt_nonce(row: ZoteroExport) -> int:
+    context = row.note_context
+    if not isinstance(context, dict):
+        return 0
+    raw = context.get("pdf_attempt_nonce", 0)
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0
+
+
+def _bump_pdf_attempt_nonce(row: ZoteroExport) -> None:
+    if not isinstance(row.note_context, dict):
+        return
+    context = dict(row.note_context)
+    context["pdf_attempt_nonce"] = _pdf_attempt_nonce(row) + 1
+    row.note_context = context
+
+
+def _pdf_write_token(row: ZoteroExport, parent: str, kind: str, digest: str) -> str:
+    nonce = _pdf_attempt_nonce(row)
+    suffix = f"/attempt/{nonce}" if nonce > 0 else ""
+    return hashlib.sha256(
+        f"{row.mode}/{row.library_id}/{parent}/{kind}/{digest}{suffix}".encode()
+    ).hexdigest()[:32]
 
 
 def _cleanup_orphan_attachment(
@@ -108,6 +198,7 @@ def _cleanup_orphan_attachment(
     if row.pdf_attachment_key == key:
         row.pdf_attachment_key = None
         row.pdf_md5 = None
+    _bump_pdf_attempt_nonce(row)
 
 
 def _write_linked_pdf(
@@ -138,9 +229,7 @@ def _write_linked_pdf(
         row.pdf_status = "unavailable"
         row.pdf_detail = "暂未找到可访问的公开 PDF 链接。"
         return row
-    token = hashlib.sha256(
-        f"{row.mode}/{row.library_id}/{parent}/linked-pdf/{target_url}".encode()
-    ).hexdigest()[:32]
+    token = _pdf_write_token(row, parent, "linked-pdf", target_url)
     key = client.ensure_linked_pdf_attachment(
         parent_item_key=parent, source_url=target_url, write_token=token
     )
@@ -179,9 +268,7 @@ def _write_webdav_pdf(
         row.pdf_detail = "已通过 WebDAV 同步 PDF 附件。"
         return row
 
-    token = hashlib.sha256(
-        f"{row.mode}/{row.library_id}/{parent}/webdav-pdf/{md5}".encode()
-    ).hexdigest()[:32]
+    token = _pdf_write_token(row, parent, "webdav-pdf", md5)
     created_fresh = False
     key = row.pdf_attachment_key if row.pdf_md5 == md5 else None
     if not key and existing is not None:
@@ -248,9 +335,7 @@ def write_pdf_attachment(
             existing = client.find_stored_pdf(parent, source_urls=known_urls, checksum=md5)
             if existing is None:
                 filename = pdf_filename_for_paper(paper)
-                token = hashlib.sha256(
-                    f"{row.mode}/{row.library_id}/{parent}/pdf/{md5}".encode()
-                ).hexdigest()[:32]
+                token = _pdf_write_token(row, parent, "pdf", md5)
                 created_fresh = False
                 key = row.pdf_attachment_key if row.pdf_md5 == md5 else None
                 if not key:

@@ -1,6 +1,6 @@
 import logging
 import threading
-import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 
@@ -93,22 +93,26 @@ def main() -> None:
         raise RuntimeError("FEISHU_APP_ID and FEISHU_APP_SECRET are required")
     message_handler = None if settings.single_user_mode else MessageHandler()
 
+    stop_event = threading.Event()
+    ws_alive = threading.Event()
+    executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="feishu-event")
+
     def heartbeat() -> None:
         redis = get_redis()
-        while True:
-            try:
-                redis.set(
-                    "research-radar:heartbeat:feishu",
-                    datetime.now(UTC).isoformat(),
-                    ex=300,
-                )
-            except Exception:
-                logger.exception("Failed to write Feishu worker heartbeat")
-            time.sleep(30)
+        while not stop_event.is_set():
+            if ws_alive.is_set():
+                try:
+                    redis.set(
+                        "research-radar:heartbeat:feishu",
+                        datetime.now(UTC).isoformat(),
+                        ex=300,
+                    )
+                except Exception:
+                    logger.exception("Failed to write Feishu worker heartbeat")
+            if stop_event.wait(30):
+                break
 
-    threading.Thread(target=heartbeat, name="feishu-heartbeat", daemon=True).start()
-
-    def on_message(event: P2ImMessageReceiveV1) -> None:
+    def _handle_message(event: P2ImMessageReceiveV1) -> None:
         try:
             incoming = build_incoming_message(event)
             if incoming is not None and message_handler is not None:
@@ -116,7 +120,7 @@ def main() -> None:
         except Exception:
             logger.exception("Unhandled Feishu message event")
 
-    def on_card_action(data: Any) -> None:
+    def _handle_card_action(data: Any) -> None:
         try:
             event = getattr(data, "event", None) or data
             action = getattr(event, "action", None)
@@ -162,7 +166,7 @@ def main() -> None:
                             PushLog.status == "success",
                         )
                     )
-                    if not receipt or open_id not in receipt.pushed_to_open_ids:
+                    if not receipt or open_id not in (receipt.pushed_to_open_ids or []):
                         return
                 open_id = LOCAL_SCHOLAR
             result = handle_feedback(
@@ -174,6 +178,24 @@ def main() -> None:
             logger.info("card feedback result=%s open_id=%s paper_id=%s", result, open_id, paper_id)
         except Exception:
             logger.exception("Unhandled Feishu card action event")
+
+    def on_message(event: P2ImMessageReceiveV1) -> None:
+        if not ws_alive.is_set():
+            _handle_message(event)
+            return
+        try:
+            executor.submit(_handle_message, event)
+        except RuntimeError:
+            logger.warning("Feishu event executor already shut down; dropping message event")
+
+    def on_card_action(data: Any) -> None:
+        if not ws_alive.is_set():
+            _handle_card_action(data)
+            return
+        try:
+            executor.submit(_handle_card_action, data)
+        except RuntimeError:
+            logger.warning("Feishu event executor already shut down; dropping card action event")
 
     event_handler = (
         lark.EventDispatcherHandler.builder("", "")
@@ -188,7 +210,14 @@ def main() -> None:
         event_handler=event_handler,
     )
     logger.info("Starting Feishu long-connection worker")
-    client.start()
+    try:
+        ws_alive.set()
+        threading.Thread(target=heartbeat, name="feishu-heartbeat", daemon=True).start()
+        client.start()
+    finally:
+        ws_alive.clear()
+        stop_event.set()
+        executor.shutdown(wait=True)
 
 
 if __name__ == "__main__":

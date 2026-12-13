@@ -4,6 +4,7 @@ from app.services.rate_limiter import SlidingWindowLimiter
 class FakeRedis:
     def __init__(self) -> None:
         self._zsets: dict[str, dict[str, float]] = {}
+        self.expired: list[tuple[str, int]] = []
 
     def pipeline(self) -> "FakePipeline":
         return FakePipeline(self)
@@ -31,6 +32,7 @@ class FakeRedis:
         return len(mapping)
 
     def expire(self, key: str, seconds: int) -> bool:
+        self.expired.append((key, seconds))
         return True
 
 
@@ -92,3 +94,57 @@ def test_limiter_separate_keys_independent() -> None:
     limiter = SlidingWindowLimiter(redis, window=60, max_req=1)  # type: ignore[arg-type]
     assert limiter.allow("chat:a")[0] is True
     assert limiter.allow("chat:b")[0] is True
+
+
+def test_limiter_fallback_uses_caller_window_for_ttl() -> None:
+    redis = FakeRedis()
+    limiter = SlidingWindowLimiter(redis, window=300, max_req=1)  # type: ignore[arg-type]
+    assert limiter.allow("chat:custom", window=900) == (True, 0)
+    assert redis.expired[-1] == ("rate_limit:chat:custom", 1800)
+
+    # Minimum TTL floor of 60s even for tiny windows.
+    assert limiter.allow("chat:short", window=5) == (True, 0)
+    assert redis.expired[-1] == ("rate_limit:chat:short", 60)
+
+
+def test_limiter_uses_atomic_lua_eval_with_caller_window_and_ttl() -> None:
+    calls: list[tuple[object, ...]] = []
+
+    class EvalRedis:
+        def __init__(self) -> None:
+            self._entries: dict[str, list[float]] = {}
+
+        def eval(
+            self,
+            script: str,
+            numkeys: int,
+            rk: str,
+            now: float,
+            win: int,
+            max_req: int,
+            member: str,
+            ttl: int,
+        ) -> list[int]:
+            calls.append((script, numkeys, rk, now, win, max_req, member, ttl))
+            bucket = [s for s in self._entries.get(rk, []) if s > now - win]
+            if len(bucket) >= max_req:
+                wait = max(int(win - (now - min(bucket))), 1)
+                self._entries[rk] = bucket
+                return [0, wait]
+            bucket.append(now)
+            self._entries[rk] = bucket
+            return [1, 0]
+
+    redis = EvalRedis()
+    limiter = SlidingWindowLimiter(redis, window=300, max_req=1)  # type: ignore[arg-type]
+    assert limiter.allow("chat:lua", window=1200) == (True, 0)
+    assert len(calls) == 1
+    assert calls[0][1] == 1
+    assert calls[0][2] == "rate_limit:chat:lua"
+    assert calls[0][4] == 1200
+    assert calls[0][5] == 1
+    assert calls[0][7] == 2400
+
+    allowed, wait = limiter.allow("chat:lua", window=1200)
+    assert allowed is False
+    assert wait >= 1190

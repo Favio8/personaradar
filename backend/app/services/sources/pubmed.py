@@ -3,9 +3,11 @@ from __future__ import annotations
 import logging
 import random
 import re
+import threading
 import time
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
+from typing import ClassVar
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
@@ -14,7 +16,7 @@ from app.services.sources.base import PaperCandidate, PaperSource
 
 logger = logging.getLogger(__name__)
 
-_RETRYABLE_STATUSES = {429, 502, 503, 504}
+_RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 _API_KEY_PARAM_RE = re.compile(r"(api_key=)[^&\s]+", re.IGNORECASE)
 
 
@@ -44,6 +46,8 @@ def _sanitized_request(request: httpx.Request | None) -> httpx.Request:
 
 class PubMedSource(PaperSource):
     source_type = "pubmed"
+    _rate_lock: ClassVar[threading.Lock] = threading.Lock()
+    _last_request_ts: ClassVar[float] = 0.0
     TOPIC_MAP = {
         "q-bio.NC": "neuroscience",
         "q-bio.QM": "quantitative biology",
@@ -58,7 +62,6 @@ class PubMedSource(PaperSource):
         self.api_key = (api_key or "").strip()
         self.email = re.sub(r"[\r\n]+", "", (email or "").strip())
         self.timeout = timeout
-        self._last_request = 0.0
 
     def _auth_params(self) -> dict[str, str]:
         params: dict[str, str] = {"tool": "PersonaRadar"}
@@ -170,7 +173,11 @@ class PubMedSource(PaperSource):
             },
         )
         self._raise_if_error(response)
-        payload = response.json()
+        try:
+            payload = response.json()
+        except ValueError:
+            logger.warning("PubMed esearch returned non-JSON response")
+            return []
         if isinstance(payload, dict):
             top_error = str(payload.get("error") or payload.get("ERROR") or "")
             if top_error and "api key" in top_error.casefold():
@@ -203,10 +210,11 @@ class PubMedSource(PaperSource):
 
     def _throttle(self) -> None:
         min_interval = 0.12 if self.api_key else 0.35
-        elapsed = time.monotonic() - self._last_request
-        if elapsed < min_interval:
-            time.sleep(min_interval - elapsed)
-        self._last_request = time.monotonic()
+        with self._rate_lock:
+            elapsed = time.monotonic() - PubMedSource._last_request_ts
+            if elapsed < min_interval:
+                time.sleep(min_interval - elapsed)
+            PubMedSource._last_request_ts = time.monotonic()
 
     def _parse_xml(self, text: str) -> list[PaperCandidate]:
         try:

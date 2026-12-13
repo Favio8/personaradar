@@ -11,11 +11,14 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from html import unescape
 from typing import Any
+from urllib.parse import urlparse
 
 import feedparser
 import httpx
+from redis.exceptions import LockError
 
 from app.services.aihot import (
+    AIHOT_HOST,
     assert_allowed_aihot_url,
     content_hash,
     extract_original_href,
@@ -62,6 +65,14 @@ DEFAULT_NEWS_FEEDS: tuple[tuple[str, str, str], ...] = (
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _WS_RE = re.compile(r"\s+")
+_RETRYABLE_STATUS_CODES = frozenset({408, 500, 502, 503, 504})
+
+
+def _reject_aihot_redirect(url: str) -> str:
+    host = (urlparse(url).hostname or "").rstrip(".").casefold()
+    if host == AIHOT_HOST or host.endswith(f".{AIHOT_HOST}"):
+        raise UnsafeUrlError("不允许重定向到 AIHOT 站点")
+    return url
 
 
 def looks_like_feed_xml(content: bytes) -> bool:
@@ -270,8 +281,11 @@ class NewsRssService:
                 redis.set(key + ":next", "1", ex=max(1800, int((retry_at - now).total_seconds())))
                 raise
             finally:
-                if lease.owned():
-                    lease.release()
+                try:
+                    if lease.owned():
+                        lease.release()
+                except LockError:
+                    logger.warning("AIHOT RSS lease expired before release key=%s", key)
         except NewsRssError:
             raise
         except Exception:
@@ -299,7 +313,7 @@ class NewsRssService:
                     headers=headers,
                     timeout=15 if aihot else self._timeout,
                     allow_not_modified=True,
-                    validate_url=assert_allowed_aihot_url if aihot else None,
+                    validate_url=assert_allowed_aihot_url if aihot else _reject_aihot_redirect,
                 )
                 last_error = None
                 break
@@ -307,14 +321,18 @@ class NewsRssService:
                 raise NewsRssError(str(exc)) from exc
             except httpx.HTTPStatusError as exc:
                 last_error = exc
-                retryable = not aihot and attempt < 2 and exc.response.status_code not in {429, 503}
+                retryable = (
+                    not aihot
+                    and attempt < 2
+                    and exc.response.status_code in _RETRYABLE_STATUS_CODES
+                )
                 if retryable:
                     time.sleep(2**attempt)
                 else:
                     break
             except httpx.HTTPError as exc:
                 last_error = exc
-                if attempt < 2:
+                if not aihot and attempt < 2:
                     time.sleep(2**attempt)
                 else:
                     break
@@ -340,7 +358,10 @@ class NewsRssService:
         feed = feedparser.parse(response.content)
         if feed.bozo and not feed.entries:
             raise NewsRssError(f"RSS parse failed: {feed.bozo_exception}")
-        aihot = is_aihot_feed_url(str(response.url))
+        final_is_aihot = is_aihot_feed_url(str(response.url))
+        if not aihot and final_is_aihot:
+            raise NewsRssError("不允许重定向到 AIHOT 站点")
+        aihot = final_is_aihot
         from app.services.aihot import category_slug_from_feed_url
 
         slug = category_slug_from_feed_url(str(response.url)) if aihot else None

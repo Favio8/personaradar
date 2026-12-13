@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -15,6 +16,9 @@ from app.db.models_paper_insights import PaperQueryCache
 from app.services.paper_budgets import PaperWorkPaused, cached_query, fingerprint, reserve_request
 from app.services.paper_ingestion import normalized_doi
 from app.services.sources.base import PaperCandidate, PaperSource
+
+_RETRYABLE_OPENALEX_STATUSES = frozenset({429, 500, 502, 503, 504})
+_MAX_INLINE_RETRY_AFTER = 15.0
 
 
 def abstract_text(index: object) -> str:
@@ -97,6 +101,47 @@ class OpenAlexSource(PaperSource):
         self.session = session
         self.settings = settings
 
+    @staticmethod
+    def _get_with_retry(
+        url: str, *, params: dict[str, Any], headers: dict[str, str], attempts: int = 3
+    ) -> httpx.Response:
+        last_exc: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                response = httpx.get(
+                    url,
+                    params=params,
+                    headers=headers,
+                    timeout=20,
+                    follow_redirects=False,
+                )
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
+                if attempt + 1 >= attempts:
+                    raise
+                time.sleep(min(8.0, float(2**attempt)))
+                continue
+            if response.status_code in _RETRYABLE_OPENALEX_STATUSES and attempt + 1 < attempts:
+                if response.status_code == 429:
+                    body_lower = response.text.casefold()
+                    if "daily" in body_lower or "budget" in body_lower:
+                        return response
+                    raw_ra = response.headers.get("retry-after", "").strip()
+                    if raw_ra.isdigit() and int(raw_ra) > _MAX_INLINE_RETRY_AFTER:
+                        return response
+                    delay = (
+                        max(0.5, float(int(raw_ra)))
+                        if raw_ra.isdigit()
+                        else min(8.0, float(2**attempt))
+                    )
+                else:
+                    delay = min(8.0, float(2**attempt))
+                time.sleep(delay)
+                continue
+            return response
+        assert last_exc is not None
+        raise last_exc
+
     def query(
         self,
         query: str,
@@ -124,6 +169,7 @@ class OpenAlexSource(PaperSource):
         params: dict[str, Any] = {"search": query, "filter": ",".join(filters), "per_page": 50}
         if classics:
             params["sort"] = "cited_by_count:desc"
+        paused_until: list[datetime] = []
 
         def fetch() -> dict[str, Any]:
             cursor: str | None = "*"
@@ -139,15 +185,13 @@ class OpenAlexSource(PaperSource):
                 user_agent = (
                     f"ResearchRadar/1.0 (mailto:{mailto})" if mailto else "ResearchRadar/1.0"
                 )
-                response = httpx.get(
+                response = self._get_with_retry(
                     "https://api.openalex.org/works",
                     params={**params, **({"cursor": cursor} if key else {"page": 1})},
                     headers={
                         "User-Agent": user_agent,
                         **({"Authorization": "Bearer " + key} if key else {}),
                     },
-                    timeout=20,
-                    follow_redirects=False,
                 )
                 if response.status_code in (401, 403, 429):
                     now = datetime.now(UTC)
@@ -161,21 +205,7 @@ class OpenAlexSource(PaperSource):
                         expires = (now + timedelta(days=1)).replace(
                             hour=0, minute=0, second=0, microsecond=0
                         )
-                    self.session.execute(
-                        insert(PaperQueryCache)
-                        .values(
-                            key=cooldown_key,
-                            owner="openalex",
-                            status="paused",
-                            payload={},
-                            expires_at=expires,
-                        )
-                        .on_conflict_do_update(
-                            index_elements=[PaperQueryCache.key],
-                            set_={"expires_at": expires, "status": "paused"},
-                        )
-                    )
-                    self.session.commit()
+                    paused_until.append(expires)
                     raise PaperWorkPaused(
                         "openalex_paused", "OpenAlex 凭证、免费额度或请求速率需要检查"
                     )
@@ -187,12 +217,32 @@ class OpenAlexSource(PaperSource):
                     break
             return {"results": results}
 
-        data = cached_query(
-            self.session,
-            {"provider": "openalex", "mode": mode, "pages": max_pages, **params},
-            fetch,
-            hours=self.settings.paper_search_cache_hours,
-        )
+        try:
+            data = cached_query(
+                self.session,
+                {"provider": "openalex", "mode": mode, "pages": max_pages, **params},
+                fetch,
+                hours=self.settings.paper_search_cache_hours,
+            )
+        except PaperWorkPaused:
+            if paused_until:
+                expires = paused_until[-1]
+                self.session.execute(
+                    insert(PaperQueryCache)
+                    .values(
+                        key=cooldown_key,
+                        owner="openalex",
+                        status="paused",
+                        payload={},
+                        expires_at=expires,
+                    )
+                    .on_conflict_do_update(
+                        index_elements=[PaperQueryCache.key],
+                        set_={"expires_at": expires, "status": "paused"},
+                    )
+                )
+                self.session.flush()
+            raise
         candidates = [from_work(work) for work in data.get("results", []) if isinstance(work, dict)]
         result = [candidate for candidate in candidates if candidate is not None]
         for candidate in result:

@@ -42,8 +42,16 @@ logger = logging.getLogger(__name__)
 EXPORT_STALE_AFTER = timedelta(minutes=7)
 _COLLECTIONS_CACHE_TTL_SECONDS = 60.0
 _COLLECTIONS_CACHE_LOCK = threading.Lock()
-_COLLECTIONS_CACHE: dict[tuple[str, str, str, bool], tuple[float, dict[str, Any]]] = {}
+_COLLECTIONS_CACHE: dict[tuple[str, str, str, str], tuple[float, dict[str, Any]]] = {}
 _DEFAULT_PREPARE_READING_NOTE = prepare_reading_note
+_WEB_TRANSFER_NOTICES: dict[str, str] = {
+    "zotero_storage": "论文元数据、笔记和可下载的 PDF 将发送至 Zotero Web 个人库。",
+    "webdav": "论文元数据与笔记将发送至 Zotero Web 个人库，PDF 附件直传至你配置的 WebDAV。",
+    "linked_url": (
+        "论文元数据、笔记与公开 PDF 链接将发送至 Zotero Web 个人库（不上传 PDF 文件）。"
+    ),
+    "skip": "仅论文元数据与笔记将发送至 Zotero Web 个人库（跳过 PDF 附件）。",
+}
 
 
 def clear_collections_cache() -> None:
@@ -67,11 +75,14 @@ def mark_export_interrupted(row: ZoteroExport, code: str, message: str) -> None:
     row.finished_at = datetime.now(UTC)
 
 
-def mark_export_queue_failed(session: Session, export_id: str) -> None:
+def mark_export_queue_failed(session: Session, export_id: str) -> ZoteroExport | None:
     row = session.get(ZoteroExport, export_id, with_for_update=True, populate_existing=True)
     if row is not None and row.status == "queued":
         mark_export_interrupted(row, "queue_unavailable", "Zotero 任务未能排队，请重试。")
     session.commit()
+    if row is not None:
+        session.refresh(row)
+    return row
 
 
 def _reset_export_for_retry(row: ZoteroExport) -> None:
@@ -253,14 +264,7 @@ def get_settings_payload(
     )
     notice = ""
     if settings.zotero_mode == "web":
-        notice = {
-            "zotero_storage": "论文元数据、笔记和可下载的 PDF 将发送至 Zotero Web 个人库。",
-            "webdav": "论文元数据与笔记将发送至 Zotero Web 个人库，PDF 附件直传至你配置的 WebDAV。",
-            "linked_url": (
-                "论文元数据、笔记与公开 PDF 链接将发送至 Zotero Web 个人库（不上传 PDF 文件）。"
-            ),
-            "skip": "仅论文元数据与笔记将发送至 Zotero Web 个人库（跳过 PDF 附件）。",
-        }[strategy]
+        notice = _WEB_TRANSFER_NOTICES.get(strategy, _WEB_TRANSFER_NOTICES["zotero_storage"])
     return {
         "mode": settings.zotero_mode,
         "library_id": client.library_id if settings.zotero_mode != "disabled" else "",
@@ -291,7 +295,8 @@ def _list_collections_cached(
 ) -> dict[str, Any]:
     if not use_cache:
         return client.list_collections()
-    cache_key = (client.mode, client.library_id, client.server_id, bool(client.key))
+    key_digest = hashlib.sha256(client.key.encode("utf-8")).hexdigest()[:16] if client.key else ""
+    cache_key = (client.mode, client.library_id, client.server_id, key_digest)
     now = time.monotonic()
     if not refresh:
         with _COLLECTIONS_CACHE_LOCK:
@@ -417,6 +422,31 @@ def update_settings_payload(
     auto_export_must_read: bool | None = None,
     client: ZoteroClient | None = None,
 ) -> dict[str, Any]:
+    # Perform outbound Zotero validation BEFORE acquiring the member row lock
+    # so slow remote HTTP never holds a database FOR UPDATE lock.
+    initial_pref = _setting(session, member_profile_id)
+    initial_key = (
+        default_collection_key
+        if default_collection_key is not None
+        else (initial_pref.default_collection_key if initial_pref else None)
+    )
+    initial_auto = (
+        (
+            initial_pref.auto_export_must_read
+            if initial_pref
+            else settings.zotero_auto_export_must_read
+        )
+        if auto_export_must_read is None
+        else auto_export_must_read
+    )
+    destination_library: str | None = None
+    if default_collection_key or initial_auto:
+        active_client = client or _client(settings, initial_pref)
+        library, _ = _destination(
+            active_client, initial_key or settings.zotero_default_collection_key
+        )
+        destination_library = f"{active_client.mode}:{library}"
+
     session.execute(
         select(MemberProfile.id).where(MemberProfile.id == member_profile_id).with_for_update()
     )
@@ -432,10 +462,8 @@ def update_settings_payload(
         else pref.default_collection_key
     )
     auto = pref.auto_export_must_read if auto_export_must_read is None else auto_export_must_read
-    if default_collection_key or auto:
-        client = client or _client(settings, pref)
-        library, _ = _destination(client, key or settings.zotero_default_collection_key)
-        pref.destination_library = f"{client.mode}:{library}"
+    if destination_library is not None:
+        pref.destination_library = destination_library
     pref.default_collection_key = key or None
     pref.auto_export_must_read = auto
     session.add(pref)
@@ -452,6 +480,55 @@ def _dedupe_key(mode: str, library: str, paper: Paper, collection: str, version:
     ).hexdigest()
 
 
+def _check_remote_pdf_ok(
+    settings: Settings,
+    client: ZoteroClient,
+    paper: Paper,
+    existing: ZoteroExport,
+    strategy: str,
+) -> bool:
+    if not (existing.pdf_attachment_key and existing.item_key):
+        return False
+    if strategy == "linked_url":
+        return bool(client.find_linked_pdf(existing.item_key, source_urls=source_urls(paper)))
+    if strategy == "webdav" and existing.pdf_md5:
+        try:
+            return ZoteroWebDAVClient(settings).attachment_matches(
+                existing.pdf_attachment_key, existing.pdf_md5
+            )
+        except ZoteroClientError:
+            return False
+    if existing.pdf_md5:
+        return client.stored_pdf_matches(
+            existing.pdf_attachment_key, existing.item_key, existing.pdf_md5
+        )
+    return False
+
+
+def _find_manual_upgrade_candidate(
+    session: Session,
+    query: Select[tuple[ZoteroExport]],
+    *,
+    paper_id: int,
+    mode: str,
+    library_id: str,
+    collection_key: str,
+) -> ZoteroExport | None:
+    return session.scalar(
+        query.where(
+            ZoteroExport.paper_id == paper_id,
+            ZoteroExport.mode == mode,
+            ZoteroExport.library_id == library_id,
+            ZoteroExport.collection_key == collection_key,
+            ZoteroExport.item_key.is_not(None),
+            ZoteroExport.note_key.is_not(None),
+            ZoteroExport.status.in_(("succeeded", "partial")),
+        )
+        .order_by(ZoteroExport.created_at.desc())
+        .limit(1)
+    )
+
+
 def enqueue_paper_export(
     session: Session,
     settings: Settings,
@@ -465,11 +542,104 @@ def enqueue_paper_export(
     idempotency_key: str | None = None,
     client: ZoteroClient | None = None,
 ) -> tuple[ZoteroExport, bool]:
-    # All enqueue requests for this member share the lock, including first-time inserts.
+    query = select(ZoteroExport).where(ZoteroExport.member_profile_id == member_profile_id)
+
+    # Phase 1 (unlocked): run all outbound Zotero / WebDAV HTTP calls before
+    # taking SELECT ... FOR UPDATE on member_profiles.
+    existing_idem = (
+        session.scalar(query.where(ZoteroExport.idempotency_key == idempotency_key))
+        if idempotency_key is not None
+        else None
+    )
+    active_client: ZoteroClient | None = None
+    key = ""
+    library_id = ""
+    path = ""
+    context: dict[str, Any] = {}
+    version = ""
+    reason_html = ""
+    dedupe = ""
+    pdf_probe: tuple[str, str | None, str | None, str | None, bool] | None = None
+
+    if existing_idem is None:
+        pref = _setting(session, member_profile_id)
+        key = (
+            collection_key
+            or (pref.default_collection_key if pref else "")
+            or settings.zotero_default_collection_key
+        )
+        active_client = client or _client(settings, pref)
+        if not collection_key and not _same_library(pref, active_client):
+            raise ZoteroClientError("collection_not_found", "请重新选择当前资料库的归档文件夹")
+        library_id, path = _destination(active_client, key)
+        snapshot = decision_snapshot or {}
+        summary = session.scalar(select(PaperSummary).where(PaperSummary.paper_id == paper.id))
+        context = build_note_context(session, paper, recommendation, snapshot, summary=summary)
+        version = reading_version(context)
+        context["recommendation_id"] = recommendation.id if recommendation else None
+        reason_html = recommendation_note(recommendation, snapshot)
+        reason_version = hashlib.sha256(reason_html.encode()).hexdigest()
+        dedupe = _dedupe_key(
+            active_client.mode, library_id, paper, key, f"{version}/{reason_version}"
+        )
+
+        probe_existing = session.scalar(
+            query.where(ZoteroExport.dedupe_key == dedupe, ZoteroExport.status != "failed")
+            .order_by(ZoteroExport.created_at.desc())
+            .limit(1)
+        )
+        probe_upgrading = False
+        if probe_existing is None and trigger == "manual":
+            probe_existing = _find_manual_upgrade_candidate(
+                session,
+                query,
+                paper_id=paper.id,
+                mode=active_client.mode,
+                library_id=library_id,
+                collection_key=key,
+            )
+            probe_upgrading = probe_existing is not None
+
+        if (
+            probe_existing is not None
+            and not export_is_stale(probe_existing)
+            and probe_existing.status == "succeeded"
+        ):
+            strategy = (
+                settings.zotero_web_pdf_strategy
+                if active_client.mode == "web"
+                else "zotero_storage"
+            )
+            probe_needs_notes = probe_upgrading or (
+                probe_existing.note_context is not None
+                and (not probe_existing.note_key or not probe_existing.recommendation_note_key)
+            )
+            skip_pdf_probe = (
+                trigger == "auto"
+                and not probe_needs_notes
+                and probe_existing.pdf_status in {"saved", "unavailable", "skipped"}
+            ) or (probe_existing.pdf_status == "skipped" and strategy == "skip")
+            if (
+                not skip_pdf_probe
+                and probe_existing.pdf_status == "saved"
+                and probe_existing.pdf_attachment_key
+                and probe_existing.item_key
+            ):
+                pdf_ok = _check_remote_pdf_ok(
+                    settings, active_client, paper, probe_existing, strategy
+                )
+                pdf_probe = (
+                    probe_existing.id,
+                    probe_existing.pdf_attachment_key,
+                    probe_existing.item_key,
+                    probe_existing.pdf_md5,
+                    pdf_ok,
+                )
+
+    # Phase 2 (locked, DB-only): serialize receipt mutations for this member.
     session.execute(
         select(MemberProfile.id).where(MemberProfile.id == member_profile_id).with_for_update()
     )
-    query = select(ZoteroExport).where(ZoteroExport.member_profile_id == member_profile_id)
     if idempotency_key is not None:
         existing = session.scalar(query.where(ZoteroExport.idempotency_key == idempotency_key))
         if existing is not None:
@@ -483,24 +653,9 @@ def enqueue_paper_export(
                 _reset_export_for_retry(existing)
                 return existing, True
             return existing, False
-    pref = _setting(session, member_profile_id)
-    key = (
-        collection_key
-        or (pref.default_collection_key if pref else "")
-        or settings.zotero_default_collection_key
-    )
-    client = client or _client(settings, pref)
-    if not collection_key and not _same_library(pref, client):
-        raise ZoteroClientError("collection_not_found", "请重新选择当前资料库的归档文件夹")
-    library_id, path = _destination(client, key)
-    snapshot = decision_snapshot or {}
-    summary = session.scalar(select(PaperSummary).where(PaperSummary.paper_id == paper.id))
-    context = build_note_context(session, paper, recommendation, snapshot, summary=summary)
-    version = reading_version(context)
-    context["recommendation_id"] = recommendation.id if recommendation else None
-    reason_html = recommendation_note(recommendation, snapshot)
-    reason_version = hashlib.sha256(reason_html.encode()).hexdigest()
-    dedupe = _dedupe_key(client.mode, library_id, paper, key, f"{version}/{reason_version}")
+    if active_client is None:
+        raise ZoteroClientError("version_conflict", "入库请求状态已变更，请重试")
+
     existing = session.scalar(
         query.where(ZoteroExport.dedupe_key == dedupe, ZoteroExport.status != "failed")
         .order_by(ZoteroExport.created_at.desc())
@@ -509,24 +664,33 @@ def enqueue_paper_export(
     if existing is None and trigger == "manual":
         # Upgrade any older receipt (legacy v1, empty reading-v2, or stale note version)
         # on the same item in-place without duplicating the parent item or PDF.
-        existing = session.scalar(
-            query.where(
-                ZoteroExport.paper_id == paper.id,
-                ZoteroExport.mode == client.mode,
-                ZoteroExport.library_id == library_id,
-                ZoteroExport.collection_key == key,
-                ZoteroExport.item_key.is_not(None),
-                ZoteroExport.note_key.is_not(None),
-                ZoteroExport.status.in_(("succeeded", "partial")),
-            ).order_by(ZoteroExport.created_at.desc()).limit(1)
+        existing = _find_manual_upgrade_candidate(
+            session,
+            query,
+            paper_id=paper.id,
+            mode=active_client.mode,
+            library_id=library_id,
+            collection_key=key,
         )
         if existing is not None:
             if existing.note_html and existing.note_key:
                 context["legacy_note"] = {"key": existing.note_key, "html": existing.note_html}
+            reason_changed = existing.recommendation_note_html != reason_html
+            if (
+                reason_changed
+                and existing.recommendation_note_html
+                and existing.recommendation_note_key
+            ):
+                context["legacy_recommendation_note"] = {
+                    "key": existing.recommendation_note_key,
+                    "html": existing.recommendation_note_html,
+                }
             existing.note_context = context
             existing.note_version = version
             existing.dedupe_key = dedupe
             existing.recommendation_note_html = reason_html
+            if reason_changed:
+                existing.recommendation_note_key = None
             existing.note_key = existing.note_html = None
     if existing is not None:
         if export_is_stale(existing):
@@ -540,7 +704,9 @@ def enqueue_paper_export(
         )
         if existing.status == "succeeded":
             strategy = (
-                settings.zotero_web_pdf_strategy if client.mode == "web" else "zotero_storage"
+                settings.zotero_web_pdf_strategy
+                if active_client.mode == "web"
+                else "zotero_storage"
             )
             if (
                 trigger == "auto"
@@ -556,22 +722,17 @@ def enqueue_paper_export(
                 and existing.pdf_attachment_key
                 and existing.item_key
             ):
-                pdf_ok = False
-                if strategy == "linked_url":
-                    pdf_ok = bool(
-                        client.find_linked_pdf(existing.item_key, source_urls=source_urls(paper))
-                    )
-                elif strategy == "webdav" and existing.pdf_md5:
-                    try:
-                        pdf_ok = ZoteroWebDAVClient(settings).attachment_matches(
-                            existing.pdf_attachment_key, existing.pdf_md5
-                        )
-                    except ZoteroClientError:
-                        pdf_ok = False
-                elif existing.pdf_md5:
-                    pdf_ok = client.stored_pdf_matches(
-                        existing.pdf_attachment_key, existing.item_key, existing.pdf_md5
-                    )
+                if pdf_probe is not None and pdf_probe[:4] == (
+                    existing.id,
+                    existing.pdf_attachment_key,
+                    existing.item_key,
+                    existing.pdf_md5,
+                ):
+                    pdf_ok = pdf_probe[4]
+                else:
+                    # A concurrent export finished between pre-check and lock; preserve
+                    # the freshly stored attachment instead of issuing HTTP under lock.
+                    pdf_ok = bool(existing.pdf_md5 or strategy == "linked_url")
                 if pdf_ok:
                     if not needs_notes:
                         return existing, False
@@ -587,7 +748,7 @@ def enqueue_paper_export(
     row = ZoteroExport(
         member_profile_id=member_profile_id,
         paper_id=paper.id,
-        mode=client.mode,
+        mode=active_client.mode,
         library_id=library_id,
         collection_key=key,
         collection_path=path,
@@ -681,13 +842,23 @@ def _write_paired_notes(
                 ZoteroExport.recommendation_note_key.is_not(None),
             ).limit(1)
         )
-        row.recommendation_note_key = prior.recommendation_note_key if prior else (
-            client.create_child_note(
+        if prior:
+            row.recommendation_note_key = prior.recommendation_note_key
+        else:
+            legacy_rec = (row.note_context or {}).get("legacy_recommendation_note")
+            if isinstance(legacy_rec, dict) and client.update_generated_child_note(
+                key=legacy_rec["key"],
                 parent_item_key=str(row.item_key),
+                original_html=legacy_rec["html"],
                 note_html=reason,
-                write_token=_note_token(row, "recommendation", version),
-            )
-        )
+            ):
+                row.recommendation_note_key = legacy_rec["key"]
+            else:
+                row.recommendation_note_key = client.create_child_note(
+                    parent_item_key=str(row.item_key),
+                    note_html=reason,
+                    write_token=_note_token(row, "recommendation", version),
+                )
         row.updated_at = datetime.now(UTC)
         session.commit()
         row = session.execute(locked_query).scalar_one()

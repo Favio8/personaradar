@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from dataclasses import dataclass, replace
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 USER_AGENT = "Mozilla/5.0 (compatible; research-radar/0.1)"
 BUDGET_TTL_SECONDS = 172800
+_MAX_FIRECRAWL_RESPONSE_BYTES = 5 * 1024 * 1024  # 5 MiB
 
 FetchProvider = Literal["direct", "firecrawl"]
 FetchKind = Literal["html", "pdf", "markdown"]
@@ -206,31 +208,47 @@ def _fetch_firecrawl(
         "timeout": settings.lab_firecrawl_timeout_seconds * 1000,
     }
     try:
-        with httpx.Client(
-            trust_env=False,
-            timeout=httpx.Timeout(
-                settings.lab_firecrawl_timeout_seconds + 15, connect=5
-            ),
-        ) as client:
-            response = client.post(endpoint, json=payload, headers=headers)
+        with (
+            httpx.Client(
+                trust_env=False,
+                timeout=httpx.Timeout(
+                    settings.lab_firecrawl_timeout_seconds + 15, connect=5
+                ),
+            ) as client,
+            client.stream("POST", endpoint, json=payload, headers=headers) as response,
+        ):
+            http_status = response.status_code
+            if http_status in {401, 403}:
+                reason = "unauthorized" if http_status == 401 else "challenge"
+                raise FetchError(reason, f"Firecrawl 拒绝访问（HTTP {http_status}）")
+            if http_status == 429:
+                raise FetchError("rate_limited", "Firecrawl 触发限流")
+            if http_status >= 500:
+                raise FetchError("provider_unavailable", "Firecrawl 服务异常")
+            if http_status != 200:
+                raise FetchError(
+                    "provider_error", f"Firecrawl 返回 HTTP {http_status}"
+                )
+            raw_len = (response.headers.get("content-length") or "").strip()
+            if raw_len.isdigit() and int(raw_len) > _MAX_FIRECRAWL_RESPONSE_BYTES:
+                raise FetchError("invalid_response", "Firecrawl 响应体过大")
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in response.iter_bytes():
+                total += len(chunk)
+                if total > _MAX_FIRECRAWL_RESPONSE_BYTES:
+                    raise FetchError("invalid_response", "Firecrawl 响应体过大")
+                chunks.append(chunk)
+            raw_body = b"".join(chunks)
+    except FetchError:
+        raise
     except httpx.TimeoutException as exc:
         raise FetchError("provider_unavailable", "Firecrawl 抓取超时") from exc
     except httpx.HTTPError as exc:
         raise FetchError("provider_unavailable", "Firecrawl 服务不可达") from exc
-    if response.status_code in {401, 403}:
-        reason = "unauthorized" if response.status_code == 401 else "challenge"
-        raise FetchError(reason, f"Firecrawl 拒绝访问（HTTP {response.status_code}）")
-    if response.status_code == 429:
-        raise FetchError("rate_limited", "Firecrawl 触发限流")
-    if response.status_code >= 500:
-        raise FetchError("provider_unavailable", "Firecrawl 服务异常")
-    if response.status_code != 200:
-        raise FetchError(
-            "provider_error", f"Firecrawl 返回 HTTP {response.status_code}"
-        )
     try:
-        envelope = response.json()
-    except ValueError as exc:
+        envelope = json.loads(raw_body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
         raise FetchError("invalid_response", "Firecrawl 返回内容不是 JSON") from exc
     if not isinstance(envelope, dict) or envelope.get("success") is not True:
         error = envelope.get("error") if isinstance(envelope, dict) else None

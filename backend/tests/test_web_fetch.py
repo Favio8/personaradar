@@ -373,3 +373,67 @@ def test_zero_budget_blocks_firecrawl() -> None:
             FakeRedis(), _settings(lab_firecrawl_daily_limit=0)
         )
     assert exc.value.reason == "budget_exhausted"
+
+
+def test_firecrawl_enforces_bounded_response_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 1. Oversized Content-Length header rejected immediately.
+    oversized_header = str(web_fetch._MAX_FIRECRAWL_RESPONSE_BYTES + 1)
+    monkeypatch.setattr(
+        web_fetch.httpx,
+        "Client",
+        _firecrawl_client(
+            lambda _req: httpx.Response(
+                200, headers={"content-length": oversized_header}, content=b"x"
+            )
+        ),
+    )
+    with pytest.raises(FetchError) as header_exc:
+        fetch_page(
+            "https://example.com",
+            settings=_settings(lab_url_fetch_mode="firecrawl"),
+            redis_client=FakeRedis(),
+        )
+    assert header_exc.value.reason == "invalid_response"
+
+    # 2. Streaming response exceeding 5 MiB without Content-Length aborts early.
+    chunks_read = 0
+
+    class FakeStreamResponse:
+        status_code = 200
+        headers = httpx.Headers({})
+
+        def __enter__(self) -> FakeStreamResponse:
+            return self
+
+        def __exit__(self, *_exc: Any) -> bool:
+            return False
+
+        def iter_bytes(self):
+            nonlocal chunks_read
+            for _ in range(10):
+                chunks_read += 1
+                yield b"z" * (2 * 1024 * 1024)
+
+    class FakeClient:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        def __enter__(self) -> FakeClient:
+            return self
+
+        def __exit__(self, *_exc: Any) -> bool:
+            return False
+
+        def stream(self, *_args: Any, **_kw: Any) -> FakeStreamResponse:
+            return FakeStreamResponse()
+
+    monkeypatch.setattr(web_fetch.httpx, "Client", FakeClient)
+    with pytest.raises(FetchError) as stream_exc:
+        fetch_page(
+            "https://example.com",
+            settings=_settings(lab_url_fetch_mode="firecrawl"),
+            redis_client=FakeRedis(),
+        )
+    assert stream_exc.value.reason == "invalid_response"
+    assert chunks_read == 3
+

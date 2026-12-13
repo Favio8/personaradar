@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import random
 import re
+import threading
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import ClassVar, cast
 
 import arxiv
 
 _RETRYABLE_ARXIV_STATUSES = {429, 500, 502, 503, 504}
+_ORIGINAL_ARXIV_CLIENT = arxiv.Client
 
 
 def _sanitize_arxiv_phrase(term: str) -> str:
@@ -59,10 +61,22 @@ class ArxivPaper:
 
 
 def normalize_result(result: arxiv.Result) -> ArxivPaper:
-    external_id = re.sub(r"v\d+$", "", result.entry_id.rsplit("/", maxsplit=1)[-1])
+    from app.services.lab_materials import arxiv_id_from_url
+
+    external_id = arxiv_id_from_url(result.entry_id) or re.sub(
+        r"v\d+$", "", result.entry_id.rsplit("/", maxsplit=1)[-1]
+    )
     published = result.published
     if published.tzinfo is None:
         published = published.replace(tzinfo=UTC)
+    raw: dict[str, object] = {
+        "primary_category": result.primary_category,
+        "comment": result.comment,
+        "journal_ref": result.journal_ref,
+    }
+    doi = getattr(result, "doi", None)
+    if doi:
+        raw["doi"] = doi
     return ArxivPaper(
         external_id=external_id,
         title=" ".join(result.title.split()),
@@ -72,30 +86,43 @@ def normalize_result(result: arxiv.Result) -> ArxivPaper:
         pdf_url=result.pdf_url,
         categories=list(result.categories),
         published_at=published,
-        raw={
-            "primary_category": result.primary_category,
-            "comment": result.comment,
-            "journal_ref": result.journal_ref,
-        },
+        raw=raw,
     )
 
 
 class ArxivService:
+    _client_lock: ClassVar[threading.Lock] = threading.Lock()
+    _shared_client: ClassVar[arxiv.Client | None] = None
+
     def __init__(self, lookback_days: int = 7, user_agent: str = "research-radar/0.1") -> None:
         self._lookback_days = lookback_days
         self._user_agent = user_agent
 
+    def _run_with_client(
+        self, search: arxiv.Search, *, page_size: int, attempts: int = 3
+    ) -> list[ArxivPaper]:
+        capped_page = max(1, min(page_size, 30))
+        if arxiv.Client is not _ORIGINAL_ARXIV_CLIENT:
+            client = arxiv.Client(page_size=capped_page, delay_seconds=5.0, num_retries=3)
+            client._session.headers["User-Agent"] = self._user_agent
+            return _fetch_arxiv_results(client, search, attempts=attempts)
+        with self._client_lock:
+            if ArxivService._shared_client is None:
+                ArxivService._shared_client = arxiv.Client(
+                    page_size=capped_page, delay_seconds=5.0, num_retries=3
+                )
+            client = ArxivService._shared_client
+            client.page_size = capped_page
+            client._session.headers["User-Agent"] = self._user_agent
+            return _fetch_arxiv_results(client, search, attempts=attempts)
+
     def lookup(self, identifier: str) -> ArxivPaper | None:
         search = arxiv.Search(id_list=[identifier], max_results=1)
-        client = arxiv.Client(page_size=1, delay_seconds=5, num_retries=2)
-        client._session.headers["User-Agent"] = self._user_agent
         try:
-            return next(
-                (normalize_result(cast(arxiv.Result, item)) for item in client.results(search)),
-                None,
-            )
-        except arxiv.ArxivError as exc:
+            papers = self._run_with_client(search, page_size=1, attempts=2)
+        except RuntimeError as exc:
             raise RuntimeError("arXiv identifier lookup failed") from exc
+        return papers[0] if papers else None
 
     def search_catalog(
         self, groups: list[list[str]], max_results: int, *, match_all: bool, year: int | None = None
@@ -107,12 +134,10 @@ class ArxivService:
         query = (" AND " if match_all else " OR ").join(clauses)
         if year is not None:
             query = f"({query}) AND submittedDate:[{year}01010000 TO {year}12312359]"
-        client = arxiv.Client(page_size=min(max_results, 30), delay_seconds=5, num_retries=2)
-        client._session.headers["User-Agent"] = self._user_agent
         search = arxiv.Search(
             query=query, max_results=max_results, sort_by=arxiv.SortCriterion.Relevance
         )
-        return [normalize_result(cast(arxiv.Result, item)) for item in client.results(search)]
+        return self._run_with_client(search, page_size=max_results)
 
     def search(
         self,
@@ -154,13 +179,7 @@ class ArxivService:
             sort_by=arxiv.SortCriterion.SubmittedDate,
             sort_order=arxiv.SortOrder.Descending,
         )
-        client = arxiv.Client(
-            page_size=min(max_results, 30),
-            delay_seconds=5.0,
-            num_retries=3,
-        )
-        client._session.headers["User-Agent"] = self._user_agent
-        return _fetch_arxiv_results(client, search)
+        return self._run_with_client(search, page_size=max_results)
 
     def search_authors(
         self,
@@ -184,10 +203,4 @@ class ArxivService:
             sort_by=arxiv.SortCriterion.SubmittedDate,
             sort_order=arxiv.SortOrder.Descending,
         )
-        client = arxiv.Client(
-            page_size=min(max_results, 30),
-            delay_seconds=5.0,
-            num_retries=3,
-        )
-        client._session.headers["User-Agent"] = self._user_agent
-        return _fetch_arxiv_results(client, search)
+        return self._run_with_client(search, page_size=max_results)

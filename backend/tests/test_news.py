@@ -211,13 +211,20 @@ class _FakeFeishu:
     def __init__(self) -> None:
         self.cards: list[dict[str, object]] = []
         self.dm_cards: list[tuple[str, dict[str, object]]] = []
+        self.request_ids: list[str | None] = []
 
-    def send_card(self, chat_id: str, card: dict[str, object]) -> str:
+    def send_card(
+        self, chat_id: str, card: dict[str, object], *, request_id: str | None = None
+    ) -> str:
         self.cards.append(card)
+        self.request_ids.append(request_id)
         return "om_news"
 
-    def send_card_to_user(self, open_id: str, card: dict[str, object]) -> str:
+    def send_card_to_user(
+        self, open_id: str, card: dict[str, object], *, request_id: str | None = None
+    ) -> str:
         self.dm_cards.append((open_id, card))
+        self.request_ids.append(request_id)
         return f"om_dm_{len(self.dm_cards)}"
 
 
@@ -1214,7 +1221,9 @@ def test_direct_push_does_not_fallback_to_group() -> None:
     )
 
     class _FailingDm(_FakeFeishu):
-        def send_card_to_user(self, open_id: str, card: dict[str, object]) -> str:
+        def send_card_to_user(
+            self, open_id: str, card: dict[str, object], *, request_id: str | None = None
+        ) -> str:
             raise RuntimeError("dm down")
 
     feishu = _FailingDm()
@@ -1268,3 +1277,261 @@ def fake_session_event_persistence(monkeypatch):
         return persist_fact_groups(session, records, groups)
 
     monkeypatch.setattr(content_events, "persist_fact_groups", persist)
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 403, 404, 410])
+def test_rss_fetch_does_not_retry_permanent_4xx(monkeypatch: Any, status_code: int) -> None:
+    calls = 0
+    sleeps: list[float] = []
+    monkeypatch.setattr("app.services.news_rss.time.sleep", sleeps.append)
+    monkeypatch.setattr("app.services.news_rss.assert_public_http_url", lambda url, **_kw: url)
+    monkeypatch.setattr("app.services.safe_http.assert_public_http_url", lambda url, **_kw: url)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(status_code, request=request)
+
+    monkeypatch.setattr(
+        "app.services.safe_http._client",
+        lambda timeout: httpx.Client(transport=httpx.MockTransport(handler), timeout=timeout),
+    )
+    with pytest.raises(NewsRssError):
+        NewsRssService("test-agent").fetch_feed("https://example.com/rss")
+    assert calls == 1
+    assert sleeps == []
+
+
+def test_rss_fetch_retries_503_and_does_not_sleep_for_aihot_transport_error(
+    monkeypatch: Any,
+) -> None:
+    sleeps: list[float] = []
+    calls = 0
+    monkeypatch.setattr("app.services.news_rss.time.sleep", sleeps.append)
+    monkeypatch.setattr("app.services.news_rss.assert_public_http_url", lambda url, **_kw: url)
+    monkeypatch.setattr("app.services.safe_http.assert_public_http_url", lambda url, **_kw: url)
+
+    def flaky_503(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(503, request=request)
+        xml = b"""<?xml version="1.0"?><rss version="2.0"><channel>
+          <item><guid>g1</guid><title>T</title><link>https://example.com/1</link>
+          <pubDate>Mon, 07 Sep 2026 08:00:00 GMT</pubDate></item></channel></rss>"""
+        return httpx.Response(200, content=xml, request=request)
+
+    monkeypatch.setattr(
+        "app.services.safe_http._client",
+        lambda timeout: httpx.Client(transport=httpx.MockTransport(flaky_503), timeout=timeout),
+    )
+    items = NewsRssService("test-agent").fetch_feed("https://example.com/rss")
+    assert len(items) == 1 and calls == 2 and sleeps == [1]
+
+    # AIHOT transport errors must not sleep before breaking.
+    sleeps.clear()
+    monkeypatch.setattr("app.services.news_rss.assert_allowed_aihot_url", lambda url: url)
+
+    def transport_boom(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    monkeypatch.setattr(
+        "app.services.safe_http._client",
+        lambda timeout: httpx.Client(
+            transport=httpx.MockTransport(transport_boom), timeout=timeout
+        ),
+    )
+    with pytest.raises(NewsRssError):
+        NewsRssService("test-agent")._fetch_feed_result("https://aihot.news/feed.xml")
+    assert sleeps == []
+
+
+def test_rss_fetch_rejects_redirect_from_custom_feed_to_aihot(monkeypatch: Any) -> None:
+    fetched: list[str] = []
+    monkeypatch.setattr("app.services.news_rss.assert_public_http_url", lambda url, **_kw: url)
+    monkeypatch.setattr("app.services.safe_http.assert_public_http_url", lambda url, **_kw: url)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        fetched.append(str(request.url))
+        return httpx.Response(
+            302, headers={"location": "https://aihot.news/feed.xml"}, request=request
+        )
+
+    monkeypatch.setattr(
+        "app.services.safe_http._client",
+        lambda timeout: httpx.Client(transport=httpx.MockTransport(handler), timeout=timeout),
+    )
+    with pytest.raises(NewsRssError, match="AIHOT"):
+        NewsRssService("test-agent").fetch_feed("https://custom.example/rss")
+    assert fetched == ["https://custom.example/rss"]
+
+
+def test_aihot_rss_expired_lease_does_not_discard_fetched_feed(monkeypatch: Any) -> None:
+    from redis.exceptions import LockNotOwnedError
+
+    from app.services.news_rss import FeedFetchResult
+
+    class _ExpiredLease:
+        def acquire(self, blocking: bool = False) -> bool:
+            return True
+
+        def owned(self) -> bool:
+            return True
+
+        def release(self) -> None:
+            raise LockNotOwnedError("Cannot release a lock that's no longer owned")
+
+    class _FakeRedis:
+        def __init__(self) -> None:
+            self.store: dict[str, str] = {}
+
+        def get(self, key: str) -> str | None:
+            return self.store.get(key)
+
+        def set(self, key: str, value: str, ex: int | None = None) -> bool:
+            self.store[key] = value
+            return True
+
+        def delete(self, key: str) -> int:
+            return 1 if self.store.pop(key, None) is not None else 0
+
+        def lock(self, *_args: object, **_kwargs: object) -> _ExpiredLease:
+            return _ExpiredLease()
+
+    service = NewsRssService("test-agent", redis=_FakeRedis())
+    expected = FeedFetchResult([_entry()], False, '"etag-1"', datetime.now(UTC), datetime.now(UTC))
+    monkeypatch.setattr(service, "_fetch_feed_result", lambda _url, etag=None: expected)
+    result = service.fetch_feed_result("https://aihot.news/feed.xml")
+    assert len(result.entries) == 1
+    assert result.etag == '"etag-1"'
+
+
+def test_news_push_uses_deterministic_request_id_and_retry_push_clears_dedupe_key(
+    monkeypatch: Any,
+) -> None:
+    from app.workers import tasks
+
+    official = NewsFeed(
+        id=1,
+        name="Official",
+        url="https://official.example/rss",
+        source_kind="official_rss",
+        enabled=True,
+    )
+    item = _news_item(10, official, "Open transformer weights")
+    chat = FeishuChat(
+        chat_id="oc_x",
+        timezone="Asia/Shanghai",
+        push_config={"news_push_mode": "group", "night_silence": {"enabled": False}},
+    )
+    session = _FakeNewsSession(
+        chat=chat,
+        feeds=[official],
+        item_rows=[(item, official)],
+        profiles=[_news_profile(1, "ou_a")],
+        matches=[_qualified_news_match(item)],
+    )
+    feishu = _FakeFeishu()
+    job = _news_job(
+        result={
+            "chats": {"oc_x": {"mode": "group", "news_item_ids": [10]}},
+            "prepared": 1,
+        }
+    )
+    NewsPipelineService(
+        session,  # type: ignore[arg-type]
+        settings=_settings(),
+        feishu=feishu,  # type: ignore[arg-type]
+        connect_limiter=False,
+    ).push(job, force=True)  # type: ignore[arg-type]
+    first_id = feishu.request_ids[0]
+    assert first_id and len(first_id) == 36
+
+    # Re-pushing same job produces the exact same deterministic request_id.
+    NewsPipelineService(
+        session,  # type: ignore[arg-type]
+        settings=_settings(),
+        feishu=feishu,  # type: ignore[arg-type]
+        connect_limiter=False,
+    ).push(job, force=True)  # type: ignore[arg-type]
+    assert feishu.request_ids[1] == first_id
+
+    # retry_push clears news_push_retry:{job_id} so a second rate-limit hit can reschedule.
+    class _MemRedis:
+        def __init__(self) -> None:
+            self.keys: set[str] = {"news_push_retry:job-rl"}
+
+        def delete(self, key: str) -> int:
+            self.keys.discard(key)
+            return 1
+
+        def set(self, key: str, _val: str, nx: bool = False, ex: int | None = None) -> bool:
+            if nx and key in self.keys:
+                return False
+            self.keys.add(key)
+            return True
+
+    mem_redis = _MemRedis()
+    rescheduled: list[dict[str, object]] = []
+    rl_job = _news_job(id="job-rl", kind="news_digest")
+
+    class _CtxSession(_FakeNewsSession):
+        def __enter__(self) -> "_CtxSession":
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def get(self, _model: object, ident: object) -> object | None:
+            return rl_job if ident == "job-rl" else None
+
+    class _DeniedLimiter:
+        def __init__(self, redis: _MemRedis) -> None:
+            self.redis = redis
+
+        def allow(self, _key: str, window: int | None = None) -> tuple[bool, int]:
+            return False, 45
+
+    monkeypatch.setattr(tasks, "_redis", lambda decode_responses=False: mem_redis)
+    monkeypatch.setattr(tasks, "SessionLocal", lambda: _CtxSession(chat=chat))
+    monkeypatch.setattr(
+        "app.services.news_pipeline.SlidingWindowLimiter", lambda _r: _DeniedLimiter(mem_redis)
+    )
+    monkeypatch.setattr("app.services.news_pipeline.get_redis", lambda: mem_redis)
+    monkeypatch.setattr(
+        tasks.retry_push,
+        "apply_async",
+        lambda **kw: rescheduled.append(kw),
+    )
+
+    outcome = tasks.retry_push("job-rl")
+    assert outcome["push"]["status"] == "rate_limited"
+    assert len(rescheduled) == 1
+    assert rescheduled[0]["kwargs"] == {"job_id": "job-rl"}
+    assert rescheduled[0]["countdown"] == 45
+
+
+def test_ingest_force_bypasses_non_aihot_cooldown_but_preserves_aihot_cooldown() -> None:
+    future = datetime.now(UTC) + timedelta(minutes=25)
+    normal = NewsFeed(
+        id=1, name="Blog", url="https://blog.example/rss", enabled=True, next_fetch_at=future
+    )
+    aihot = NewsFeed(
+        id=2, name="AIHOT", url="https://aihot.news/feed.xml", enabled=True, next_fetch_at=future
+    )
+    session = _FakeNewsSession(feeds=[normal, aihot])
+    rss = _FakeRss({normal.url: [_entry()], aihot.url: [_entry(external_id="a1")]})
+    service = NewsPipelineService(
+        session,  # type: ignore[arg-type]
+        settings=_settings(),
+        rss_service=rss,  # type: ignore[arg-type]
+        connect_limiter=False,
+    )
+
+    # Without force, both feeds stay deferred.
+    service.ingest(desktop_delivery=True, force=False)
+    assert rss.calls == []
+
+    # With force=True, non-AIHOT feed refreshes immediately while AIHOT respects next_fetch_at.
+    service.ingest(desktop_delivery=True, force=True)
+    assert rss.calls == [normal.url]

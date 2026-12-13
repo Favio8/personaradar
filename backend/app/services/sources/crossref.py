@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import html
 import logging
 import re
 import time
 from datetime import UTC, datetime
 from difflib import SequenceMatcher
+from email.utils import parsedate_to_datetime
+from urllib.parse import quote
 
 import httpx
 
@@ -13,7 +16,31 @@ from app.services.sources.base import PaperCandidate, PaperSource
 logger = logging.getLogger(__name__)
 
 _SEARCH_SELECT = "DOI,title,author,abstract,container-title,issued,URL,type,link"
-_RETRYABLE_STATUSES = {429, 502, 503, 504}
+_RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
+_MAX_RETRY_AFTER_SECONDS = 15.0
+
+
+def _parse_retry_after(raw: object) -> float | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    try:
+        return max(0.5, min(float(text), _MAX_RETRY_AFTER_SECONDS))
+    except ValueError:
+        pass
+    try:
+        target = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if target.tzinfo is None:
+        target = target.replace(tzinfo=UTC)
+    delta = (target - datetime.now(UTC)).total_seconds()
+    return max(0.5, min(delta, _MAX_RETRY_AFTER_SECONDS))
+
+
+def _clean_jats_abstract(raw: object) -> str:
+    text = re.sub(r"<[^>]+>", " ", str(raw or ""))
+    return " ".join(html.unescape(text).split())
 
 
 def _extract_crossref_pdf_url(item: dict[str, object]) -> str:
@@ -56,25 +83,32 @@ class CrossrefSource(PaperSource):
         return self._parse_works(response)
 
     def _get_with_retry(
-        self, url: str, *, params: dict[str, str | int], attempts: int = 2
+        self, url: str, *, params: dict[str, str | int] | None = None, attempts: int = 3
     ) -> httpx.Response:
         last_exc: Exception | None = None
         for attempt in range(attempts):
             try:
-                response = httpx.get(
-                    url,
-                    params=params,
-                    headers=self.headers,
-                    timeout=self.timeout,
-                )
+                kwargs: dict[str, object] = {"headers": self.headers, "timeout": self.timeout}
+                if params is not None:
+                    kwargs["params"] = params
+                response = httpx.get(url, **kwargs)  # type: ignore[arg-type]
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_exc = exc
                 if attempt + 1 >= attempts:
                     raise
-                time.sleep(1.2 * (attempt + 1))
+                time.sleep(min(10.0, 1.0 * (2**attempt)))
                 continue
-            if response.status_code in _RETRYABLE_STATUSES and attempt + 1 < attempts:
-                time.sleep(1.2 * (attempt + 1))
+            status = getattr(response, "status_code", None)
+            if isinstance(status, int) and status in _RETRYABLE_STATUSES and attempt + 1 < attempts:
+                headers = getattr(response, "headers", None)
+                retry_after = headers.get("Retry-After") if headers is not None else None
+                parsed_delay = _parse_retry_after(retry_after)
+                delay = (
+                    parsed_delay
+                    if parsed_delay is not None
+                    else min(10.0, 1.0 * (2**attempt))
+                )
+                time.sleep(delay)
                 continue
             return response
         assert last_exc is not None
@@ -89,17 +123,18 @@ class CrossrefSource(PaperSource):
         ]
 
     def lookup(self, doi: str) -> PaperCandidate | None:
-        from urllib.parse import quote
-
-        response = httpx.get(
-            f"{self.base_url}/works/{quote(doi, safe='')}",
-            headers=self.headers,
-            timeout=self.timeout,
-        )
+        response = self._get_with_retry(f"{self.base_url}/works/{quote(doi, safe='')}")
         if response.status_code == 404:
             return None
         response.raise_for_status()
-        item = response.json().get("message", {})
+        try:
+            payload = response.json()
+        except ValueError:
+            logger.warning("Crossref lookup returned non-JSON response")
+            return None
+        item = payload.get("message", {}) if isinstance(payload, dict) else {}
+        if not isinstance(item, dict):
+            return None
         titles = item.get("title") or []
         if not titles or str(item.get("DOI", "")).casefold() != doi.casefold():
             return None
@@ -114,7 +149,7 @@ class CrossrefSource(PaperSource):
             doi=doi,
             title=str(titles[0]),
             authors=authors,
-            abstract=re.sub(r"<[^>]+>", " ", str(item.get("abstract") or "")),
+            abstract=_clean_jats_abstract(item.get("abstract")),
             url=str(item.get("URL") or f"https://doi.org/{doi}"),
             pdf_url=_extract_crossref_pdf_url(item),
             published_at=self._issued_date(item.get("issued")),
@@ -137,7 +172,7 @@ class CrossrefSource(PaperSource):
             return []
         since_value = since if since.tzinfo else since.replace(tzinfo=UTC)
         try:
-            response = httpx.get(
+            response = self._get_with_retry(
                 f"{self.base_url}/works",
                 params={
                     "query.container-title": clean,
@@ -145,8 +180,6 @@ class CrossrefSource(PaperSource):
                     "rows": min(max(1, max_results), 50),
                     "select": ("DOI,title,author,abstract,container-title,issued,URL,type"),
                 },
-                headers=self.headers,
-                timeout=self.timeout,
             )
         except httpx.HTTPError as exc:
             logger.warning("Crossref venue search failed venue=%s: %s", clean, exc)
@@ -156,7 +189,11 @@ class CrossrefSource(PaperSource):
         return self._parse_works(response)
 
     def _parse_works(self, response: httpx.Response) -> list[PaperCandidate]:
-        payload = response.json()
+        try:
+            payload = response.json()
+        except ValueError:
+            logger.warning("Crossref works search returned non-JSON response")
+            return []
         message = payload.get("message") if isinstance(payload, dict) else None
         items = message.get("items") if isinstance(message, dict) else None
         if not isinstance(items, list):
@@ -184,9 +221,7 @@ class CrossrefSource(PaperSource):
                 )
                 if name:
                     authors.append(name)
-            abstract = str(item.get("abstract") or "")
-            abstract = re.sub(r"<[^>]+>", " ", abstract)
-            abstract = " ".join(abstract.split())
+            abstract = _clean_jats_abstract(item.get("abstract"))
             containers = item.get("container-title")
             container = (
                 str(containers[0]).strip() if isinstance(containers, list) and containers else ""
@@ -243,22 +278,24 @@ class CrossrefSource(PaperSource):
         if not clean:
             return None
         try:
-            response = httpx.get(
+            response = self._get_with_retry(
                 f"{self.base_url}/works",
                 params={
                     "query.title": clean,
                     "rows": 3,
                     "filter": "type:journal-article",
                 },
-                headers=self.headers,
-                timeout=self.timeout,
             )
         except httpx.HTTPError as exc:
             logger.warning("Crossref resolve request failed: %s", exc)
             return None
         if response.status_code != 200:
             return None
-        payload = response.json()
+        try:
+            payload = response.json()
+        except ValueError:
+            logger.warning("Crossref resolve returned non-JSON response")
+            return None
         message = payload.get("message") if isinstance(payload, dict) else None
         items = message.get("items") if isinstance(message, dict) else None
         if not isinstance(items, list):

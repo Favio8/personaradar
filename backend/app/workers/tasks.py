@@ -1,12 +1,14 @@
 import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import NoReturn
+from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo
 
 from celery import Task, chord, group
 from celery.exceptions import SoftTimeLimitExceeded
 from redis import Redis
-from sqlalchemy import select
+from redis.exceptions import LockError
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -18,6 +20,9 @@ from app.db.models import (
     JobRun,
     JobStatus,
     MemberDigestRun,
+    MemberProfile,
+    NightQueue,
+    ProfileEvent,
     PushLog,
     SupervisorWeeklyReport,
 )
@@ -40,7 +45,25 @@ from app.services.single_user import delivery_chats, is_local_delivery
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
-settings = get_settings()
+
+# Per-kind floor timeouts strictly above Celery task time_limit (with buffer)
+# so healthy long-running jobs without frequent heartbeats are never killed mid-flight.
+_KIND_MIN_TIMEOUT_MINUTES: dict[str, int] = {
+    "daily_digest": 35,
+    "feishu_digest": 35,
+    "manual_digest": 35,
+    "retry_daily_digest": 35,
+    "scheduled_prepare": 35,
+    "manual_member_digest": 35,
+    "continuous_ingest": 25,
+    "news_digest": 25,
+    "manual_news_digest": 25,
+    "manual_reanalyze": 25,
+    "paper_discovery": 25,
+}
+_TERMINAL_JOB_STATUSES = frozenset(
+    {JobStatus.COMPLETED.value, JobStatus.FAILED.value, JobStatus.CANCELLED.value}
+)
 
 
 def _redis(decode_responses: bool = False) -> Redis:
@@ -290,7 +313,12 @@ def start_personalized_digest(
             for paper_id in paper_ids
         )
         callback = finalize_personalized_digest.s(job_id, push_when_ready, source_message_id).set(
-            queue="core"
+            queue="core",
+            link_error=[
+                fail_personalized_chord.s(
+                    job_id=job_id, source_message_id=source_message_id
+                ).set(queue="core")
+            ],
         )
         async_result = chord(header)(callback)
         job.celery_task_id = async_result.id
@@ -377,11 +405,45 @@ def finalize_personalized_digest(
                 _fail_member_runs(session, job_id, exc)
                 session.commit()
             if source_message_id:
-                FeishuService().reply_text(source_message_id, terminal_failure_message(exc))
+                try:
+                    FeishuService().reply_text(source_message_id, terminal_failure_message(exc))
+                except Exception:
+                    logger.exception("Failed to send personalized failure reply for job %s", job_id)
             logger.exception("Personalized finalize job %s failed", job_id)
             return {"failed": True, "error": str(exc)[:1000]}
         finally:
             _release_personalized_slot(job.chat_id, job.id)
+
+
+@celery_app.task(name="research_radar.fail_personalized_chord")
+def fail_personalized_chord(
+    task_id: str = "",
+    *,
+    job_id: str,
+    source_message_id: str | None = None,
+) -> dict[str, object]:
+    """Error callback for personalized digest chords (e.g. SIGKILL / WorkerLostError)."""
+    chat_id: str | None = None
+    err = RuntimeError(f"Personalized digest chord failed (task={task_id})")
+    try:
+        with SessionLocal() as session:
+            job = session.get(JobRun, job_id)
+            if job is None:
+                return {"failed": True, "missing": True}
+            chat_id = job.chat_id
+            if job.status not in _TERMINAL_JOB_STATUSES:
+                mark_job_failed(job, str(err))
+                _fail_member_runs(session, job_id, err)
+                session.commit()
+    finally:
+        _release_personalized_slot(chat_id, job_id)
+    if source_message_id:
+        try:
+            FeishuService().reply_text(source_message_id, terminal_failure_message(err))
+        except Exception:
+            logger.exception("Failed to send chord failure reply for job %s", job_id)
+    logger.error("Personalized digest chord failed job=%s task=%s", job_id, task_id)
+    return {"failed": True, "job_id": job_id}
 
 
 @celery_app.task(
@@ -442,7 +504,10 @@ def start_continuous_ingest(self: Task, job_id: str) -> dict[str, object]:
             analyze_personalized_paper.s(job_id, paper_id).set(queue="llm")
             for paper_id in paper_ids
         )
-        callback = finalize_continuous_ingest.s(job_id).set(queue="core")
+        callback = finalize_continuous_ingest.s(job_id).set(
+            queue="core",
+            link_error=[fail_continuous_chord.s(job_id=job_id).set(queue="core")],
+        )
         async_result = chord(header)(callback)
         job.celery_task_id = async_result.id
         session.commit()
@@ -482,9 +547,30 @@ def finalize_continuous_ingest(
             _release_personalized_slot(job.chat_id, job.id)
 
 
+@celery_app.task(name="research_radar.fail_continuous_chord")
+def fail_continuous_chord(task_id: str = "", *, job_id: str) -> dict[str, object]:
+    """Error callback for continuous ingest chords (e.g. SIGKILL / WorkerLostError)."""
+    chat_id: str | None = None
+    err = RuntimeError(f"Continuous ingest chord failed (task={task_id})")
+    try:
+        with SessionLocal() as session:
+            job = session.get(JobRun, job_id)
+            if job is None:
+                return {"failed": True, "missing": True}
+            chat_id = job.chat_id
+            if job.status not in _TERMINAL_JOB_STATUSES:
+                mark_job_failed(job, str(err))
+                session.commit()
+    finally:
+        _release_personalized_slot(chat_id, job_id)
+    logger.error("Continuous ingest chord failed job=%s task=%s", job_id, task_id)
+    return {"failed": True, "job_id": job_id}
+
+
 @celery_app.task(name="research_radar.dispatch_continuous_ingest")
 def dispatch_continuous_ingest() -> dict[str, object]:
     """Enqueue one continuous_ingest job per enabled chat (if not already running)."""
+    settings = get_settings()
     if not settings.ingest_enabled:
         return {"dispatched": [], "skipped": [], "reason": "ingest_disabled"}
 
@@ -546,6 +632,7 @@ def dispatch_continuous_ingest() -> dict[str, object]:
 
 @celery_app.task(name="research_radar.dispatch_news_ingest")
 def dispatch_news_ingest() -> dict[str, object]:
+    settings = get_settings()
     if not settings.news_ingest_enabled:
         return {"status": "disabled"}
     now = datetime.now(UTC)
@@ -579,6 +666,7 @@ def dispatch_news_ingest() -> dict[str, object]:
 
 @celery_app.task(name="research_radar.check_web_sources")
 def check_web_sources() -> dict[str, object]:
+    settings = get_settings()
     if not settings.member_follows_enabled:
         return {"status": "disabled"}
     from app.services.web_source_monitor import check_due_web_sources
@@ -777,10 +865,13 @@ def run_digest(
                 else 0
             )
             if source_message_id and pushed_count == 0:
-                FeishuService().reply_text(
-                    source_message_id,
-                    empty_result_message(result),
-                )
+                try:
+                    FeishuService().reply_text(
+                        source_message_id,
+                        empty_result_message(result),
+                    )
+                except Exception:
+                    logger.exception("Failed to send empty result reply for job %s", job_id)
             return result
         except JobCancelledError:
             logger.info("Digest job %s cancelled", job_id)
@@ -807,8 +898,11 @@ def run_digest(
                     logger.exception("Failed to send terminal failure reply for job %s", job_id)
             _with_retry(self, exc)
         finally:
-            if lock.owned():
-                lock.release()
+            try:
+                if lock.owned():
+                    lock.release()
+            except LockError:
+                logger.warning("Digest lock expired before release for job %s", job_id)
 
 
 @celery_app.task(
@@ -866,7 +960,10 @@ def push_prepared(
                 else False
             )
             if source_message_id and not summary_sent:
-                FeishuService().reply_text(source_message_id, empty_result_message(result))
+                try:
+                    FeishuService().reply_text(source_message_id, empty_result_message(result))
+                except Exception:
+                    logger.exception("Failed to send empty result reply for job %s", job_id)
             return result
         except JobCancelledError:
             return _cancel_job(session, job_id)
@@ -939,6 +1036,10 @@ def repush_paper(self: Task, job_id: str, push_log_id: int) -> dict[str, object]
 @celery_app.task(name="research_radar.retry_push", acks_late=True)
 def retry_push(job_id: str) -> dict[str, object]:
     """Delayed re-attempt after rate limiting; uses job.result.chats."""
+    try:
+        _redis().delete(f"news_push_retry:{job_id}")
+    except Exception:
+        logger.warning("Failed to clear news_push_retry key before retry for job %s", job_id)
     with SessionLocal() as session:
         job = session.get(JobRun, job_id)
         if job is None:
@@ -956,48 +1057,79 @@ def process_night_queue() -> dict[str, object]:
     from app.services.news_pipeline import NewsPipelineService
     from app.services.night_queue import NightQueueService
 
+    lock = _redis().lock("research-radar:process-night-queue", timeout=300, blocking_timeout=0)
+    if not lock.acquire(blocking=False):
+        return {"sent": 0, "failed": 0, "checked": 0, "skipped": True}
+
     sent = 0
     failed = 0
-    with SessionLocal() as session:
-        nq = NightQueueService(session)
-        entries = nq.dequeue_due(limit=20)
-        for entry in entries:
-            if not entry.job_id:
-                nq.mark_sent(entry.id)
-                session.commit()
-                continue
-            job = session.get(JobRun, entry.job_id)
-            if job is None:
-                nq.mark_sent(entry.id)
-                session.commit()
-                failed += 1
-                continue
-            try:
-                if job.kind in NEWS_JOB_KINDS:
-                    result = NewsPipelineService(session).push(job)
-                    push_value = result.get("push", {})
-                    status = push_value.get("status") if isinstance(push_value, dict) else None
-                else:
-                    result = PipelineService(session).push(job)
-                    push_value = result.get("push", {})
-                    chat_result = (
-                        push_value.get(entry.chat_id, {}) if isinstance(push_value, dict) else {}
+    checked = 0
+    try:
+        with SessionLocal() as session:
+            nq = NightQueueService(session)
+            entries = nq.dequeue_due(limit=20)
+            entry_ids = [entry.id for entry in entries]
+            checked = len(entry_ids)
+            for entry_id in entry_ids:
+                session_obj: object = session
+                if isinstance(session_obj, Session):
+                    entry = session_obj.scalar(
+                        select(NightQueue)
+                        .where(NightQueue.id == entry_id, NightQueue.sent_at.is_(None))
+                        .with_for_update(skip_locked=True)
                     )
-                    status = chat_result.get("status") if isinstance(chat_result, dict) else None
-                # Still night or rate-limited: leave for a later tick / retry_push
-                if status in {"night_queued", "rate_limited"}:
+                else:
+                    entry = next((item for item in entries if item.id == entry_id), None)
+                if entry is None or entry.sent_at is not None:
+                    continue
+                if not entry.job_id:
+                    nq.mark_sent(entry.id)
                     session.commit()
                     continue
-                nq.mark_sent(entry.id)
-                session.commit()
-                sent += 1
-            except Exception:
-                session.rollback()
-                logger.exception(
-                    "night queue send failed chat=%s job=%s", entry.chat_id, entry.job_id
-                )
-                failed += 1
-    return {"sent": sent, "failed": failed, "checked": len(entries)}
+                job = session.get(JobRun, entry.job_id)
+                if job is None:
+                    nq.mark_sent(entry.id)
+                    session.commit()
+                    failed += 1
+                    continue
+                try:
+                    if job.kind in NEWS_JOB_KINDS:
+                        result = NewsPipelineService(session).push(job)
+                        push_value = result.get("push", {})
+                        status = (
+                            push_value.get("status") if isinstance(push_value, dict) else None
+                        )
+                    else:
+                        result = PipelineService(session).push(job)
+                        push_value = result.get("push", {})
+                        chat_result = (
+                            push_value.get(entry.chat_id, {})
+                            if isinstance(push_value, dict)
+                            else {}
+                        )
+                        status = (
+                            chat_result.get("status") if isinstance(chat_result, dict) else None
+                        )
+                    # Still night or rate-limited: leave for a later tick / retry_push
+                    if status in {"night_queued", "rate_limited"}:
+                        session.commit()
+                        continue
+                    nq.mark_sent(entry.id)
+                    session.commit()
+                    sent += 1
+                except Exception:
+                    session.rollback()
+                    logger.exception(
+                        "night queue send failed chat=%s job=%s", entry.chat_id, entry.job_id
+                    )
+                    failed += 1
+    finally:
+        try:
+            if lock.owned():
+                lock.release()
+        except LockError:
+            logger.warning("process_night_queue lock expired before release")
+    return {"sent": sent, "failed": failed, "checked": checked}
 
 
 @celery_app.task(name="research_radar.schedule_prepare")
@@ -1019,6 +1151,7 @@ def schedule_prepare() -> dict[str, str]:
 
 @celery_app.task(name="research_radar.schedule_push")
 def schedule_push() -> dict[str, str]:
+    settings = get_settings()
     task_ids: dict[str, str] = {}
     local_date = datetime.now(ZoneInfo(settings.schedule_timezone)).date()
     with SessionLocal() as session:
@@ -1061,7 +1194,10 @@ def _daily_job(
     push_at: datetime,
 ) -> tuple[JobRun, bool]:
     key = daily_dedupe_key(chat.chat_id, digest_date)
-    existing = session.scalar(select(JobRun).where(JobRun.dedupe_key == key))
+    stmt = select(JobRun).where(JobRun.dedupe_key == key)
+    if isinstance(session, Session):
+        stmt = stmt.with_for_update()
+    existing = session.scalar(stmt)
     if existing is not None:
         return existing, False
     job = create_job(
@@ -1077,7 +1213,7 @@ def _daily_job(
         session.commit()
     except IntegrityError:
         session.rollback()
-        existing = session.scalar(select(JobRun).where(JobRun.dedupe_key == key))
+        existing = session.scalar(stmt)
         if existing is None:
             raise
         return existing, False
@@ -1097,60 +1233,64 @@ def _dispatch_paper_chat(
     zone = local_now.tzinfo
     if zone is None:
         return
-    push_local = datetime.combine(local_now.date(), chat.push_time, tzinfo=zone)
-    push_at = push_local.astimezone(UTC)
-    prepare_at = push_at - timedelta(minutes=30)
-    if now < prepare_at:
-        return
-
-    daily_job, created = _daily_job(session, chat, local_now.date(), push_at)
+    settings = get_settings()
     personalized = (
         is_local_delivery(settings, chat.chat_id) or settings.personalized_digest_mode == "enabled"
     )
-    if created and now < push_at:
-        task = (
-            start_personalized_digest.delay(daily_job.id, push_when_ready=False)
-            if personalized
-            else prepare_digest.delay(daily_job.id)
-        )
-        daily_job.celery_task_id = task.id
-        session.commit()
-        prepared.append(daily_job.id)
-        return
-    if created:
-        task = (
-            start_personalized_digest.delay(daily_job.id, push_when_ready=True)
-            if personalized
-            else run_digest.delay(daily_job.id)
-        )
-        daily_job.celery_task_id = task.id
-        daily_job.result = {**daily_job.result, "catchup_dispatched_at": now.isoformat()}
-        session.commit()
-        recovered.append(daily_job.id)
-        return
-    if now < push_at or daily_job.result.get("push"):
-        return
-    if should_catchup_failed_daily(daily_job.status, daily_job.result, now=now, push_at=push_at):
-        daily_job.result = {
-            **daily_job.result,
-            "catchup_retry_at": now.isoformat(),
-        }
-        session.commit()
-        retry_job_id, _task_id = enqueue_digest("retry_daily_digest", chat.chat_id)
-        recovered.append(retry_job_id)
-        return
-    if daily_job.status == JobStatus.COMPLETED.value and not daily_job.result.get(
-        "push_dispatched_at"
-    ):
-        daily_job.result = {
-            **daily_job.result,
-            "push_dispatched_at": now.isoformat(),
-        }
-        session.commit()
-        task = push_prepared.delay(daily_job.id)
-        daily_job.celery_task_id = task.id
-        session.commit()
-        pushed.append(daily_job.id)
+    for target_date in (local_now.date(), local_now.date() + timedelta(days=1)):
+        push_local = datetime.combine(target_date, chat.push_time, tzinfo=zone)
+        push_at = push_local.astimezone(UTC)
+        prepare_at = push_at - timedelta(minutes=30)
+        if now < prepare_at:
+            continue
+
+        daily_job, created = _daily_job(session, chat, target_date, push_at)
+        if created and now < push_at:
+            task = (
+                start_personalized_digest.delay(daily_job.id, push_when_ready=False)
+                if personalized
+                else prepare_digest.delay(daily_job.id)
+            )
+            daily_job.celery_task_id = task.id
+            session.commit()
+            prepared.append(daily_job.id)
+            continue
+        if created:
+            task = (
+                start_personalized_digest.delay(daily_job.id, push_when_ready=True)
+                if personalized
+                else run_digest.delay(daily_job.id)
+            )
+            daily_job.celery_task_id = task.id
+            daily_job.result = {**daily_job.result, "catchup_dispatched_at": now.isoformat()}
+            session.commit()
+            recovered.append(daily_job.id)
+            continue
+        if now < push_at or daily_job.result.get("push"):
+            continue
+        if should_catchup_failed_daily(
+            daily_job.status, daily_job.result, now=now, push_at=push_at
+        ):
+            daily_job.result = {
+                **daily_job.result,
+                "catchup_retry_at": now.isoformat(),
+            }
+            session.commit()
+            retry_job_id, _task_id = enqueue_digest("retry_daily_digest", chat.chat_id)
+            recovered.append(retry_job_id)
+            continue
+        if daily_job.status == JobStatus.COMPLETED.value and not daily_job.result.get(
+            "push_dispatched_at"
+        ):
+            daily_job.result = {
+                **daily_job.result,
+                "push_dispatched_at": now.isoformat(),
+            }
+            session.commit()
+            task = push_prepared.delay(daily_job.id)
+            daily_job.celery_task_id = task.id
+            session.commit()
+            pushed.append(daily_job.id)
 
 
 def _news_job(
@@ -1160,7 +1300,10 @@ def _news_job(
     push_at: datetime,
 ) -> tuple[JobRun, bool]:
     key = news_dedupe_key(chat.chat_id, content_date)
-    existing = session.scalar(select(JobRun).where(JobRun.dedupe_key == key))
+    stmt = select(JobRun).where(JobRun.dedupe_key == key)
+    if isinstance(session, Session):
+        stmt = stmt.with_for_update()
+    existing = session.scalar(stmt)
     if existing is not None:
         return existing, False
     job = create_job(
@@ -1176,7 +1319,7 @@ def _news_job(
         session.commit()
     except IntegrityError:
         session.rollback()
-        existing = session.scalar(select(JobRun).where(JobRun.dedupe_key == key))
+        existing = session.scalar(stmt)
         if existing is None:
             raise
         return existing, False
@@ -1198,59 +1341,61 @@ def _dispatch_news_chat(
     zone = local_now.tzinfo
     if zone is None:
         return
-    push_local = datetime.combine(local_now.date(), chat.news_push_time, tzinfo=zone)
-    push_at = push_local.astimezone(UTC)
-    prepare_at = push_at - timedelta(minutes=30)
-    if now < prepare_at:
-        return
+    for target_date in (local_now.date(), local_now.date() + timedelta(days=1)):
+        push_local = datetime.combine(target_date, chat.news_push_time, tzinfo=zone)
+        push_at = push_local.astimezone(UTC)
+        prepare_at = push_at - timedelta(minutes=30)
+        if now < prepare_at:
+            continue
 
-    content_date = news_content_date(local_now.date())
-    news_job, created = _news_job(session, chat, content_date, push_at)
-    if created and now < push_at:
-        task = prepare_news_digest.delay(news_job.id)
-        news_job.celery_task_id = task.id
-        session.commit()
-        prepared.append(news_job.id)
-        return
-    if created:
-        task = run_news_digest.delay(news_job.id)
-        news_job.celery_task_id = task.id
-        news_job.result = {**news_job.result, "catchup_dispatched_at": now.isoformat()}
-        session.commit()
-        recovered.append(news_job.id)
-        return
-    if now < push_at or news_job.result.get("push"):
-        return
-    if should_catchup_failed_daily(news_job.status, news_job.result, now=now, push_at=push_at):
-        news_job.result = {
-            **news_job.result,
-            "catchup_retry_at": now.isoformat(),
-        }
-        session.commit()
-        retry_job_id, _task_id = enqueue_news_digest(chat.chat_id, force=True)
-        recovered.append(retry_job_id)
-        return
-    if news_job.status == JobStatus.COMPLETED.value and not news_job.result.get(
-        "push_dispatched_at"
-    ):
-        prepared_count = news_job.result.get("prepared")
-        if not isinstance(prepared_count, int) or prepared_count <= 0:
-            news_job.result = {**news_job.result, "push_dispatched_at": now.isoformat()}
+        content_date = news_content_date(target_date)
+        news_job, created = _news_job(session, chat, content_date, push_at)
+        if created and now < push_at:
+            task = prepare_news_digest.delay(news_job.id)
+            news_job.celery_task_id = task.id
             session.commit()
-            return
-        news_job.result = {
-            **news_job.result,
-            "push_dispatched_at": now.isoformat(),
-        }
-        session.commit()
-        task = push_news_prepared.delay(news_job.id)
-        news_job.celery_task_id = task.id
-        session.commit()
-        pushed.append(news_job.id)
+            prepared.append(news_job.id)
+            continue
+        if created:
+            task = run_news_digest.delay(news_job.id)
+            news_job.celery_task_id = task.id
+            news_job.result = {**news_job.result, "catchup_dispatched_at": now.isoformat()}
+            session.commit()
+            recovered.append(news_job.id)
+            continue
+        if now < push_at or news_job.result.get("push"):
+            continue
+        if should_catchup_failed_daily(news_job.status, news_job.result, now=now, push_at=push_at):
+            news_job.result = {
+                **news_job.result,
+                "catchup_retry_at": now.isoformat(),
+            }
+            session.commit()
+            retry_job_id, _task_id = enqueue_news_digest(chat.chat_id, force=True)
+            recovered.append(retry_job_id)
+            continue
+        if news_job.status == JobStatus.COMPLETED.value and not news_job.result.get(
+            "push_dispatched_at"
+        ):
+            prepared_count = news_job.result.get("prepared")
+            if not isinstance(prepared_count, int) or prepared_count <= 0:
+                news_job.result = {**news_job.result, "push_dispatched_at": now.isoformat()}
+                session.commit()
+                continue
+            news_job.result = {
+                **news_job.result,
+                "push_dispatched_at": now.isoformat(),
+            }
+            session.commit()
+            task = push_news_prepared.delay(news_job.id)
+            news_job.celery_task_id = task.id
+            session.commit()
+            pushed.append(news_job.id)
 
 
 @celery_app.task(name="research_radar.dispatch_schedules")
 def dispatch_schedules() -> dict[str, object]:
+    settings = get_settings()
     now = datetime.now(UTC)
     redis = _redis()
     redis.set("research-radar:heartbeat:celery", now.isoformat(), ex=300)
@@ -1269,24 +1414,32 @@ def dispatch_schedules() -> dict[str, object]:
                 logger.exception("Invalid timezone for chat %s", chat.chat_id)
                 continue
             local_now = now.astimezone(zone)
-            _dispatch_paper_chat(
-                session,
-                chat,
-                now=now,
-                local_now=local_now,
-                prepared=prepared,
-                pushed=pushed,
-                recovered=recovered,
-            )
-            _dispatch_news_chat(
-                session,
-                chat,
-                now=now,
-                local_now=local_now,
-                prepared=news_prepared,
-                pushed=news_pushed,
-                recovered=news_recovered,
-            )
+            try:
+                _dispatch_paper_chat(
+                    session,
+                    chat,
+                    now=now,
+                    local_now=local_now,
+                    prepared=prepared,
+                    pushed=pushed,
+                    recovered=recovered,
+                )
+            except Exception:
+                session.rollback()
+                logger.exception("Failed to dispatch paper schedule for chat %s", chat.chat_id)
+            try:
+                _dispatch_news_chat(
+                    session,
+                    chat,
+                    now=now,
+                    local_now=local_now,
+                    prepared=news_prepared,
+                    pushed=news_pushed,
+                    recovered=news_recovered,
+                )
+            except Exception:
+                session.rollback()
+                logger.exception("Failed to dispatch news schedule for chat %s", chat.chat_id)
     return {
         "prepared": prepared,
         "pushed": pushed,
@@ -1297,54 +1450,114 @@ def dispatch_schedules() -> dict[str, object]:
     }
 
 
+def _has_recent_heartbeat(job: JobRun | None, cutoff: datetime, now: datetime) -> bool:
+    if job is None:
+        return False
+    heartbeat = (job.result or {}).get("heartbeat_at")
+    if not heartbeat:
+        return False
+    try:
+        recent = datetime.fromisoformat(str(heartbeat))
+    except (TypeError, ValueError):
+        return False
+    if recent.tzinfo is None:
+        recent = recent.replace(tzinfo=UTC)
+    return cutoff < recent <= now
+
+
 @celery_app.task(name="research_radar.reconcile_stuck_jobs")
 def reconcile_stuck_jobs() -> dict[str, object]:
-    from app.core.config import get_settings
-    from app.services.radar_scan import SCAN_KIND, scan_status
+    from app.core.config import get_settings as _get_settings
+    from app.services.radar_scan import SCAN_KIND, finish_cancelled_scan, scan_status
 
     now = datetime.now(UTC)
-    cutoff = now - timedelta(minutes=get_settings().stuck_job_timeout_minutes)
+    base_timeout = _get_settings().stuck_job_timeout_minutes
+    cutoff = now - timedelta(minutes=base_timeout)
     reconciled: list[str] = []
     with SessionLocal() as session:
         stuck = list(
             session.scalars(
                 select(JobRun).where(
-                    JobRun.status == JobStatus.RUNNING.value,
-                    JobRun.started_at.is_not(None),
-                    JobRun.started_at < cutoff,
+                    JobRun.status.in_([
+                        JobStatus.RUNNING.value,
+                        JobStatus.CANCEL_REQUESTED.value,
+                    ]),
+                    or_(
+                        and_(JobRun.started_at.is_not(None), JobRun.started_at < cutoff),
+                        and_(JobRun.started_at.is_(None), JobRun.created_at < cutoff),
+                    ),
                 )
             )
         )
         for job in stuck:
-            scan_id = job.parameters.get("scan_id")
+            if job.status not in {JobStatus.RUNNING.value, JobStatus.CANCEL_REQUESTED.value}:
+                continue
+            scan_id = (job.parameters or {}).get("scan_id")
             owner = session.get(JobRun, scan_id) if isinstance(scan_id, str) else None
             scan = job if job.kind == SCAN_KIND else owner
-            if (
-                scan is not None and scan.kind == SCAN_KIND
-                and scan_status(scan) in {"running", "prepared"}
-            ):
+            if job.status == JobStatus.CANCEL_REQUESTED.value:
+                if _has_recent_heartbeat(scan or job, cutoff, now) and (
+                    scan is None or scan_status(scan) != "expired"
+                ):
+                    continue
+                if job.kind == SCAN_KIND:
+                    finish_cancelled_scan(session, job)
+                else:
+                    mark_job_cancelled(job, forced=True)
+                if job.chat_id:
+                    _release_personalized_slot(job.chat_id, job.id)
+                    if isinstance(scan_id, str):
+                        _release_personalized_slot(job.chat_id, scan_id)
+                reconciled.append(job.id)
                 continue
+            if scan is not None and scan.kind == SCAN_KIND:
+                status = scan_status(scan)
+                if status == "prepared":
+                    continue
+                if status == "running" and _has_recent_heartbeat(scan, cutoff, now):
+                    continue
             if (
                 job.kind == "desktop_news_digest" and job.scheduled_for
                 and now - job.scheduled_for < timedelta(hours=1)
                 and (job.result or {}).get("desktop_stage") == "prepared"
             ):
                 continue
-            if job.kind in {"paper_discovery", "news_digest", "manual_news_digest"}:
-                heartbeat = (job.result or {}).get("heartbeat_at")
-                try:
-                    recent = datetime.fromisoformat(str(heartbeat))
-                    if cutoff < recent <= now:
+            if _has_recent_heartbeat(job, cutoff, now):
+                continue
+            if scan is None or scan.kind != SCAN_KIND:
+                kind_timeout = max(
+                    base_timeout, _KIND_MIN_TIMEOUT_MINUTES.get(job.kind, base_timeout)
+                )
+                kind_cutoff = now - timedelta(minutes=kind_timeout)
+                ref_time = job.started_at or job.created_at
+                if ref_time is not None:
+                    if ref_time.tzinfo is None:
+                        ref_time = ref_time.replace(tzinfo=UTC)
+                    if ref_time >= kind_cutoff:
                         continue
-                except (TypeError, ValueError):
-                    pass
             mark_job_failed(job, f"Reconciled: stuck in running since {job.started_at}")
+            if job.kind == SCAN_KIND:
+                for child in session.scalars(
+                    select(JobRun).where(
+                        JobRun.parameters["scan_id"].as_string() == job.id,
+                        JobRun.status.in_([
+                            JobStatus.PENDING.value,
+                            JobStatus.RUNNING.value,
+                            JobStatus.CANCEL_REQUESTED.value,
+                        ]),
+                    )
+                ):
+                    mark_job_failed(child, f"Reconciled: parent scan {job.id} stuck")
+                    if child.chat_id:
+                        _release_personalized_slot(child.chat_id, child.id)
             if job.chat_id:
                 _release_personalized_slot(job.chat_id, job.id)
+                if isinstance(scan_id, str):
+                    _release_personalized_slot(job.chat_id, scan_id)
             reconciled.append(job.id)
-        if stuck:
+        if reconciled:
             session.commit()
-            logger.warning("Reconciled %d stuck jobs: %s", len(stuck), reconciled)
+            logger.warning("Reconciled %d stuck jobs: %s", len(reconciled), reconciled)
     return {"reconciled": reconciled}
 
 
@@ -1405,6 +1618,7 @@ def enqueue_digest(
                 if existing is not None:
                     return existing.id, existing.celery_task_id or "reused"
             raise
+        settings = get_settings()
         if query is None and chat_id and (
             is_local_delivery(settings, chat_id) or settings.personalized_digest_mode == "enabled"
         ):
@@ -1532,6 +1746,7 @@ def push_weekly_reports() -> dict[str, object]:
     from app.services.supervisor import SupervisorService
     from app.services.weekly_report_card import WeeklyReportCardBuilder
 
+    settings = get_settings()
     if settings.single_user_mode:
         return {"pushed": 0, "failed": 0}
     pushed = 0
@@ -1545,22 +1760,25 @@ def push_weekly_reports() -> dict[str, object]:
                 report_data: dict[str, object] = report.get("report_data", {})  # type: ignore[assignment]
                 week_start = chat_id_to_date(report, "week_start")
                 week_end = chat_id_to_date(report, "week_end")
-                card = WeeklyReportCardBuilder.build(
-                    chat_name=chat.chat_name or chat.chat_id,
-                    week_start=week_start,
-                    week_end=week_end,
-                    report_data=report_data,
-                )
-                from app.services.feishu_service import FeishuService
-
-                FeishuService().send_card(chat.chat_id, card)
-
                 existing = session.scalar(
                     select(SupervisorWeeklyReport).where(
                         SupervisorWeeklyReport.chat_id == chat.chat_id,
                         SupervisorWeeklyReport.week_start == week_start,
                     )
                 )
+                if existing is not None and existing.pushed_at is not None:
+                    continue
+                card = WeeklyReportCardBuilder.build(
+                    chat_name=chat.chat_name or chat.chat_id,
+                    week_start=week_start,
+                    week_end=week_end,
+                    report_data=report_data,
+                )
+                request_id = str(
+                    uuid5(NAMESPACE_URL, f"weekly-report:{chat.chat_id}:{week_start.isoformat()}")
+                )
+                FeishuService().send_card(chat.chat_id, card, request_id=request_id)
+
                 if existing is not None:
                     existing.pushed_at = datetime.now(UTC)
                 session.commit()
@@ -1574,7 +1792,9 @@ def push_weekly_reports() -> dict[str, object]:
 
 def chat_id_to_date(report: dict[str, object], key: str) -> date:
     val = report.get(key, "")
-    return date.fromisoformat(str(val)) if isinstance(val, str) else date.today()
+    if isinstance(val, str) and val:
+        return date.fromisoformat(val)
+    return datetime.now(ZoneInfo(get_settings().schedule_timezone)).date()
 
 
 @celery_app.task(name="research_radar.recover_primary_model")
@@ -1636,12 +1856,39 @@ def enqueue_record_search(member_profile_id: int, query: str) -> str | None:
 def process_feedback(member_profile_id: int, paper_id: int, action: str) -> dict[str, object]:
     from app.db.models import Paper
     from app.services.feedback import PROFILE_LEARNING_ACTIONS, topics_for_paper
-    from app.services.profile_learning import record_feedback_event, update_inferred_profile
+    from app.services.profile_learning import (
+        FEEDBACK_EVENT_TYPES,
+        record_feedback_event,
+        update_inferred_profile,
+    )
 
     if action not in PROFILE_LEARNING_ACTIONS:
         return {"ok": True, "skipped": True, "reason": "action_not_for_profile_learning"}
+    event_type = FEEDBACK_EVENT_TYPES.get(action)
 
     with SessionLocal() as session:
+        if isinstance(session, Session) and event_type is not None:
+            session.execute(
+                select(MemberProfile.id)
+                .where(MemberProfile.id == member_profile_id)
+                .with_for_update()
+            )
+            existing_event = session.scalar(
+                select(ProfileEvent.id).where(
+                    ProfileEvent.member_profile_id == member_profile_id,
+                    ProfileEvent.event_type == event_type,
+                    ProfileEvent.payload["paper_id"].as_integer() == paper_id,
+                )
+            )
+            if existing_event is not None:
+                return {
+                    "ok": True,
+                    "skipped": True,
+                    "reason": "already_processed",
+                    "member_profile_id": member_profile_id,
+                    "paper_id": paper_id,
+                    "action": action,
+                }
         paper = session.get(Paper, paper_id)
         topics = topics_for_paper(session, paper) if paper is not None else []
         record_feedback_event(
@@ -1723,9 +1970,19 @@ def process_comment(comment_id: int) -> dict[str, object]:
         )
 
     with SessionLocal() as session:
-        comment = session.get(PaperComment, comment_id)
+        session_obj: object = session
+        if isinstance(session_obj, Session):
+            comment = session_obj.scalar(
+                select(PaperComment)
+                .where(PaperComment.id == comment_id)
+                .with_for_update()
+            )
+        else:
+            comment = session.get(PaperComment, comment_id)
         if comment is None:
             return {"ok": False, "reason": "comment_not_found"}
+        if comment.analysis_status != "pending":
+            return {"ok": True, "skipped": True, "reason": "already_analyzed"}
         comment.sentiment = sentiment
         comment.topics = topics
         comment.analysis_status = status

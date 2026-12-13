@@ -7,6 +7,7 @@ import time
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
+from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, or_, select
@@ -267,8 +268,12 @@ class NewsPipelineService:
         return self._feishu
 
     def ingest(
-        self, *, open_id: str | None = None, desktop_delivery: bool = False,
+        self,
+        *,
+        open_id: str | None = None,
+        desktop_delivery: bool = False,
         only_feeds: set[int] | None = None,
+        force: bool = False,
     ) -> dict[str, object]:
         since = datetime.now(UTC) - timedelta(days=self._settings.news_lookback_days)
         query = select(NewsFeed).where(NewsFeed.enabled.is_(True))
@@ -301,9 +306,13 @@ class NewsPipelineService:
                 else None,
             }
             feed_results.append(stats)
-            if feed.next_fetch_at is not None and feed.next_fetch_at > now:
-                continue
             aihot = is_aihot_feed_url(feed.url)
+            if (
+                feed.next_fetch_at is not None
+                and feed.next_fetch_at > now
+                and (aihot or not force)
+            ):
+                continue
             interval = timedelta(
                 minutes=self._settings.aihot_rss_min_interval_minutes
                 if aihot else 30 if desktop_delivery else 0
@@ -1211,6 +1220,12 @@ class NewsPipelineService:
                 job.result = merged
                 self._session.commit()
                 return merged
+            delete_fn = getattr(self._limiter.redis, "delete", None)
+            if callable(delete_fn):
+                try:
+                    delete_fn(f"news_push_retry:{job.id}")
+                except Exception:
+                    logger.warning("Failed to clear news_push_retry key for job %s", job.id)
 
         job.result = {
             **job.result,
@@ -1254,6 +1269,7 @@ class NewsPipelineService:
             log.presentation = self._presentations([item])[str(item.news_item_id)]
         self._session.commit()
         try:
+            request_id = str(uuid5(NAMESPACE_URL, f"news:group:{job.id}:{chat_id}"))
             message_id = self._ensure_feishu().send_card(
                 chat_id,
                 build_news_digest_card(
@@ -1261,6 +1277,7 @@ class NewsPipelineService:
                     content_date=content_date,
                     mention_threshold=self._settings.news_mention_threshold,
                 ),
+                request_id=request_id,
             )
         except Exception as exc:
             self._session.rollback()
@@ -1342,6 +1359,7 @@ class NewsPipelineService:
             try:
                 message_id = None
                 if feishu is not None:
+                    request_id = str(uuid5(NAMESPACE_URL, f"news:dm:{job.id}:{chat_id}:{open_id}"))
                     message_id = feishu.send_card_to_user(
                         open_id,
                         build_news_digest_card(
@@ -1350,6 +1368,7 @@ class NewsPipelineService:
                             mention_threshold=self._settings.news_mention_threshold,
                             personal=True,
                         ),
+                        request_id=request_id,
                     )
             except Exception as exc:
                 logger.warning("news DM failed chat=%s member=%s: %s", chat_id, open_id, exc)

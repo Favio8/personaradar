@@ -152,3 +152,44 @@ def test_prepare_reading_note_falls_back_cleanly_when_llm_fails(monkeypatch):
     assert "direct_match" not in reading
     assert "待全文核对" not in reading
     assert "待核对" not in reading
+
+
+def test_render_child_note_html_rejects_unsafe_meta_url_schemes():
+    from app.services.zotero_client import render_child_note_html
+
+    paper = Paper(
+        title="Safe Link Study",
+        source="arxiv",
+        abstract="We test URL sanitization in child notes.",
+        authors=["Alice"],
+        published_at=datetime(2026, 5, 1, tzinfo=UTC),
+        url="https://arxiv.org/abs/2605.00001",
+    )
+    html_bad, _ = render_child_note_html(
+        paper,
+        None,
+        {},
+        use_saved=False,
+        include_meta=True,
+        meta={
+            "paper_url": "javascript:alert(1)",
+            "code_url": "http://127.0.0.1/internal-repo",
+        },
+    )
+    assert "javascript:" not in html_bad
+    assert "127.0.0.1" not in html_bad
+    assert "<a href=" not in html_bad
+
+    html_good, _ = render_child_note_html(
+        paper,
+        None,
+        {},
+        use_saved=False,
+        include_meta=True,
+        meta={
+            "paper_url": "https://arxiv.org/abs/2605.00001",
+            "code_url": "https://github.com/example/repo",
+        },
+    )
+    assert '<a href="https://arxiv.org/abs/2605.00001">' in html_good
+    assert '<a href="https://github.com/example/repo">' in html_good

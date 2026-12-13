@@ -87,20 +87,42 @@ def published_since(paper: PaperCandidate, cutoff: datetime) -> bool:
 SOURCE_PRIORITY: dict[str, int] = {
     "arxiv": 0,
     "crossref": 1,
-    "semantic_scholar": 2,
-    "pubmed": 3,
+    "openalex": 2,
+    "semantic_scholar": 3,
+    "pubmed": 4,
 }
 
 
+def _candidate_arxiv_id(candidate: PaperCandidate) -> str | None:
+    from app.services.lab_materials import arxiv_id_from_url, normalize_arxiv
+
+    if candidate.source == "arxiv":
+        normalized = normalize_arxiv(candidate.external_id)
+        if normalized:
+            return normalized
+    external_ids = candidate.raw.get("external_ids")
+    if isinstance(external_ids, dict) and external_ids.get("ArXiv"):
+        normalized = normalize_arxiv(str(external_ids["ArXiv"]))
+        if normalized:
+            return normalized
+    for url in (candidate.url, candidate.pdf_url or ""):
+        arxiv = arxiv_id_from_url(url)
+        if arxiv:
+            return arxiv
+    return None
+
+
 def dedupe_by_doi(candidates: list[PaperCandidate]) -> list[PaperCandidate]:
-    """Keep the highest-priority source when the same DOI appears more than once."""
+    """Keep the highest-priority source when the same DOI or arXiv ID appears more than once."""
+    from app.services.paper_ingestion import normalized_doi
+
     by_key: dict[tuple[str, str], PaperCandidate] = {
         (item.source, item.external_id): item for item in candidates
     }
     doi_owner: dict[str, tuple[str, str]] = {}
     drop: set[tuple[str, str]] = set()
     for key, cand in by_key.items():
-        doi = (cand.doi or "").strip().casefold()
+        doi = normalized_doi(cand.doi)
         if not doi:
             continue
         existing = doi_owner.get(doi)
@@ -113,4 +135,23 @@ def dedupe_by_doi(candidates: list[PaperCandidate]) -> list[PaperCandidate]:
         else:
             drop.add(existing)
             doi_owner[doi] = key
+
+    arxiv_owner: dict[str, tuple[str, str]] = {}
+    for key, cand in by_key.items():
+        if key in drop:
+            continue
+        arxiv_id = _candidate_arxiv_id(cand)
+        if not arxiv_id:
+            continue
+        existing = arxiv_owner.get(arxiv_id)
+        if existing is None:
+            arxiv_owner[arxiv_id] = key
+            continue
+        existing_source = existing[0]
+        if SOURCE_PRIORITY.get(cand.source, 9) >= SOURCE_PRIORITY.get(existing_source, 9):
+            drop.add(key)
+        else:
+            drop.add(existing)
+            arxiv_owner[arxiv_id] = key
+
     return [cand for key, cand in by_key.items() if key not in drop]

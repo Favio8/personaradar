@@ -7,6 +7,7 @@ import logging
 import re
 import time
 import zipfile
+from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
 import httpx
@@ -23,6 +24,23 @@ from app.services.zotero_client import ZoteroClientError
 logger = logging.getLogger(__name__)
 _KEY_RE = re.compile(r"^[A-Z0-9]{8}$")
 _PROP_HASH_RE = re.compile(r"<hash>\s*([a-fA-F0-9]{32})\s*</hash>", re.I)
+_MAX_RESPONSE_BYTES = 1024 * 1024  # 1 MiB
+
+
+def _read_bounded_response(
+    response: httpx.Response, *, max_bytes: int = _MAX_RESPONSE_BYTES
+) -> bytes:
+    length = response.headers.get("content-length")
+    if length and length.strip().isdigit() and int(length.strip()) > max_bytes:
+        raise ZoteroClientError("webdav_error", "WebDAV 响应体过大，已中止读取。")
+    chunks: list[bytes] = []
+    size = 0
+    for chunk in response.iter_bytes():
+        size += len(chunk)
+        if size > max_bytes:
+            raise ZoteroClientError("webdav_error", "WebDAV 响应体过大，已中止读取。")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def normalize_webdav_base_url(raw: str) -> str:
@@ -62,9 +80,12 @@ def normalize_webdav_base_url(raw: str) -> str:
 
 def build_zotero_webdav_zip(filename: str, body: bytes) -> bytes:
     """Package a single PDF into the ZIP archive format expected by Zotero Desktop."""
+    safe_name = PurePosixPath((filename or "").replace("\\", "/")).name
+    if not safe_name or safe_name in {".", ".."}:
+        safe_name = "paper.pdf"
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(filename, body)
+        zf.writestr(safe_name, body)
     return buf.getvalue()
 
 
@@ -111,7 +132,7 @@ class ZoteroWebDAVClient:
     ) -> httpx.Response:
         if self.http is None:
             try:
-                assert_public_http_url(url, resolve=False)
+                assert_public_http_url(url, resolve=True, trust_env=True)
             except UnsafeUrlError as exc:
                 raise ZoteroClientError("webdav_invalid_url", "WebDAV 目标地址不安全。") from exc
         req_headers = {"User-Agent": "PersonaRadar/1.0", **(headers or {})}
@@ -141,14 +162,24 @@ class ZoteroWebDAVClient:
                         "webdav_invalid_url", "WebDAV 目标解析为内网或非法地址。"
                     ) from None
                 except ClosedConnectionPeerError:
-                    if response.status_code not in {200, 201, 204, 207}:
-                        raise ZoteroClientError(
-                            "webdav_error", "WebDAV 连接中断，请重试。", True
-                        ) from None
-                body = response.read()
+                    raise ZoteroClientError(
+                        "webdav_invalid_url", "无法验证 WebDAV 服务器目标地址，已中止连接。"
+                    ) from None
+                body = _read_bounded_response(response)
+                raw_headers = (
+                    response.headers.multi_items()
+                    if hasattr(response.headers, "multi_items")
+                    else response.headers.items()
+                )
+                clean_headers = [
+                    (key, value)
+                    for key, value in raw_headers
+                    if key.lower()
+                    not in {"content-encoding", "content-length", "transfer-encoding"}
+                ]
                 return httpx.Response(
                     response.status_code,
-                    headers=response.headers,
+                    headers=clean_headers,
                     content=body,
                     request=response.request,
                 )

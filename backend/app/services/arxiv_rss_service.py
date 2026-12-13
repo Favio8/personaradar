@@ -1,8 +1,11 @@
+import calendar
 import contextlib
 import re
 import time
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
+from urllib.parse import quote
 
 import feedparser
 import httpx
@@ -12,6 +15,10 @@ from app.services.arxiv_service import ArxivPaper
 _ARXIV_ID_PATTERN = re.compile(r"(?P<id>\d{4}\.\d{4,5})(?:v\d+)?")
 _ANNOUNCE_PATTERN = re.compile(r"Announce Type:\s*(?P<type>[\w-]+)", re.IGNORECASE)
 _ABSTRACT_PATTERN = re.compile(r"Abstract:\s*(?P<abstract>.*)", re.IGNORECASE | re.DOTALL)
+_CATEGORY_PATTERN = re.compile(r"^[a-zA-Z0-9._-]+$")
+_RETRYABLE_RSS_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+_MAX_RSS_BYTES = 5 * 1024 * 1024  # 5 MiB
+_ORIGINAL_HTTPX_GET = httpx.get
 
 
 class ArxivRssError(RuntimeError):
@@ -22,12 +29,26 @@ def _clean(value: object) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()
 
 
-def _parse_datetime(value: object) -> datetime:
+def _parse_datetime(value: object, *, parsed_struct: Any = None) -> datetime:
     raw = str(value or "").strip()
-    if not raw:
-        return datetime.now(UTC)
-    parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    if raw:
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+        except ValueError:
+            pass
+        try:
+            parsed = parsedate_to_datetime(raw)
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+        except (TypeError, ValueError):
+            pass
+    if parsed_struct is not None:
+        try:
+            ts = calendar.timegm(parsed_struct)
+            return datetime.fromtimestamp(ts, tz=UTC)
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return datetime.now(UTC)
 
 
 def parse_rss_entry(entry: Any) -> ArxivPaper | None:
@@ -65,7 +86,10 @@ def parse_rss_entry(entry: Any) -> ArxivPaper | None:
         url=url,
         pdf_url=f"https://arxiv.org/pdf/{external_id}.pdf",
         categories=categories,
-        published_at=_parse_datetime(entry.get("published", entry.get("updated"))),
+        published_at=_parse_datetime(
+            entry.get("published", entry.get("updated")),
+            parsed_struct=entry.get("published_parsed") or entry.get("updated_parsed"),
+        ),
         raw={"announce_type": announce_type, "candidate_source": "arxiv_rss"},
     )
 
@@ -79,29 +103,67 @@ class ArxivRssService:
         self._user_agent = user_agent
         self._base_url = base_url.rstrip("/")
 
+    def _read_bounded_feed(self, url: str) -> bytes:
+        headers = {"User-Agent": self._user_agent}
+        if httpx.get is not _ORIGINAL_HTTPX_GET:
+            response = httpx.get(
+                url,
+                headers=headers,
+                timeout=60.0,
+                follow_redirects=True,
+                trust_env=True,
+            )
+            response.raise_for_status()
+            raw_len = (response.headers.get("content-length") or "").strip()
+            if raw_len.isdigit() and int(raw_len) > _MAX_RSS_BYTES:
+                raise ArxivRssError("arXiv RSS response exceeded maximum allowed size")
+            content = response.content
+            if len(content) > _MAX_RSS_BYTES:
+                raise ArxivRssError("arXiv RSS response exceeded maximum allowed size")
+            return content
+        with (
+            httpx.Client(timeout=60.0, follow_redirects=True, trust_env=True) as client,
+            client.stream("GET", url, headers=headers) as response,
+        ):
+            response.raise_for_status()
+            raw_len = (response.headers.get("content-length") or "").strip()
+            if raw_len.isdigit() and int(raw_len) > _MAX_RSS_BYTES:
+                raise ArxivRssError("arXiv RSS response exceeded maximum allowed size")
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in response.iter_bytes():
+                total += len(chunk)
+                if total > _MAX_RSS_BYTES:
+                    raise ArxivRssError("arXiv RSS response exceeded maximum allowed size")
+                chunks.append(chunk)
+            return b"".join(chunks)
+
     def fetch(self, categories: list[str], max_results: int = 200) -> list[ArxivPaper]:
         clean_categories = list(
-            dict.fromkeys(value.strip() for value in categories if value.strip())
+            dict.fromkeys(
+                cleaned
+                for value in categories
+                if (cleaned := value.strip()) and _CATEGORY_PATTERN.fullmatch(cleaned)
+            )
         )
         if not clean_categories:
             return []
-        url = f"{self._base_url}/{'+'.join(clean_categories)}"
+        encoded = "+".join(quote(cat, safe="._-") for cat in clean_categories)
+        url = f"{self._base_url}/{encoded}"
         last_error: httpx.HTTPError | None = None
-        response: httpx.Response | None = None
+        content: bytes | None = None
         for attempt in range(3):
             try:
-                response = httpx.get(
-                    url,
-                    headers={"User-Agent": self._user_agent},
-                    timeout=60.0,
-                    follow_redirects=True,
-                    trust_env=True,
-                )
-                response.raise_for_status()
+                content = self._read_bounded_feed(url)
                 last_error = None
                 break
             except httpx.HTTPError as exc:
                 last_error = exc
+                if (
+                    isinstance(exc, httpx.HTTPStatusError)
+                    and exc.response.status_code not in _RETRYABLE_RSS_STATUSES
+                ):
+                    break
                 if attempt < 2:
                     delay = float(2**attempt)
                     if isinstance(exc, httpx.HTTPStatusError):
@@ -110,11 +172,11 @@ class ArxivRssService:
                             with contextlib.suppress(ValueError):
                                 delay = max(0.5, min(float(raw_ra.strip()), 15.0))
                     time.sleep(delay)
-        if last_error is not None or response is None:
+        if last_error is not None or content is None:
             raise ArxivRssError(
                 f"arXiv RSS request failed after retries: {last_error}"
             ) from last_error
-        feed = feedparser.parse(response.content)
+        feed = feedparser.parse(content)
         if feed.bozo and not feed.entries:
             raise ArxivRssError(f"arXiv RSS parse failed: {feed.bozo_exception}")
         papers: dict[str, ArxivPaper] = {}

@@ -7,6 +7,7 @@ import json
 import time
 from datetime import UTC, datetime
 from typing import Any, cast
+from urllib.parse import urlparse
 from uuid import NAMESPACE_URL, uuid5
 
 import httpx
@@ -18,6 +19,7 @@ from app.db.models import MemberProfile, MemberRecommendation, Paper, PushLog
 from app.services.cards import _feedback_button, escape_markdown, markdown_link
 from app.services.direction_evidence import delivery_allowed
 from app.services.feishu_service import FeishuApiError, FeishuService, FeishuTransportError
+from app.services.safe_http import UnsafeUrlError, assert_public_http_url, assert_public_peer
 from app.services.single_user import LOCAL_CHAT, LOCAL_SCHOLAR
 
 
@@ -89,14 +91,30 @@ def build_decision_feishu_card(
     }
 
 
+def _validate_webhook_url(url: str, *, resolve: bool = True) -> str:
+    checked = assert_public_http_url(url, resolve=resolve)
+    if urlparse(checked).scheme != "https":
+        raise UnsafeUrlError("Webhook URL must use https")
+    return checked
+
+
 def _post_webhook(settings: Settings, client: httpx.Client | None, card: dict[str, object]) -> None:
+    url = _validate_webhook_url(settings.feishu_webhook_url, resolve=client is None)
     payload: dict[str, object] = {"msg_type": "interactive", "card": card}
     secret = settings.feishu_webhook_signing_secret.get_secret_value()
     if secret:
         timestamp = int(time.time())
         payload.update(timestamp=str(timestamp), sign=build_webhook_signature(timestamp, secret))
-    post = client.post if client else httpx.post
-    response = post(settings.feishu_webhook_url.strip(), json=payload, timeout=15)
+    if client is not None:
+        response = client.post(url, json=payload, timeout=15, follow_redirects=False)
+    else:
+        with (
+            httpx.Client(timeout=15, follow_redirects=False) as http,
+            http.stream("POST", url, json=payload) as stream_resp,
+        ):
+            assert_public_peer(stream_resp)
+            stream_resp.read()
+            response = stream_resp
     if response.status_code != 200:
         raise FeishuApiError(f"Webhook HTTP {response.status_code}")
     try:
@@ -126,6 +144,16 @@ def notify_single_user_scan_results(
     if not target or (mode == "app" and target == LOCAL_SCHOLAR):
         field = "FEISHU_WEBHOOK_URL" if mode == "webhook" else "FEISHU_RECIPIENT_OPEN_ID"
         return {"mode": mode, **stats, "failed": 1, "error": f"Configure a valid {field}"}
+    if mode == "webhook":
+        try:
+            target = _validate_webhook_url(target, resolve=http_client is None)
+        except UnsafeUrlError:
+            return {
+                "mode": mode,
+                **stats,
+                "failed": 1,
+                "error": "Configure a valid FEISHU_WEBHOOK_URL",
+            }
 
     # Local publication already owns (job, LOCAL_CHAT, paper). Separate the external receipt.
     scope = f"feishu:{mode}:{hashlib.sha256(target.encode()).hexdigest()}"
@@ -158,8 +186,11 @@ def notify_single_user_scan_results(
                 PushLog.job_id == job_id, PushLog.chat_id == scope, PushLog.paper_id == paper.id
             )
         )
-        if log and log.status in {"success", "unknown"}:
-            stats["unknown" if log.status == "unknown" else "skipped"] += 1
+        if log and log.status == "success":
+            stats["skipped"] += 1
+            continue
+        if log and log.status == "unknown" and mode != "app":
+            stats["unknown"] += 1
             continue
         snapshot = (rec.combined_evidence or {}).get("decision_snapshot")
         if not isinstance(snapshot, dict) or not delivery_allowed(
@@ -173,7 +204,11 @@ def notify_single_user_scan_results(
         ):
             stats["skipped"] += 1
             continue
-        key = stable_delivery_id(job_id, mode, paper.id, target)
+        key = (
+            log.message_id
+            if (mode == "app" and log is not None and log.status == "unknown" and log.message_id)
+            else stable_delivery_id(job_id, mode, paper.id, target)
+        )
         card = build_decision_feishu_card(
             paper,
             rec,
@@ -203,7 +238,7 @@ def notify_single_user_scan_results(
         except (FeishuTransportError, httpx.TransportError) as exc:
             log.error = type(exc).__name__
             stats["unknown"] += 1
-        except (FeishuApiError, httpx.HTTPError) as exc:
+        except (FeishuApiError, UnsafeUrlError, httpx.HTTPError) as exc:
             log.status, log.error = "failed", type(exc).__name__
             stats["failed"] += 1
         session.commit()

@@ -12,6 +12,8 @@ logger = logging.getLogger(__name__)
 # carry a stable ``uuid`` so Feishu de-duplicates them, which makes retrying a
 # transient failure safe against sending duplicate messages.
 _MAX_ATTEMPTS = 3
+_MAX_CHAT_MEMBER_PAGES = 200
+_CLIENT_TIMEOUT_SECONDS = 15.0
 
 
 class FeishuApiError(RuntimeError):
@@ -22,6 +24,9 @@ class FeishuApiError(RuntimeError):
 
 class FeishuTransportError(FeishuApiError):
     """The server may have accepted a request whose response was lost."""
+
+    def __init__(self, message: str, *, retryable: bool = True) -> None:
+        super().__init__(message, retryable=retryable)
 
 
 class FeishuService:
@@ -42,6 +47,7 @@ class FeishuService:
             .app_id(config.feishu_app_id)
             .app_secret(config.feishu_app_secret.get_secret_value())
             .log_level(lark.LogLevel.WARNING)
+            .timeout(_CLIENT_TIMEOUT_SECONDS)
             .build()
         )
 
@@ -66,10 +72,13 @@ class FeishuService:
                 self._ensure_success(response)
                 return response
             except FeishuApiError as exc:
+                if not exc.retryable:
+                    raise
                 last_error = exc
             except Exception as exc:  # transport/network errors from the SDK
                 last_error = FeishuTransportError(
-                    f"Feishu API request failed: {type(exc).__name__}"
+                    f"Feishu API request failed: {type(exc).__name__}",
+                    retryable=True,
                 )
             if attempt < getattr(self, "_max_attempts", _MAX_ATTEMPTS) - 1:
                 logger.warning(
@@ -160,7 +169,8 @@ class FeishuService:
 
         members: list[dict[str, str | None]] = []
         page_token: str | None = None
-        while True:
+        seen_tokens: set[str] = set()
+        for _ in range(_MAX_CHAT_MEMBER_PAGES):
             builder = (
                 GetChatMembersRequest.builder()
                 .chat_id(chat_id)
@@ -177,9 +187,11 @@ class FeishuService:
                     members.append(
                         {"open_id": open_id, "name": getattr(item, "name", None) or None}
                     )
-            page_token = getattr(data, "page_token", None)
-            if not getattr(data, "has_more", False) or not page_token:
+            next_token = getattr(data, "page_token", None)
+            if not getattr(data, "has_more", False) or not next_token or next_token in seen_tokens:
                 break
+            seen_tokens.add(next_token)
+            page_token = next_token
         return members
 
     def send_text(self, chat_id: str, text: str) -> str | None:

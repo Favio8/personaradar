@@ -171,6 +171,7 @@ class NightQueueService:
                 )
                 .order_by(NightQueue.scheduled_at.asc())
                 .limit(limit)
+                .with_for_update(skip_locked=True)
             )
         )
 

@@ -56,12 +56,13 @@ def _sanitize_webdav_host(raw: str) -> str | None:
     candidate = text if "://" in text else f"https://{text}"
     try:
         parsed = urlsplit(candidate)
+        parsed_port = parsed.port
     except ValueError:
         return None
     host = (parsed.hostname or "").strip()
     if not host:
         return None
-    port = f":{parsed.port}" if parsed.port and parsed.port not in {80, 443} else ""
+    port = f":{parsed_port}" if parsed_port and parsed_port not in {80, 443} else ""
     path = (parsed.path or "").rstrip("/")
     return f"{host}{port}{path}"
 
@@ -84,12 +85,23 @@ def read_local_zotero_sync_prefs(profile_dirs: list[Path] | None = None) -> dict
             "desktop_webdav_host": None,
             "local_api_pref_enabled": None,
         }
+    def _safe_mtime(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return -1.0
+
     # Prefer the most recently modified Zotero profile prefs.js.
-    pref_files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    pref_files.sort(key=_safe_mtime, reverse=True)
     values: dict[str, str | bool] = {}
-    try:
-        content = pref_files[0].read_text(encoding="utf-8", errors="ignore")[:512_000]
-    except OSError:
+    content: str | None = None
+    for pref_file in pref_files:
+        try:
+            content = pref_file.read_text(encoding="utf-8", errors="ignore")[:512_000]
+            break
+        except OSError:
+            continue
+    if content is None:
         return {
             "desktop_sync_protocol": "unknown",
             "desktop_webdav_host": None,

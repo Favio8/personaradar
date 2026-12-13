@@ -279,3 +279,140 @@ def test_mock_cli():
     report = json.loads(result.stdout)
     assert len(report["stages"]) == 5 and all(s["passed"] for s in report["stages"])
     assert report["peak_rss_bytes"] > 0 and report["elapsed_seconds"] > 0
+
+
+def test_feishu_service_sets_timeout_stops_non_retryable_and_bounds_pagination(monkeypatch):
+    import lark_oapi as lark
+
+    builder = Mock()
+    builder.app_id.return_value = builder
+    builder.app_secret.return_value = builder
+    builder.log_level.return_value = builder
+    builder.timeout.return_value = builder
+    builder.build.return_value = Mock()
+    monkeypatch.setattr(lark.Client, "builder", lambda: builder)
+    monkeypatch.setattr("app.services.feishu_service.time.sleep", lambda _s: None)
+
+    svc = FeishuService(
+        Settings(
+            _env_file=None,
+            single_user_mode=False,
+            feishu_app_id="cli_test",
+            feishu_app_secret=SecretStr("sec_test"),
+        )
+    )
+    builder.timeout.assert_called_once_with(15.0)
+
+    # Non-retryable FeishuApiError must stop immediately without retrying.
+    calls = 0
+
+    def permanent_fail(_req):
+        nonlocal calls
+        calls += 1
+        resp = Mock()
+        resp.success.return_value = False
+        resp.code = 230001
+        return resp
+
+    with pytest.raises(FeishuApiError):
+        svc._execute(object(), permanent_fail)
+    assert calls == 1
+
+    # Retryable rate-limit error (99991400) DOES retry up to _max_attempts.
+    calls = 0
+
+    def rate_limit_fail(_req):
+        nonlocal calls
+        calls += 1
+        resp = Mock()
+        resp.success.return_value = False
+        resp.code = 99991400
+        return resp
+
+    with pytest.raises(FeishuApiError):
+        svc._execute(object(), rate_limit_fail)
+    assert calls == 3
+
+    # Pagination stops immediately if page_token repeats.
+    pages = 0
+
+    def stuck_page(_req):
+        nonlocal pages
+        pages += 1
+        item = Mock(member_id=f"ou_{pages}", name=f"User {pages}")
+        data = Mock(items=[item], has_more=True, page_token="same-token")
+        resp = Mock(data=data)
+        resp.success.return_value = True
+        return resp
+
+    svc._client.im.v1.chat_members.get = stuck_page
+    members = svc.list_chat_members("oc_chat")
+    assert pages == 2
+    assert len(members) == 2
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://open.feishu.cn/open-apis/bot/v2/hook/abc",
+        "https://127.0.0.1/hook",
+        "https://10.0.0.5/hook",
+        "https://localhost/hook",
+    ],
+)
+def test_webhook_rejects_non_https_and_private_hosts(store, bad_url):
+    client = Mock()
+    result = notify.notify_single_user_scan_results(
+        store,
+        config("webhook", feishu_webhook_url=bad_url),
+        job_id="demo",
+        http_client=client,
+    )
+    assert result["failed"] == 1
+    assert "FEISHU_WEBHOOK_URL" in result["error"]
+    assert not client.mock_calls
+
+
+def test_app_unknown_retries_with_same_request_id_while_webhook_unknown_does_not_resend(store):
+    recipient = "ou_retry_user"
+    app_settings = config("app", feishu_recipient_open_id=recipient)
+    client = Mock(spec=FeishuService)
+    client.send_card_to_user.side_effect = [FeishuTransportError("timeout"), "om_recovered"]
+    with patch.object(notify, "delivery_allowed", return_value=True):
+        first = notify.notify_single_user_scan_results(
+            store, app_settings, job_id="demo", feishu_client=client
+        )
+        second = notify.notify_single_user_scan_results(
+            store, app_settings, job_id="demo", feishu_client=client
+        )
+    assert first["unknown"] == 1 and second["sent"] == 1
+    assert client.send_card_to_user.call_count == 2
+    req1 = client.send_card_to_user.call_args_list[0].kwargs["request_id"]
+    req2 = client.send_card_to_user.call_args_list[1].kwargs["request_id"]
+    assert req1 == req2
+    app_log = store.scalar(select(PushLog).where(PushLog.channel == "app"))
+    assert app_log.status == "success" and app_log.message_id == "om_recovered"
+
+    # Webhook mode must NOT auto-resend when previous attempt is "unknown".
+    attempts = 0
+
+    def timeout_then_ok(req):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ReadTimeout("lost", request=req)
+        return httpx.Response(200, json={"code": 0})
+
+    wh_settings = config("webhook", feishu_webhook_url="https://robot.example.invalid/demo")
+    with (
+        httpx.Client(transport=httpx.MockTransport(timeout_then_ok)) as http,
+        patch.object(notify, "delivery_allowed", return_value=True),
+    ):
+        wh1 = notify.notify_single_user_scan_results(
+            store, wh_settings, job_id="demo", http_client=http
+        )
+        wh2 = notify.notify_single_user_scan_results(
+            store, wh_settings, job_id="demo", http_client=http
+        )
+    assert wh1["unknown"] == 1 and wh2["unknown"] == 1
+    assert attempts == 1

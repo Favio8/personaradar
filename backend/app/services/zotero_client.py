@@ -9,6 +9,7 @@ import time
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 
@@ -269,8 +270,8 @@ def render_child_note_html(
             or (str(paper.published_at.year) if paper.published_at else "")
         )
         bib = " / ".join(val for val in (authors_text, venue_text, year_text) if val)
-        paper_url = meta_info.get("paper_url") or ""
-        code_url = meta_info.get("code_url") or ""
+        paper_url = safe_article_url(meta_info.get("paper_url") or "") or ""
+        code_url = safe_article_url(meta_info.get("code_url") or "") or ""
         link_bits: list[str] = []
         if paper_url:
             escaped_url = html.escape(paper_url, quote=True)
@@ -648,7 +649,7 @@ class ZoteroClient:
         ):
             if candidate and candidate not in probes:
                 probes.append(candidate)
-        for query_text in probes[:2]:
+        for query_text in probes:
             try:
                 response = self._request(
                     "GET",
@@ -698,20 +699,54 @@ class ZoteroClient:
                 data = known.get("data", {})
                 if not data.get("deleted") and isinstance(data.get("collections"), list):
                     existing = known
+        identifiers = normalize_paper_identifiers(paper)
         if existing is None:
-            existing = self.find_existing_parent(
-                normalize_paper_identifiers(paper), title=paper.title
-            )
+            existing = self.find_existing_parent(identifiers, title=paper.title)
         if existing is None:
-            return self._create(build_parent_item_payload(paper, collection_key), write_token)
-        key = str(existing["key"])
-        collections = existing["data"]["collections"]
-        if collection_key not in collections:
+            payload = build_parent_item_payload(paper, collection_key)
+            client_key = _client_item_key(write_token)
+            try:
+                return self._create({**payload, "key": client_key, "version": 0}, write_token)
+            except ZoteroClientError as exc:
+                if exc.code != "version_conflict":
+                    raise
+                # The previous POST may have committed before its response reached us,
+                # or the deterministic client key may have been deleted (tombstoned).
+                try:
+                    raw_item = _json(
+                        self._request(
+                            "GET",
+                            self.base + "/items/" + client_key,
+                            missing="readback_mismatch",
+                        )
+                    )
+                except ZoteroClientError as read_exc:
+                    if read_exc.code != "readback_mismatch":
+                        raise
+                    raw_item = None
+                data = raw_item.get("data") if isinstance(raw_item, dict) else None
+                if raw_item is None or not isinstance(data, dict) or data.get("deleted"):
+                    return self._create(payload, uuid4().hex)
+                if not self._item_matches_identifiers(raw_item, identifiers):
+                    raise
+                existing = raw_item
+        assert isinstance(existing, dict)
+        key = str(existing.get("key") or _client_item_key(write_token))
+        raw_existing_data = existing.get("data")
+        existing_data: dict[str, Any] = (
+            raw_existing_data if isinstance(raw_existing_data, dict) else {}
+        )
+        collections = existing_data.get("collections")
+        collections_list = collections if isinstance(collections, list) else []
+        if collection_key not in collections_list:
+            version = existing.get("version")
+            if version is None:
+                version = existing_data.get("version", 0)
             self._request(
                 "PATCH",
                 self.base + "/items/" + key,
-                headers={"If-Unmodified-Since-Version": str(existing["version"])},
-                json={"collections": [*collections, collection_key]},
+                headers={"If-Unmodified-Since-Version": str(version)},
+                json={"collections": [*collections_list, collection_key]},
             )
         return key
 
@@ -928,9 +963,17 @@ class ZoteroClient:
         except ZoteroClientError as exc:
             if exc.code != "version_conflict":
                 raise
-            data = self._read_item(key, missing="version_conflict")
+            try:
+                data = self._read_item(key, missing="readback_mismatch")
+            except ZoteroClientError as read_exc:
+                if read_exc.code != "readback_mismatch":
+                    raise
+                data = {"deleted": True}
             if self._is_linked_pdf_child(data, parent_item_key) and data.get("title") == PDF_TITLE:
                 return key
+            if data.get("deleted"):
+                fallback_payload = {k: v for k, v in payload.items() if k not in {"key", "version"}}
+                return self._create(fallback_payload, uuid4().hex)
             raise
 
     def find_webdav_pdf_attachment(
@@ -979,9 +1022,17 @@ class ZoteroClient:
         except ZoteroClientError as exc:
             if exc.code != "version_conflict":
                 raise
-            data = self._read_item(key, missing="version_conflict")
+            try:
+                data = self._read_item(key, missing="readback_mismatch")
+            except ZoteroClientError as read_exc:
+                if read_exc.code != "readback_mismatch":
+                    raise
+                data = {"deleted": True}
             if self._is_pdf_child(data, parent_item_key) and data.get("title") == PDF_TITLE:
                 return key
+            if data.get("deleted"):
+                fallback_payload = {k: v for k, v in payload.items() if k not in {"key", "version"}}
+                return self._create(fallback_payload, uuid4().hex)
             raise
 
     def _valid_upload_target(self, url: str, upload_key: str) -> bool:

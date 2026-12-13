@@ -256,3 +256,225 @@ def test_analyze_paper_recovers_from_empty_match_reason(monkeypatch):
     result = llm.analyze_paper(paper, [member])
     assert len(result.matches) == 1
     assert len(result.matches[0].reason) >= 1
+
+
+def _webdav_settings() -> Settings:
+    return Settings(
+        _env_file=None,
+        zotero_mode="web",
+        zotero_web_pdf_strategy="webdav",
+        zotero_webdav_url="https://app.koofr.net/dav/Koofr",
+        zotero_webdav_username="reader@example.com",
+        zotero_webdav_password=SecretStr("app-password"),
+    )
+
+
+def test_webdav_request_resolves_dns_before_opening_connection(monkeypatch):
+    from app.services import zotero_webdav
+    from app.services.safe_http import UnsafeUrlError
+
+    checked: list[tuple[str, bool, bool]] = []
+
+    def fake_assert_public(url: str, *, resolve: bool = True, trust_env: bool = True) -> str:
+        checked.append((url, resolve, trust_env))
+        if resolve:
+            raise UnsafeUrlError("不允许订阅内网或本机地址")
+        return url
+
+    def fail_if_client_opened(*_args, **_kwargs):
+        raise AssertionError("httpx.Client must not open before pre-DNS SSRF check passes")
+
+    monkeypatch.setattr(zotero_webdav, "assert_public_http_url", fake_assert_public)
+    monkeypatch.setattr(zotero_webdav.httpx, "Client", fail_if_client_opened)
+
+    client = ZoteroWebDAVClient(_webdav_settings())
+    with pytest.raises(ZoteroClientError) as err:
+        client.ensure_zotero_directory()
+    assert err.value.code == "webdav_invalid_url"
+    assert any(resolve is True and trust_env is True for _, resolve, trust_env in checked)
+
+
+@pytest.mark.parametrize("status_code", [200, 201, 204, 207])
+def test_webdav_request_fails_closed_on_closed_connection_peer_error(monkeypatch, status_code: int):
+    from app.services import zotero_webdav
+    from app.services.safe_http import ClosedConnectionPeerError
+
+    class FakeStreamResponse:
+        def __init__(self) -> None:
+            self.status_code = status_code
+            self.headers = httpx.Headers({})
+            self.request = httpx.Request("PROPFIND", "https://app.koofr.net/dav/Koofr/zotero/")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def iter_bytes(self):
+            yield b"ok"
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def stream(self, *_args, **_kwargs):
+            return FakeStreamResponse()
+
+    monkeypatch.setattr(zotero_webdav, "assert_public_http_url", lambda url, **_kw: url)
+    monkeypatch.setattr(
+        zotero_webdav,
+        "assert_public_peer",
+        Mock(side_effect=ClosedConnectionPeerError("closed")),
+    )
+    monkeypatch.setattr(zotero_webdav.httpx, "Client", FakeClient)
+
+    client = ZoteroWebDAVClient(_webdav_settings())
+    with pytest.raises(ZoteroClientError) as err:
+        client._request("PROPFIND", "https://app.koofr.net/dav/Koofr/zotero/")
+    assert err.value.code == "webdav_invalid_url"
+    assert "无法验证" in err.value.message
+
+
+def test_webdav_request_enforces_bounded_response_size(monkeypatch):
+    from app.services import zotero_webdav
+
+    read_chunks = 0
+
+    class FakeStreamResponse:
+        def __init__(self, *, headers: dict[str, str], chunks: list[bytes]) -> None:
+            self.status_code = 200
+            self.headers = httpx.Headers(headers)
+            self.request = httpx.Request("GET", "https://app.koofr.net/dav/Koofr/zotero/A1B2C3D4.prop")
+            self._chunks = chunks
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def iter_bytes(self):
+            nonlocal read_chunks
+            for chunk in self._chunks:
+                read_chunks += 1
+                yield chunk
+
+    responses: list[FakeStreamResponse] = []
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def stream(self, *_args, **_kwargs):
+            return responses.pop(0)
+
+    monkeypatch.setattr(zotero_webdav, "assert_public_http_url", lambda url, **_kw: url)
+    monkeypatch.setattr(zotero_webdav, "assert_public_peer", lambda *_a, **_kw: None)
+    monkeypatch.setattr(zotero_webdav.httpx, "Client", FakeClient)
+
+    client = ZoteroWebDAVClient(_webdav_settings())
+
+    # 1. Oversized Content-Length header rejected before reading body.
+    responses.append(
+        FakeStreamResponse(
+            headers={"Content-Length": str(zotero_webdav._MAX_RESPONSE_BYTES + 1)},
+            chunks=[b"never-read"],
+        )
+    )
+    with pytest.raises(ZoteroClientError) as err_header:
+        client._request("GET", "https://app.koofr.net/dav/Koofr/zotero/A1B2C3D4.prop")
+    assert err_header.value.code == "webdav_error"
+    assert "响应体过大" in err_header.value.message
+    assert read_chunks == 0
+
+    # 2. Chunked response exceeding 1 MiB aborts early without reading further chunks.
+    responses.append(
+        FakeStreamResponse(
+            headers={},
+            chunks=[b"x" * (512 * 1024), b"y" * (512 * 1024), b"z", b"never-reached"],
+        )
+    )
+    with pytest.raises(ZoteroClientError) as err_stream:
+        client._request("GET", "https://app.koofr.net/dav/Koofr/zotero/A1B2C3D4.prop")
+    assert err_stream.value.code == "webdav_error"
+    assert "响应体过大" in err_stream.value.message
+    assert read_chunks == 3
+
+    # 3. Normal small response succeeds cleanly.
+    prop_body = (
+        b'<properties version="1">'
+        b"<hash>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</hash>"
+        b"</properties>"
+    )
+    responses.append(
+        FakeStreamResponse(
+            headers={"Content-Type": "application/xml", "Content-Encoding": "gzip"},
+            chunks=[prop_body],
+        )
+    )
+    resp = client._request("GET", "https://app.koofr.net/dav/Koofr/zotero/A1B2C3D4.prop")
+    assert resp.status_code == 200
+    assert "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" in resp.text
+    assert "content-encoding" not in resp.headers
+
+
+def test_zotero_env_handles_malformed_port_and_vanished_prefs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services.zotero_env import _sanitize_webdav_host
+
+    assert _sanitize_webdav_host("https://dav.example.com:99999/dav") is None
+    assert _sanitize_webdav_host("dav.example.com:notaport/dav") is None
+    assert _sanitize_webdav_host("https://dav.example.com:8443/dav/") == "dav.example.com:8443/dav"
+
+    bad_profile = tmp_path / "vanished.default"
+    good_profile = tmp_path / "good.default"
+    bad_profile.mkdir()
+    good_profile.mkdir()
+    bad_prefs = bad_profile / "prefs.js"
+    good_prefs = good_profile / "prefs.js"
+    bad_prefs.write_text('user_pref("extensions.zotero.sync.storage.protocol", "zotero");\n')
+    good_prefs.write_text(
+        'user_pref("extensions.zotero.sync.storage.protocol", "webdav");\n'
+        'user_pref("extensions.zotero.sync.storage.url", "https://dav.example.com/dav");\n'
+    )
+
+    real_stat = Path.stat
+
+    def flaky_stat(self: Path, *args, **kwargs):
+        if self == bad_prefs:
+            raise OSError("file vanished")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", flaky_stat)
+    result = read_local_zotero_sync_prefs([tmp_path])
+    assert result["desktop_sync_protocol"] == "webdav"
+    assert result["desktop_webdav_host"] == "dav.example.com/dav"
+
+
+def test_build_zotero_webdav_zip_strips_directory_components() -> None:
+    for raw_name, expected in (
+        ("../../etc/passwd", "passwd"),
+        ("C:\\Users\\Alice\\Documents\\paper.pdf", "paper.pdf"),
+        ("nested/dir/study.pdf", "study.pdf"),
+        ("..", "paper.pdf"),
+        ("", "paper.pdf"),
+    ):
+        archive = build_zotero_webdav_zip(raw_name, b"%PDF-1.4")
+        with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+            assert zf.namelist() == [expected]
+            assert zf.read(expected) == b"%PDF-1.4"
+

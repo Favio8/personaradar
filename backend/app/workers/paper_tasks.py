@@ -183,7 +183,13 @@ def run_paper_discovery(job_id: str) -> dict[str, object]:
             profile_signature = fingerprint(
                 [[context.model_dump() for context in contexts], follow_versions, bindings]
             )
-            initialize_digest_runs(session, job, profiles, datetime.now(UTC).date(), settings)
+            initialize_digest_runs(
+                session,
+                job,
+                profiles,
+                datetime.now(ZoneInfo(settings.schedule_timezone)).date(),
+                settings,
+            )
             ids = []
             analyze_ids: list[int] = []
             for candidate in candidates:
@@ -283,7 +289,7 @@ def reconcile_paper_reviews() -> dict[str, object]:
     if not settings.paper_review_enabled:
         return {"status": "disabled"}
     now = datetime.now(UTC)
-    today = now.astimezone(ZoneInfo("Asia/Shanghai")).date()
+    today = now.astimezone(ZoneInfo(settings.schedule_timezone)).date()
     dispatched = 0
     with SessionLocal() as session:
         used_today = (

@@ -111,7 +111,7 @@ def test_arxiv_search_skips_non_ascii_terms_and_sanitizes_leading_hyphen(monkeyp
     client.results.return_value = []
     monkeypatch.setattr("app.services.arxiv_service.arxiv.Client", Mock(return_value=client))
 
-    # Pure Chinese queries must not fire invalid requests to export.arxiv.org (which returned HTTP 403).
+    # Pure Chinese queries must not fire invalid requests to export.arxiv.org (HTTP 403).
     assert ArxivService().search(["面向大模型的知识库与记忆系统构建", "轻量级记忆"], 5) == []
     client.results.assert_not_called()
 
@@ -150,3 +150,197 @@ def test_arxiv_search_retries_transient_http_429_and_preserves_status(monkeypatc
     client.results.side_effect = arxiv.HTTPError("https://export.arxiv.org/api/query", 1, 403)
     with pytest.raises(RuntimeError, match="HTTP 403"):
         ArxivService().search(["LLM memory"], 5)
+
+
+def test_normalize_result_preserves_old_style_arxiv_id_and_doi() -> None:
+    from app.services.sources.base import from_arxiv_paper
+
+    result = SimpleNamespace(
+        entry_id="http://arxiv.org/abs/cs/0601001v1",
+        title="Classic CS Paper",
+        summary="Old style identifier.",
+        authors=[SimpleNamespace(name="Alice")],
+        pdf_url="http://arxiv.org/pdf/cs/0601001v1",
+        categories=["cs.AI"],
+        published=datetime(2006, 1, 2, tzinfo=UTC),
+        primary_category="cs.AI",
+        comment=None,
+        journal_ref=None,
+        doi="10.1000/classic.001",
+    )
+
+    paper = normalize_result(cast(Any, result))
+    assert paper.external_id == "cs/0601001"
+    assert paper.raw["doi"] == "10.1000/classic.001"
+
+    candidate = from_arxiv_paper(paper)
+    assert candidate.external_id == "cs/0601001"
+    assert candidate.doi == "10.1000/classic.001"
+
+
+def test_dedupe_by_doi_normalizes_doi_includes_openalex_and_dedupes_arxiv_id() -> None:
+    from app.services.sources.base import SOURCE_PRIORITY, PaperCandidate, dedupe_by_doi
+
+    assert "openalex" in SOURCE_PRIORITY
+
+    arxiv_doi = PaperCandidate(
+        source="arxiv",
+        external_id="2501.00001",
+        title="Paper 1",
+        authors=[],
+        abstract="",
+        url="https://arxiv.org/abs/2501.00001",
+        doi="10.1000/ABC",
+    )
+    openalex_doi = PaperCandidate(
+        source="openalex",
+        external_id="W123",
+        title="Paper 1",
+        authors=[],
+        abstract="",
+        url="https://openalex.org/W123",
+        doi="https://doi.org/10.1000/abc.",
+    )
+    # Same arXiv ID without DOI across sources
+    arxiv_nodoi = PaperCandidate(
+        source="arxiv",
+        external_id="cs/0601001",
+        title="Old Style",
+        authors=[],
+        abstract="",
+        url="https://arxiv.org/abs/cs/0601001",
+        doi=None,
+    )
+    s2_nodoi = PaperCandidate(
+        source="semantic_scholar",
+        external_id="s2-999",
+        title="Old Style",
+        authors=[],
+        abstract="",
+        url="https://www.semanticscholar.org/paper/s2-999",
+        doi=None,
+        raw={"external_ids": {"ArXiv": "cs/0601001v2"}},
+    )
+    result = dedupe_by_doi([openalex_doi, arxiv_doi, s2_nodoi, arxiv_nodoi])
+    keys = {(c.source, c.external_id) for c in result}
+    assert keys == {("arxiv", "2501.00001"), ("arxiv", "cs/0601001")}
+
+
+def test_arxiv_search_catalog_routes_through_retry_helper(monkeypatch) -> None:
+    import arxiv
+
+    sleeps: list[float] = []
+    monkeypatch.setattr("app.services.arxiv_service.time.sleep", sleeps.append)
+
+    client = Mock()
+    client._session.headers = {}
+    attempts = {"n": 0}
+
+    def flaky_results(_search):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise arxiv.HTTPError("https://export.arxiv.org/api/query", 1, 503)
+        return []
+
+    client.results.side_effect = flaky_results
+    monkeypatch.setattr("app.services.arxiv_service.arxiv.Client", Mock(return_value=client))
+
+    assert ArxivService().search_catalog([["transformer"]], 5, match_all=True) == []
+    assert attempts["n"] == 2
+    assert len(sleeps) == 1
+
+
+def test_rss_service_validates_categories_skips_4xx_retry_and_caps_size(monkeypatch: Any) -> None:
+    import pytest
+
+    from app.services import arxiv_rss_service
+    from app.services.arxiv_rss_service import ArxivRssError
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(arxiv_rss_service.time, "sleep", sleeps.append)
+
+    # 1. Invalid categories are stripped; all-invalid returns [] without network call.
+    called_urls: list[str] = []
+
+    def fail_get(url: str, **_kw: Any) -> httpx.Response:
+        called_urls.append(url)
+        req = httpx.Request("GET", url)
+        return httpx.Response(404, request=req)
+
+    monkeypatch.setattr(httpx, "get", fail_get)
+    assert ArxivRssService().fetch(["../etc/passwd", "bad cat", "cs.AI?x=1"]) == []
+    assert called_urls == []
+
+    # 2. Permanent 404 is NOT retried and sleeps 0 times.
+    with pytest.raises(ArxivRssError):
+        ArxivRssService().fetch(["cs.CV", "bad/cat"])
+    assert called_urls == ["https://rss.arxiv.org/atom/cs.CV"]
+    assert sleeps == []
+
+    # 3. Oversized streaming response aborts early without reading further chunks.
+    monkeypatch.undo()
+    monkeypatch.setattr(arxiv_rss_service.time, "sleep", sleeps.append)
+    chunks_read = 0
+
+    class FakeStreamResponse:
+        def __init__(self) -> None:
+            self.headers = httpx.Headers({})
+
+        def __enter__(self) -> "FakeStreamResponse":
+            return self
+
+        def __exit__(self, *_exc: Any) -> bool:
+            return False
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_bytes(self):
+            nonlocal chunks_read
+            for _ in range(10):
+                chunks_read += 1
+                yield b"a" * (2 * 1024 * 1024)
+
+    class FakeClient:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        def __enter__(self) -> "FakeClient":
+            return self
+
+        def __exit__(self, *_exc: Any) -> bool:
+            return False
+
+        def stream(self, *_args: Any, **_kw: Any) -> FakeStreamResponse:
+            return FakeStreamResponse()
+
+    monkeypatch.setattr(arxiv_rss_service.httpx, "Client", FakeClient)
+    with pytest.raises(ArxivRssError, match="maximum allowed size"):
+        ArxivRssService().fetch(["cs.CV"])
+    assert chunks_read == 3
+
+
+def test_parse_rss_entry_handles_rfc2822_and_published_parsed() -> None:
+    rfc_paper = parse_rss_entry(
+        {
+            "id": "oai:arXiv.org:2607.55555v1",
+            "title": "RFC Date Paper",
+            "summary": "Announce Type: new Abstract: RFC date abstract.",
+            "published": "Wed, 15 Jul 2026 04:00:00 GMT",
+        }
+    )
+    assert rfc_paper is not None
+    assert rfc_paper.published_at == datetime(2026, 7, 15, 4, 0, tzinfo=UTC)
+
+    fallback_paper = parse_rss_entry(
+        {
+            "id": "oai:arXiv.org:2607.55556v1",
+            "title": "Struct Date Paper",
+            "summary": "Announce Type: new Abstract: Struct date abstract.",
+            "published": "not-a-date",
+            "published_parsed": (2026, 7, 16, 12, 30, 0, 3, 197, 0),
+        }
+    )
+    assert fallback_paper is not None
+    assert fallback_paper.published_at == datetime(2026, 7, 16, 12, 30, tzinfo=UTC)
+

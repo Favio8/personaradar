@@ -46,3 +46,88 @@ def test_crossref_strips_header_injection_from_mailto() -> None:
     assert "\r" not in ua and "\n" not in ua
     assert "mailto:me@uni.edu" in ua
 
+
+def test_crossref_retries_lookup_venue_resolve_with_retry_after_and_unescapes_jats(
+    monkeypatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    import httpx
+
+    sleeps: list[float] = []
+    monkeypatch.setattr("app.services.sources.crossref.time.sleep", sleeps.append)
+    source = CrossrefSource(mailto="radar@example.com")
+    req = httpx.Request("GET", "https://api.crossref.org/works")
+
+    # 1. lookup() retries 429 honoring Retry-After and HTML-unescapes JATS abstract.
+    lookup_responses = [
+        httpx.Response(429, headers={"Retry-After": "4"}, request=req),
+        httpx.Response(
+            200,
+            json={
+                "message": {
+                    "DOI": "10.1000/jats",
+                    "title": ["JATS Study"],
+                    "abstract": "<jats:p>A &amp; B &lt; C &gt; D</jats:p>",
+                    "author": [{"given": "Ada", "family": "Lovelace"}],
+                }
+            },
+            request=req,
+        ),
+    ]
+    with patch("app.services.sources.crossref.httpx.get", side_effect=lookup_responses) as mock_get:
+        paper = source.lookup("10.1000/jats")
+    assert paper is not None
+    assert paper.abstract == "A & B < C > D"
+    assert mock_get.call_count == 2
+    assert sleeps == [4.0]
+
+    # 2. search_venue() retries 503 and HTML-unescapes JATS abstract.
+    sleeps.clear()
+    venue_responses = [
+        httpx.Response(503, request=req),
+        httpx.Response(
+            200,
+            json={
+                "message": {
+                    "items": [
+                        {
+                            "DOI": "10.1000/v1",
+                            "title": ["Venue Paper"],
+                            "abstract": "<jats:p>X &amp; Y</jats:p>",
+                            "container-title": ["Nature"],
+                        }
+                    ]
+                }
+            },
+            request=req,
+        ),
+    ]
+    with patch("app.services.sources.crossref.httpx.get", side_effect=venue_responses) as mock_get:
+        papers = source.search_venue("Nature", since=datetime(2026, 1, 1, tzinfo=UTC))
+    assert len(papers) == 1 and papers[0].abstract == "X & Y"
+    assert mock_get.call_count == 2
+    assert len(sleeps) == 1
+
+    # 3. resolve_doi() retries 429 and returns matching DOI.
+    sleeps.clear()
+    resolve_responses = [
+        httpx.Response(429, headers={"Retry-After": "2"}, request=req),
+        httpx.Response(
+            200,
+            json={
+                "message": {
+                    "items": [{"title": ["Deep Learning for Imaging"], "DOI": "10.1000/retry-ok"}]
+                }
+            },
+            request=req,
+        ),
+    ]
+    with patch(
+        "app.services.sources.crossref.httpx.get", side_effect=resolve_responses
+    ) as mock_get:
+        assert source.resolve_doi("Deep Learning for Imaging") == "10.1000/retry-ok"
+    assert mock_get.call_count == 2
+    assert sleeps == [2.0]
+
+
