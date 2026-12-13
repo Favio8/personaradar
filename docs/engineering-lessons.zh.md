@@ -61,6 +61,7 @@
    - 调用 PostgreSQL/Redis CLI 工具时显式传 `LC_ALL=C` / `PGCLIENTENCODING=UTF8` 并对非 ASCII 路径应用 `pg_safe_path()`。
 3. **Windows 进程生命周期与超时**：
    - Windows `proc.terminate()` 等价 `TerminateProcess`（硬杀），Postgres 停机必须先运行受检 `returncode` 的 `pg_ctl stop -m fast` -> `-m immediate` 再降级强杀，启动前校验清理陈旧 `postmaster.pid`；
+   - **管理员令牌启动 PostgreSQL（`v0.2.50` 实机烟测捕获的真实生产缺陷）**：直接拉起 `postgres.exe` 在 Windows 管理员令牌（如内置 Administrator、“以管理员身份运行”或 GitHub Windows Runner）下会被 PostgreSQL 拒绝启动，而 `initdb.exe` 与 `pg_ctl.exe` 内部会自动创建 Restricted Token 降权；因此在检测到 `IsUserAnAdmin()` 时必须通过 `pg_ctl.exe start` 拉起（且重定向输出到文件而非 `PIPE` 防止子进程继承管道导致 `wait` 卡死），再通过 `postmaster.pid` 监控真实 `postgres.exe` 句柄；
    - Celery Windows `--pool=solo` 不触发 POSIX `time_limit`，所有 HTTP/SDK 客户端（如 `lark-oapi`、外部学术源）必须配置显式超时；`shelve` 调度文件损坏时支持自动重建。
 
 ---

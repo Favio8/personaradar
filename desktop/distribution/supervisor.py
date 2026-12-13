@@ -165,6 +165,171 @@ def cleanup_stale_postmaster_pid(cluster):
     return True
 
 
+def _is_windows_admin():
+    """Return True if the current process holds an elevated Administrator token."""
+    try:
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        shell32.IsUserAnAdmin.restype = wintypes.BOOL
+        return bool(shell32.IsUserAnAdmin())
+    except (AttributeError, OSError):
+        return False
+
+
+class _ExitedProcess:
+    """Minimal Popen-compatible stub representing an already-exited command."""
+
+    def __init__(self, returncode):
+        self.returncode = returncode
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        pass
+
+    def kill(self):
+        pass
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+
+class _PidProcess:
+    """Popen-compatible Windows handle monitor for a daemon started via pg_ctl."""
+
+    def __init__(self, pid):
+        self.pid = pid
+        self.returncode = None
+        self._kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        self._kernel.OpenProcess.restype = wintypes.HANDLE
+        self._kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        self._kernel.WaitForSingleObject.restype = wintypes.DWORD
+        self._kernel.GetExitCodeProcess.argtypes = [
+            wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD),
+        ]
+        self._kernel.GetExitCodeProcess.restype = wintypes.BOOL
+        self._kernel.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        self._kernel.TerminateProcess.restype = wintypes.BOOL
+        self._kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        self._kernel.CloseHandle.restype = wintypes.BOOL
+        # SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION
+        self._handle = self._kernel.OpenProcess(0x00101001, False, pid)
+        if not self._handle:
+            self.returncode = 0
+
+    def _close(self):
+        if self._handle:
+            with contextlib.suppress(OSError):
+                self._kernel.CloseHandle(self._handle)
+            self._handle = None
+
+    def poll(self):
+        if self.returncode is not None:
+            return self.returncode
+        if not self._handle:
+            self.returncode = 0
+            return self.returncode
+        wait_timeout = 0x00000102
+        if self._kernel.WaitForSingleObject(self._handle, 0) == wait_timeout:
+            return None
+        code = wintypes.DWORD(0)
+        if self._kernel.GetExitCodeProcess(self._handle, ctypes.byref(code)):
+            self.returncode = int(code.value)
+        else:
+            self.returncode = 0
+        self._close()
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if self.returncode is not None:
+            return self.returncode
+        if not self._handle:
+            self.returncode = 0
+            return self.returncode
+        ms = 0xFFFFFFFF if timeout is None else max(0, int(timeout * 1000))
+        wait_timeout = 0x00000102
+        if self._kernel.WaitForSingleObject(self._handle, ms) == wait_timeout:
+            raise subprocess.TimeoutExpired(["postgres.exe"], timeout or 0)
+        return self.poll()
+
+    def terminate(self):
+        if self.poll() is None and self._handle:
+            self._kernel.TerminateProcess(self._handle, 1)
+
+    def kill(self):
+        self.terminate()
+
+    def __del__(self):
+        self._close()
+
+
+def _spawn_pg_via_pg_ctl(cluster, pg_cwd, port, log_dir, stopping):
+    """Start PostgreSQL via pg_ctl.exe so elevated Windows tokens drop admin privileges.
+
+    Direct ``postgres.exe`` refuses to start under an Administrator token, whereas
+    ``pg_ctl.exe`` automatically creates a restricted token (matching ``initdb.exe``).
+    Output is redirected to a file (never PIPE) so child handle inheritance cannot
+    stall ``wait()`` after ``pg_ctl.exe`` exits.
+    """
+    pg_log = log_dir / "postgres.log"
+    if pg_log.exists() and pg_log.stat().st_size > 5_000_000:
+        with contextlib.suppress(OSError):
+            os.replace(pg_log, pg_log.with_suffix(".old.log"))
+    ctl_log = log_dir / "pg_ctl-start.log"
+    pg_env = os.environ | {"LC_ALL": "C", "PGCLIENTENCODING": "UTF8"}
+    args = [
+        pg_bin("pg_ctl.exe"),
+        "start",
+        "-D",
+        cluster.name,
+        "-l",
+        "logs/postgres.log",
+        "-w",
+        "-t",
+        "60",
+        "-o",
+        f"-h 127.0.0.1 -p {port} -c timezone=UTC",
+    ]
+    with ctl_log.open("wb") as out:
+        ctl = subprocess.Popen(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            cwd=pg_cwd,
+            env=pg_env,
+            creationflags=HIDDEN,
+        )
+    deadline = time.monotonic() + 70
+    while ctl.poll() is None and time.monotonic() < deadline:
+        if stopping():
+            with contextlib.suppress(Exception):
+                ctl.terminate()
+                ctl.wait(timeout=3)
+            raise InterruptedError("主窗口已退出")
+        time.sleep(0.25)
+    if ctl.poll() is None:
+        with contextlib.suppress(Exception):
+            ctl.terminate()
+            ctl.wait(timeout=3)
+        LOG.warning("pg_ctl start timed out on port %s", port)
+        return _ExitedProcess(1)
+    if ctl.returncode != 0:
+        detail = ""
+        with contextlib.suppress(OSError):
+            detail = ctl_log.read_text(encoding="utf-8", errors="replace").strip()[-1000:]
+        LOG.warning("pg_ctl start failed (code=%s) on port %s: %s", ctl.returncode, port, detail)
+        return _ExitedProcess(ctl.returncode)
+    pid_file = cluster / "postmaster.pid"
+    try:
+        pid = int(pid_file.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip())
+    except (OSError, IndexError, ValueError) as exc:
+        LOG.warning("pg_ctl start succeeded but postmaster.pid unreadable: %s", exc)
+        return _ExitedProcess(1)
+    return _PidProcess(pid)
+
+
 def stop_postgres(cluster, pg_cwd, proc):
     """Shut down PostgreSQL cleanly via pg_ctl fast -> immediate -> terminate -> kill."""
     if proc.poll() is not None:
@@ -1096,8 +1261,16 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                     shutil.rmtree(temp, ignore_errors=True)
 
         cleanup_stale_postmaster_pid(cluster)
+        elevated = _is_windows_admin()
+        if elevated:
+            LOG.info("Elevated Windows token detected; starting PostgreSQL via pg_ctl.exe")
 
         def spawn_pg(port):
+            cleanup_stale_postmaster_pid(cluster)
+            if elevated:
+                proc = _spawn_pg_via_pg_ctl(cluster, pg_cwd, port, log_dir, stopping)
+                handles["postgres"] = proc
+                return proc
             return start(
                 "postgres",
                 [pg_bin("postgres.exe"), "-D", cluster.name, "-h", "127.0.0.1", "-p", str(port),

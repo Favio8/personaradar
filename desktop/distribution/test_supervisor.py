@@ -756,3 +756,69 @@ def test_packaging_scripts_harden_inputs_downloads_and_utf8_reads() -> None:
         text = (dist_dir / filename).read_text(encoding="utf-8")
         assert "urlretrieve" not in text
         assert ".read_text()" not in text
+
+
+def test_pid_process_monitors_and_terminates_live_child() -> None:
+    import subprocess
+
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(10)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=supervisor.HIDDEN,
+    )
+    try:
+        monitor = supervisor._PidProcess(child.pid)
+        assert monitor.poll() is None
+        monitor.terminate()
+        code = monitor.wait(timeout=5)
+        assert code == 1
+        assert monitor.poll() == 1
+        child.wait(timeout=5)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+
+
+def test_spawn_pg_via_pg_ctl_returns_pid_monitor_and_handles_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cluster = tmp_path / "postgres"
+    cluster.mkdir()
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    captured: list[tuple[list[str], dict[str, str]]] = []
+
+    class _FakeCtl:
+        def __init__(self, code: int) -> None:
+            self.returncode = code
+
+        def poll(self) -> int:
+            return self.returncode
+
+    def fake_popen_ok(args, **kwargs):
+        captured.append((list(args), dict(kwargs["env"])))
+        (cluster / "postmaster.pid").write_text(f"{os.getpid()}\n{cluster}\n", encoding="utf-8")
+        return _FakeCtl(0)
+
+    monkeypatch.setattr(supervisor.subprocess, "Popen", fake_popen_ok)
+    proc = supervisor._spawn_pg_via_pg_ctl(
+        cluster, str(tmp_path), 54399, log_dir, stopping=lambda: False
+    )
+    assert isinstance(proc, supervisor._PidProcess)
+    assert proc.pid == os.getpid()
+    assert proc.poll() is None
+    assert "start" in captured[0][0]
+    assert "-h 127.0.0.1 -p 54399 -c timezone=UTC" in captured[0][0]
+    assert captured[0][1]["LC_ALL"] == "C"
+    assert captured[0][1]["PGCLIENTENCODING"] == "UTF8"
+    proc._close()
+
+    monkeypatch.setattr(supervisor.subprocess, "Popen", lambda *_a, **_kw: _FakeCtl(1))
+    failed = supervisor._spawn_pg_via_pg_ctl(
+        cluster, str(tmp_path), 54399, log_dir, stopping=lambda: False
+    )
+    assert isinstance(failed, supervisor._ExitedProcess)
+    assert failed.poll() == 1
