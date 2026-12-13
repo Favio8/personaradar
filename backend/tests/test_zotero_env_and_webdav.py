@@ -454,15 +454,32 @@ def test_zotero_env_handles_malformed_port_and_vanished_prefs(
 
     real_stat = Path.stat
 
-    def flaky_stat(self: Path, *args, **kwargs):
+    # Case 1: bad_prefs raises OSError during is_file() regardless of directory order.
+    def flaky_stat_immediate(self: Path, *args, **kwargs):
         if self == bad_prefs:
             raise OSError("file vanished")
         return real_stat(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "stat", flaky_stat)
+    monkeypatch.setattr(Path, "stat", flaky_stat_immediate)
     result = read_local_zotero_sync_prefs([tmp_path])
     assert result["desktop_sync_protocol"] == "webdav"
     assert result["desktop_webdav_host"] == "dav.example.com/dav"
+
+    # Case 2: bad_prefs exists during is_file() then vanishes before mtime sort.
+    bad_calls = 0
+
+    def flaky_stat_after_discover(self: Path, *args, **kwargs):
+        nonlocal bad_calls
+        if self == bad_prefs:
+            bad_calls += 1
+            if bad_calls > 1:
+                raise OSError("file vanished before sort")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", flaky_stat_after_discover)
+    result_after_discover = read_local_zotero_sync_prefs([tmp_path])
+    assert result_after_discover["desktop_sync_protocol"] == "webdav"
+    assert result_after_discover["desktop_webdav_host"] == "dav.example.com/dav"
 
 
 def test_build_zotero_webdav_zip_strips_directory_components() -> None:

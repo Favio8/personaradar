@@ -73,12 +73,16 @@ def read_local_zotero_sync_prefs(profile_dirs: list[Path] | None = None) -> dict
     pref_files: list[Path] = []
     for root in roots:
         try:
-            for child in root.iterdir():
-                prefs = child / "prefs.js"
-                if prefs.is_file():
-                    pref_files.append(prefs)
+            children = list(root.iterdir())
         except OSError:
             continue
+        for child in children:
+            prefs = child / "prefs.js"
+            try:
+                if prefs.is_file():
+                    pref_files.append(prefs)
+            except OSError:
+                continue
     if not pref_files:
         return {
             "desktop_sync_protocol": "unknown",
