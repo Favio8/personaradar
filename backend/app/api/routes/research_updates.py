@@ -70,7 +70,7 @@ def search_options(
     settings = get_settings()
     profile = profile_for_open_id(session, principal.open_id)
     words = list(profile.keywords or []) if profile else []
-    if settings.research_directions_enabled:
+    if settings.directions_available:
         from app.services.research_directions import direction_contexts_for_open_id
 
         for direction in direction_contexts_for_open_id(
@@ -144,7 +144,7 @@ def get_search(
     job_id: str,
     principal: Annotated[MemberPrincipal, Depends(require_member)],
     session: Annotated[Session, Depends(get_db)],
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=1_000_000),
     page_size: int = Query(20, ge=1, le=100),
 ) -> dict[str, object]:
     _require_search()

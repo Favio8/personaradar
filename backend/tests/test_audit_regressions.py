@@ -593,3 +593,64 @@ def test_goal_plan_s2_429_falls_back_to_arxiv_and_crossref_with_pubmed_hits() ->
     )
     assert discovery.source_failure_details["semantic_scholar"]["code"] == "rate_limited"
     assert "HTTP 429" in discovery.source_failure_details["semantic_scholar"]["message"]
+
+
+def test_paper_comments_chat_fk_cascades_and_single_alembic_head() -> None:
+    from alembic.script import ScriptDirectory
+
+    from app.db.models import PaperComment
+
+    fks = [fk for fk in PaperComment.__table__.foreign_keys if fk.parent.name == "chat_id"]
+    assert len(fks) == 1
+    assert fks[0].ondelete == "CASCADE"
+
+    alembic_dir = Path(__file__).resolve().parents[1] / "alembic"
+    heads = ScriptDirectory(str(alembic_dir)).get_heads()
+    assert len(heads) == 1
+
+
+def test_paper_review_retry_uses_atomic_redis_incr_with_ttl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.api.routes import paper_insights
+    from app.api.security import MemberPrincipal
+
+    eval_calls: list[tuple[str, int, str, int]] = []
+
+    class EvalRedis:
+        def eval(self, script: str, numkeys: int, key: str, ttl: int) -> int:
+            eval_calls.append((script, numkeys, key, ttl))
+            return 1
+
+    monkeypatch.setattr(paper_insights, "get_redis", lambda: EvalRedis())
+    monkeypatch.setattr(
+        paper_insights,
+        "get_settings",
+        lambda: Settings(_env_file=None, paper_review_retry_per_minute=3),
+    )
+    monkeypatch.setattr(
+        "app.services.material_candidates.paper_readable", lambda _s, _p, _a: True
+    )
+    monkeypatch.setattr(
+        paper_insights,
+        "retry_paper",
+        lambda _s, paper_id, *, requested_by: {
+            "task_id": f"task-{paper_id}",
+            "status": "queued",
+            "generation": 1,
+            "requested_by": requested_by,
+        },
+    )
+
+    class StubSession:
+        def get(self, _model: object, _pk: int) -> object:
+            return SimpleNamespace(id=7)
+
+    result = paper_insights.retry_member_review(
+        7,
+        MemberPrincipal(account_id=1, username="u", open_id="ou_1"),
+        StubSession(),  # type: ignore[arg-type]
+    )
+    assert result["task_id"] == "task-7"
+    assert len(eval_calls) == 1
+    assert eval_calls[0][1] == 1 and eval_calls[0][3] == 120

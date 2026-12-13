@@ -51,7 +51,7 @@ def build_router(*, member: bool, personal_workspace: bool = False) -> APIRouter
         session: Db,
         q: str = Query("", max_length=200),
         status: str = "",
-        page: int = Query(1, ge=1),
+        page: int = Query(1, ge=1, le=1_000_000),
         page_size: int = Query(20, ge=1, le=100),
     ) -> dict[str, Any]:
         conditions = []
@@ -310,7 +310,7 @@ def build_router(*, member: bool, personal_workspace: bool = False) -> APIRouter
         report_id: str,
         principal: Principal,
         session: Db,
-        page: int = Query(1, ge=1),
+        page: int = Query(1, ge=1, le=1_000_000),
         page_size: int = Query(20, ge=1, le=100),
     ) -> dict[str, Any]:
         report = get_report(session, principal, report_id)

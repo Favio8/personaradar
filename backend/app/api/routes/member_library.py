@@ -39,7 +39,7 @@ def list_bookmarks(
     principal: Annotated[MemberPrincipal, Depends(require_member)],
     session: Annotated[Session, Depends(get_db)],
     q: str = Query("", max_length=200),
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=1_000_000),
     page_size: int = Query(20, ge=1, le=100),
 ) -> dict[str, object]:
     profile = profile_for_open_id(session, principal.open_id)
@@ -106,7 +106,7 @@ def save_bookmark(
         and not search_paper_visible(session, principal.account_id, paper_id)
     ):
         raise HTTPException(404, "论文不在你的推荐或反馈中")
-    result = handle_feedback(principal.open_id, "read_later", paper_id)
+    result = handle_feedback(principal.open_id, "read_later", paper_id, session=session)
     if not result.get("ok"):
         raise HTTPException(400, "收藏失败，请重试")
     return {"ok": True, "bookmarked": True}
@@ -133,7 +133,7 @@ def feedback_history(
     principal: Annotated[MemberPrincipal, Depends(require_member)],
     session: Annotated[Session, Depends(get_db)],
     q: str = Query("", max_length=200),
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=1_000_000),
     page_size: int = Query(20, ge=1, le=100),
 ) -> dict[str, object]:
     profile = profile_for_open_id(session, principal.open_id)

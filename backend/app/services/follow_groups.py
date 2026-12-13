@@ -113,6 +113,46 @@ def _serialize_submission(
     }
 
 
+def _reviewer_scope(session: Session, account_id: int) -> tuple[set[str], set[str]]:
+    """Return (reviewer_chat_ids, reviewable_requester_open_ids) for a direction owner."""
+    reviewer = session.get(MemberAccount, account_id)
+    if reviewer is None:
+        return set(), set()
+    direction_ids = list(
+        session.scalars(
+            select(LabDirection.id).where(
+                LabDirection.owner_account_id == account_id,
+                LabDirection.status == "active",
+            )
+        )
+    )
+    if not direction_ids:
+        return set(), set()
+    chat_ids = set(
+        session.scalars(
+            select(MemberChatSubscription.chat_id)
+            .join(MemberProfile, MemberProfile.id == MemberChatSubscription.member_profile_id)
+            .where(
+                MemberProfile.open_id == reviewer.open_id,
+                MemberChatSubscription.enabled.is_(True),
+            )
+        )
+    )
+    if not chat_ids:
+        return set(), set()
+    requester_open_ids = set(
+        session.scalars(
+            select(MemberAccount.open_id)
+            .join(LabDirectionMembership, LabDirectionMembership.account_id == MemberAccount.id)
+            .where(
+                LabDirectionMembership.direction_id.in_(direction_ids),
+                LabDirectionMembership.active.is_(True),
+            )
+        )
+    )
+    return chat_ids, requester_open_ids
+
+
 def list_submissions(
     session: Session,
     *,
@@ -122,6 +162,13 @@ def list_submissions(
     account_id: int | None = None,
 ) -> list[dict[str, Any]]:
     from app.db.models import FeishuChat
+
+    reviewer_chats: set[str] | None = None
+    reviewable_requesters: set[str] | None = None
+    if account_id is not None:
+        reviewer_chats, reviewable_requesters = _reviewer_scope(session, account_id)
+        if not reviewer_chats or not reviewable_requesters:
+            return []
 
     query = (
         select(FollowSubmission, FollowedEntity, FeishuChat.chat_name)
@@ -135,17 +182,21 @@ def list_submissions(
         query = query.where(FollowSubmission.status == status)
     if chat_id:
         query = query.where(FollowSubmission.chat_id == chat_id)
+    if reviewer_chats is not None and reviewable_requesters is not None:
+        query = query.where(
+            FollowSubmission.chat_id.in_(reviewer_chats),
+            FollowSubmission.requested_by_open_id.in_(reviewable_requesters),
+        )
     rows = session.execute(query).all()
-    if account_id is not None:
-        rows = [
-            row for row in rows if owner_can_review(session, account_id, row[0])
-        ]
     return [_serialize_submission(sub, entity, name) for sub, entity, name in rows]
 
 
 def owner_can_review(
     session: Session, account_id: int, submission: FollowSubmission
 ) -> bool:
+    reviewer = session.get(MemberAccount, account_id)
+    if reviewer is None or not _member_in_chat(session, reviewer.open_id, submission.chat_id):
+        return False
     direction_ids = list(
         session.scalars(
             select(LabDirection.id).where(
@@ -186,7 +237,11 @@ def review_submission(
     reviewer_admin_id: int | None = None,
     reviewer_account_id: int | None = None,
 ) -> dict[str, Any]:
-    submission = session.get(FollowSubmission, submission_id)
+    submission = session.scalar(
+        select(FollowSubmission)
+        .where(FollowSubmission.id == submission_id)
+        .with_for_update()
+    )
     if submission is None:
         raise ValueError("提交不存在")
     if submission.status != "pending":
@@ -200,20 +255,23 @@ def review_submission(
     submission.reviewer_admin_id = reviewer_admin_id
     submission.reviewed_at = datetime.now(UTC)
     if approve:
-        binding = session.scalar(
-            select(FollowGroupBinding).where(
-                FollowGroupBinding.chat_id == submission.chat_id,
-                FollowGroupBinding.entity_id == submission.entity_id,
-            )
+        bind = session.get_bind() if hasattr(session, "get_bind") else None
+        dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+        if dialect_name == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+            stmt: Any = sqlite_insert(FollowGroupBinding)
+        else:
+            from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+            stmt = pg_insert(FollowGroupBinding)
+        session.execute(
+            stmt.values(
+                chat_id=submission.chat_id,
+                entity_id=submission.entity_id,
+                approved_by_admin_id=reviewer_admin_id,
+            ).on_conflict_do_nothing(index_elements=["chat_id", "entity_id"])
         )
-        if binding is None:
-            session.add(
-                FollowGroupBinding(
-                    chat_id=submission.chat_id,
-                    entity_id=submission.entity_id,
-                    approved_by_admin_id=reviewer_admin_id,
-                )
-            )
     session.flush()
     return {"id": submission.id, "status": submission.status}
 

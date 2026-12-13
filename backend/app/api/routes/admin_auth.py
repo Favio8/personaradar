@@ -7,9 +7,16 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pwdlib import PasswordHash
 from redis.exceptions import RedisError
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.security import AdminPrincipal, require_admin, session_secret
+from app.api.security import (
+    AdminPrincipal,
+    atomic_incr_with_ttl,
+    extract_client_ip,
+    require_admin,
+    session_secret,
+)
 from app.core.config import get_settings
 from app.core.redis import get_redis
 from app.db.models import AdminUser
@@ -24,23 +31,32 @@ from app.services.admin_audit import record_audit
 
 router = APIRouter(prefix="/api/admin/auth", tags=["admin-auth"])
 password_hash = PasswordHash.recommended()
+_DUMMY_PASSWORD_HASH = password_hash.hash("persona-radar-admin-timing-dummy")
+_IP_MAX_ATTEMPTS = 5
+_ACCOUNT_MAX_ATTEMPTS = 10
+_RATE_LIMIT_WINDOW_SECONDS = 900
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",", 1)[0].strip()
-    return request.client.host if request.client else "unknown"
+    return extract_client_ip(request, get_settings())
 
 
 def _rate_key(request: Request, username: str) -> str:
     return f"research-radar:admin-login:{_client_ip(request)}:{username.casefold()}"
 
 
+def _account_rate_key(username: str) -> str:
+    return f"research-radar:admin-login-account:{username.casefold()}"
+
+
 def _check_rate_limit(request: Request, username: str) -> None:
     try:
-        value = get_redis().get(_rate_key(request, username))
-        if value is not None and int(value) >= 5:
+        redis = get_redis()
+        ip_attempts = redis.get(_rate_key(request, username))
+        account_attempts = redis.get(_account_rate_key(username))
+        if (ip_attempts is not None and int(ip_attempts) >= _IP_MAX_ATTEMPTS) or (
+            account_attempts is not None and int(account_attempts) >= _ACCOUNT_MAX_ATTEMPTS
+        ):
             raise HTTPException(
                 status_code=429, detail="Too many login attempts; retry in 15 minutes"
             )
@@ -51,17 +67,15 @@ def _check_rate_limit(request: Request, username: str) -> None:
 def _record_failed_login(request: Request, username: str) -> None:
     try:
         redis = get_redis()
-        key = _rate_key(request, username)
-        attempts = redis.incr(key)
-        if attempts == 1:
-            redis.expire(key, 900)
+        atomic_incr_with_ttl(redis, _rate_key(request, username), _RATE_LIMIT_WINDOW_SECONDS)
+        atomic_incr_with_ttl(redis, _account_rate_key(username), _RATE_LIMIT_WINDOW_SECONDS)
     except RedisError:
         return
 
 
 def _clear_failed_logins(request: Request, username: str) -> None:
     try:
-        get_redis().delete(_rate_key(request, username))
+        get_redis().delete(_rate_key(request, username), _account_rate_key(username))
     except RedisError:
         return
 
@@ -74,6 +88,7 @@ def _issue_session(response: Response, user: AdminUser) -> AdminSessionResponse:
         {
             "sub": str(user.id),
             "username": user.username,
+            "scope": "admin",
             "ver": user.token_version,
             "csrf": csrf_token,
             "exp": expires_at,
@@ -132,8 +147,18 @@ def login(
                 username=payload.username, password_hash=password_hash.hash(payload.password)
             )
             session.add(user)
-            session.flush()
-    if user is None or not password_hash.verify(payload.password, user.password_hash):
+            try:
+                session.flush()
+            except IntegrityError:
+                session.rollback()
+                user = session.scalar(
+                    select(AdminUser).where(AdminUser.username == payload.username)
+                )
+    if user is None:
+        password_hash.verify(payload.password, _DUMMY_PASSWORD_HASH)
+        _record_failed_login(request, payload.username)
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+    if not password_hash.verify(payload.password, user.password_hash):
         _record_failed_login(request, payload.username)
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
@@ -199,6 +224,10 @@ def logout(
     principal: Annotated[AdminPrincipal, Depends(require_admin)],
     session: Annotated[Session, Depends(get_db)],
 ) -> None:
+    if principal.user_id is not None:
+        user = session.get(AdminUser, principal.user_id)
+        if user is not None:
+            user.token_version += 1
     record_audit(
         session,
         principal,

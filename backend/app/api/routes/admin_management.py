@@ -11,7 +11,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.security import AdminPrincipal, require_admin
+from app.api.security import AdminPrincipal, extract_client_ip, require_admin
 from app.core.redis import get_redis
 from app.db.models import (
     AdminAuditLog,
@@ -93,10 +93,7 @@ router = APIRouter(
 
 
 def _ip(request: Request) -> str | None:
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",", 1)[0].strip()
-    return request.client.host if request.client else None
+    return extract_client_ip(request)
 
 
 def _encoded(value: object) -> dict[str, object]:

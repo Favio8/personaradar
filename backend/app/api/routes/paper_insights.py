@@ -2,10 +2,17 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from kombu.exceptions import OperationalError  # type: ignore[import-untyped]
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.api.security import AdminPrincipal, MemberPrincipal, require_admin, require_member
+from app.api.security import (
+    AdminPrincipal,
+    MemberPrincipal,
+    atomic_incr_with_ttl,
+    require_admin,
+    require_member,
+)
 from app.core.config import get_settings
 from app.core.redis import get_redis
 from app.db.models import PaidSearchReceipt, Paper
@@ -40,7 +47,7 @@ def member_discovery(
     year: int | None = Query(None, ge=1800, le=2200),
     review_status: str | None = None,
     sort: Literal["relevance", "year_asc", "year_desc"] = "relevance",
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=1_000_000),
     page_size: int = Query(20, ge=1, le=50),
 ) -> dict[str, object]:
     return discovery_list(
@@ -94,9 +101,7 @@ def retry_member_review(
     redis = get_redis()
     key = f"paper-review-retry:{principal.open_id}:{int(datetime.now(UTC).timestamp()) // 60}"
     try:
-        count = redis.incr(key)
-        if count == 1:
-            redis.expire(key, 120)
+        count = atomic_incr_with_ttl(redis, key, 120)
         if count > get_settings().paper_review_retry_per_minute:
             raise HTTPException(429, "评审请求过于频繁，请稍后重试")
     except HTTPException:
@@ -135,7 +140,7 @@ def review_document(session: Session, paper_id: int, account_id: int | None = No
         raise HTTPException(404, "可读取的全文尚未就绪")
     try:
         body = read_document(document.storage_key, settings)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise HTTPException(404, "全文文件暂不可用，请重试获取") from exc
     suffix = "pdf" if document.mime == "application/pdf" else "html"
     return Response(
@@ -166,7 +171,7 @@ def admin_discovery(
     year: int | None = Query(None, ge=1800, le=2200),
     review_status: str | None = None,
     sort: Literal["relevance", "year_asc", "year_desc"] = "relevance",
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=1_000_000),
     page_size: int = Query(20, ge=1, le=50),
 ) -> dict[str, object]:
     return discovery_list(
@@ -199,7 +204,11 @@ def run_discovery() -> dict[str, object]:
 
     if not get_settings().paper_discovery_enabled:
         raise HTTPException(409, "论文扩源尚未启用")
-    return {"task_id": str(dispatch_paper_catalog.delay(force=True).id)}
+    try:
+        task = dispatch_paper_catalog.delay(force=True)
+    except (OperationalError, OSError) as exc:
+        raise HTTPException(503, "论文扩源任务未能排队，请稍后重试") from exc
+    return {"task_id": str(task.id)}
 
 
 @admin_router.get("/paper-discovery/status")

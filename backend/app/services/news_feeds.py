@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from urllib.parse import urlparse
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
@@ -50,6 +50,17 @@ def hostname_as_name(url: str) -> str:
 
 def is_official_feed(feed: NewsFeed) -> bool:
     return (feed.source_kind or OFFICIAL_RSS) in {OFFICIAL_RSS, MATERIAL_FEED}
+
+
+def _visible_to_open_id_clause(open_id: str) -> ColumnElement[bool]:
+    return or_(
+        NewsFeed.visibility != "private",
+        NewsFeed.owner_open_id == open_id,
+    )
+
+
+def _is_feed_accessible_to_open_id(feed: NewsFeed, open_id: str) -> bool:
+    return feed.visibility != "private" or feed.owner_open_id == open_id
 
 
 def effective_feed_ids(
@@ -144,7 +155,17 @@ def effective_feed_ids_for_open_id(session: Session, open_id: str) -> set[int]:
             )
         )
     )
-    return effective_feed_ids(official_feeds=official, prefs=prefs) | owned_web
+    selected = effective_feed_ids(official_feeds=official, prefs=prefs)
+    if prefs and selected:
+        selected = set(
+            session.scalars(
+                select(NewsFeed.id).where(
+                    NewsFeed.id.in_(list(selected)),
+                    _visible_to_open_id_clause(open_id),
+                )
+            )
+        )
+    return selected | owned_web
 
 
 def _serialize_item(feed: NewsFeed, *, enabled: bool, customized: bool) -> dict[str, object]:
@@ -174,11 +195,15 @@ def list_member_feed_options(session: Session, open_id: str) -> dict[str, object
     extra_ids = [feed_id for feed_id in pref_by_id if feed_id not in official_ids]
     extras: list[NewsFeed] = []
     if extra_ids:
-        extras = list(
-            session.scalars(
-                select(NewsFeed).where(NewsFeed.id.in_(extra_ids)).order_by(NewsFeed.id.asc())
+        extras = [
+            feed
+            for feed in session.scalars(
+                select(NewsFeed)
+                .where(NewsFeed.id.in_(extra_ids), _visible_to_open_id_clause(open_id))
+                .order_by(NewsFeed.id.asc())
             )
-        )
+            if _is_feed_accessible_to_open_id(feed, open_id)
+        ]
 
     items: list[dict[str, object]] = []
     for feed in official:
@@ -205,11 +230,7 @@ def _resolve_or_create_member_feed(
 ) -> NewsFeed:
     existing = session.scalar(select(NewsFeed).where(NewsFeed.url == url))
     if existing is not None:
-        if (
-            existing.visibility == "private"
-            and existing.owner_open_id is not None
-            and existing.owner_open_id != owner_open_id
-        ):
+        if existing.visibility == "private" and existing.owner_open_id != owner_open_id:
             raise NewsFeedPrefError("该源已被其他成员私有订阅")
         return existing
     try:
@@ -251,6 +272,21 @@ def save_member_feed_prefs(
     for feed_id, enabled in feeds:
         wanted[int(feed_id)] = bool(enabled)
 
+    if wanted:
+        found = {
+            feed.id: feed
+            for feed in session.scalars(
+                select(NewsFeed).where(
+                    NewsFeed.id.in_(list(wanted)),
+                    _visible_to_open_id_clause(open_id),
+                )
+            )
+            if _is_feed_accessible_to_open_id(feed, open_id)
+        }
+        missing = [feed_id for feed_id in wanted if feed_id not in found]
+        if missing:
+            raise NewsFeedPrefError("资讯源不存在")
+
     created: NewsFeed | None = None
     if add_url:
         url = normalize_feed_url(add_url)
@@ -259,15 +295,6 @@ def save_member_feed_prefs(
             session, url=url, name=add_name, rss=service, owner_open_id=open_id
         )
         wanted[created.id] = True
-
-    if wanted:
-        found = {
-            feed.id: feed
-            for feed in session.scalars(select(NewsFeed).where(NewsFeed.id.in_(list(wanted))))
-        }
-        missing = [feed_id for feed_id in wanted if feed_id not in found]
-        if missing:
-            raise NewsFeedPrefError("资讯源不存在")
 
     for pref in load_prefs(session, open_id):
         session.delete(pref)

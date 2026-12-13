@@ -315,9 +315,177 @@ def test_export_failures(api, db, settings, monkeypatch):
     monkeypatch.setattr(run_zotero_export, "apply_async", Mock(side_effect=OSError("secret")))
     failed = api.post(EXPORT, json={"collection_key": "B"})
     assert failed.status_code == 503 and "secret" not in failed.text
+    detail = failed.json()["detail"]
+    assert detail["code"] == "queue_unavailable"
+    assert detail["message"] == "Zotero 任务未能排队，请重试。"
+    assert detail["retryable"] is True
+    assert detail["export_id"]
     (receipt,) = api.get(BASE + "/exports").json()["items"]
+    assert receipt["export_id"] == detail["export_id"]
     assert receipt["status"] == "failed" and receipt["error_code"] == "queue_unavailable"
     assert receipt["retryable"] and receipt["collection_key"] == "B"
+
+
+def test_export_queue_failure_503_with_expire_on_commit_false(db, settings, library, monkeypatch):
+    db.expire_on_commit = False
+    db.add(recommendation())
+    db.commit()
+    app = FastAPI()
+    app.include_router(build_api_router(single_user_mode=True))
+    app.dependency_overrides.update(
+        {
+            get_db: lambda: db,
+            get_settings: lambda: settings,
+            require_member: lambda: MemberPrincipal(
+                account_id=1, username="reader", open_id="reader"
+            ),
+        }
+    )
+    monkeypatch.setattr(run_zotero_export, "apply_async", Mock(side_effect=OSError("broker down")))
+    with TestClient(app) as client:
+        failed = client.post(EXPORT, json={"collection_key": "B"})
+    assert failed.status_code == 503
+    detail = failed.json()["detail"]
+    assert detail["code"] == "queue_unavailable"
+    assert detail["message"] == "Zotero 任务未能排队，请重试。"
+    assert detail["retryable"] is True
+    assert detail["export_id"]
+
+
+def test_batch_exports_returns_latest_per_visible_paper_in_single_query(api, db):
+    from datetime import timedelta
+
+    from sqlalchemy import event
+
+    t0 = datetime(2026, 6, 1, 10, 0, 0, tzinfo=UTC)
+    # Member 1 can see paper 1 (recommendation), paper 2 (bookmark), paper 3 (no exports).
+    # Paper 4 belongs only to member 2 (not visible to member 1).
+    db.add_all(
+        [
+            recommendation(paper=1, member=1),
+            MemberBookmark(member_profile_id=1, paper_id=2),
+            recommendation(paper=3, member=1),
+            recommendation(paper=4, member=2),
+            ZoteroExport(
+                id="exp-1-old",
+                member_profile_id=1,
+                paper_id=1,
+                mode="web",
+                library_id="123",
+                collection_key="AI",
+                collection_path="AI",
+                trigger="manual",
+                dedupe_key="d1-old",
+                status="failed",
+                created_at=t0,
+            ),
+            ZoteroExport(
+                id="exp-1-mid",
+                member_profile_id=1,
+                paper_id=1,
+                mode="web",
+                library_id="123",
+                collection_key="AI",
+                collection_path="AI",
+                trigger="manual",
+                dedupe_key="d1-mid",
+                status="partial",
+                created_at=t0 + timedelta(minutes=5),
+            ),
+            # Same timestamp as exp-1-mid, higher id wins tie-breaker (id DESC).
+            ZoteroExport(
+                id="exp-1-zzz",
+                member_profile_id=1,
+                paper_id=1,
+                mode="web",
+                library_id="123",
+                collection_key="AI",
+                collection_path="AI",
+                trigger="manual",
+                dedupe_key="d1-new",
+                status="succeeded",
+                item_key="ITEM0001",
+                created_at=t0 + timedelta(minutes=5),
+            ),
+            ZoteroExport(
+                id="exp-2-only",
+                member_profile_id=1,
+                paper_id=2,
+                mode="web",
+                library_id="123",
+                collection_key="AI",
+                collection_path="AI",
+                trigger="manual",
+                dedupe_key="d2",
+                status="queued",
+                created_at=t0 + timedelta(minutes=1),
+            ),
+            # Foreign member's export for paper 1 must not appear.
+            ZoteroExport(
+                id="exp-1-other-member",
+                member_profile_id=2,
+                paper_id=1,
+                mode="web",
+                library_id="123",
+                collection_key="AI",
+                collection_path="AI",
+                trigger="manual",
+                dedupe_key="d1-other",
+                status="succeeded",
+                created_at=t0 + timedelta(minutes=10),
+            ),
+            # Receipt for a paper no longer visible to member 1 must not appear.
+            ZoteroExport(
+                id="exp-4-hidden",
+                member_profile_id=1,
+                paper_id=4,
+                mode="web",
+                library_id="123",
+                collection_key="AI",
+                collection_path="AI",
+                trigger="manual",
+                dedupe_key="d4",
+                status="succeeded",
+                created_at=t0 + timedelta(minutes=10),
+            ),
+        ]
+    )
+    db.commit()
+
+    executed_export_sql: list[str] = []
+
+    def count_sql(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if "zotero_exports" in statement.lower():
+            executed_export_sql.append(statement)
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", count_sql)
+    try:
+        res = api.get(BASE + "/exports", params={"paper_ids": "1, 2, 3, 4, 1"})
+    finally:
+        event.remove(engine, "before_cursor_execute", count_sql)
+
+    assert res.status_code == 200
+    items = res.json()["items"]
+    assert {item["paper_id"]: item["export_id"] for item in items} == {
+        1: "exp-1-zzz",
+        2: "exp-2-only",
+    }
+    assert len(executed_export_sql) == 1
+
+
+def test_batch_exports_validates_paper_ids_format_and_bounds(api):
+    for bad in ("", "   ", "abc", "1,,2", "0", "-1", "1,2.5", "1,99999999999999999999999"):
+        resp = api.get(BASE + "/exports", params={"paper_ids": bad})
+        assert resp.status_code == 422, f"expected 422 for paper_ids={bad!r}"
+
+    too_many = ",".join(str(i) for i in range(1, 102))
+    assert api.get(BASE + "/exports", params={"paper_ids": too_many}).status_code == 422
+
+    exact_max = ",".join(str(i) for i in range(1, 101))
+    ok = api.get(BASE + "/exports", params={"paper_ids": exact_max})
+    assert ok.status_code == 200
+    assert ok.json() == {"items": []}
 
 
 def test_auto_eligibility(db, settings, library):

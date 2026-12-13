@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.security import AdminPrincipal, require_admin
+from app.api.security import AdminPrincipal, extract_client_ip, require_admin
 from app.db.models import FeishuChat, MemberAccount, MemberChatSubscription, MemberProfile
 from app.db.session import get_db
 from app.schemas.admin import (
@@ -24,10 +24,7 @@ ACCOUNT_SNAPSHOT_EXCLUDE = {"password_hash"}
 
 
 def _ip(request: Request) -> str | None:
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",", 1)[0].strip()
-    return request.client.host if request.client else None
+    return extract_client_ip(request)
 
 
 def _people_by_open_id(session: Session) -> dict[str, dict[str, object]]:

@@ -3,12 +3,16 @@
 import json
 import logging
 import os
+import sys
 import tempfile
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, TypeAdapter, ValidationError
 
 from app.core.config import Settings
 
@@ -50,6 +54,94 @@ SECRETS = {
     "pubmed_api_key",
 }
 
+_FIELD_ADAPTERS: dict[str, TypeAdapter[Any]] = {
+    name: TypeAdapter(Settings.model_fields[name].annotation)
+    for names in FIELDS.values()
+    for name in names
+}
+
+_SECTION_CACHE_LOCK = threading.Lock()
+_SECTION_CACHE: dict[Path, tuple[int, int, dict[str, object]]] = {}
+_WRITE_LOCK = threading.Lock()
+_FILE_LOCK_TIMEOUT_SECONDS = 10.0
+
+
+def clear_workspace_settings_cache() -> None:
+    with _SECTION_CACHE_LOCK:
+        _SECTION_CACHE.clear()
+
+
+@contextmanager
+def _section_file_lock(directory: Path, section: str) -> Iterator[None]:
+    lock_path = directory / f".{section}.lock"
+    with open(lock_path, "a+b") as lock_file:
+        if lock_file.tell() == 0:
+            lock_file.write(b"\0")
+            lock_file.flush()
+        if sys.platform == "win32":
+            import msvcrt
+
+            deadline = time.monotonic() + _FILE_LOCK_TIMEOUT_SECONDS
+            locked = False
+            while True:
+                lock_file.seek(0)
+                try:
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                    locked = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.02)
+            try:
+                yield
+            finally:
+                if locked:
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _read_section_cached(path: Path) -> dict[str, object] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        with _SECTION_CACHE_LOCK:
+            _SECTION_CACHE.pop(path, None)
+        return None
+    except OSError as exc:
+        logger.warning("Ignoring unreadable workspace preference %s: %s", path.name, exc)
+        return None
+
+    mtime_ns, size = stat.st_mtime_ns, stat.st_size
+    with _SECTION_CACHE_LOCK:
+        cached = _SECTION_CACHE.get(path)
+        if cached is not None and cached[0] == mtime_ns and cached[1] == size:
+            return cached[2]
+
+    try:
+        values = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        with _SECTION_CACHE_LOCK:
+            _SECTION_CACHE.pop(path, None)
+        return None
+    except (OSError, ValueError, TypeError) as exc:
+        logger.warning("Ignoring unreadable workspace preference %s: %s", path.name, exc)
+        return None
+    if not isinstance(values, dict):
+        logger.warning("Ignoring malformed workspace preference %s", path.name)
+        return None
+    with _SECTION_CACHE_LOCK:
+        _SECTION_CACHE[path] = (mtime_ns, size, values)
+    return values
+
 
 def with_workspace_overrides(base: Settings) -> Settings:
     if not base.single_user_mode:
@@ -57,15 +149,8 @@ def with_workspace_overrides(base: Settings) -> Settings:
     updates: dict[str, object] = {}
     for section, names in FIELDS.items():
         path = base.workspace_settings_dir / f"{section}.json"
-        try:
-            values = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError, TypeError) as exc:
-            logger.warning("Ignoring unreadable workspace preference %s: %s", path.name, exc)
-            continue
-        if not isinstance(values, dict):
-            logger.warning("Ignoring malformed workspace preference %s", path.name)
+        values = _read_section_cached(path)
+        if values is None:
             continue
         for name in names:
             if name not in values:
@@ -76,7 +161,15 @@ def with_workspace_overrides(base: Settings) -> Settings:
                     "Ignoring non-string workspace preference %s.%s", section, name
                 )
                 continue
-            updates[name] = SecretStr(raw) if name in SECRETS else raw
+            candidate: object = SecretStr(raw) if name in SECRETS else raw
+            try:
+                validated = _FIELD_ADAPTERS[name].validate_python(candidate)
+            except ValidationError as exc:
+                logger.warning(
+                    "Ignoring invalid workspace preference %s.%s: %s", section, name, exc
+                )
+                continue
+            updates[name] = validated
     return base.model_copy(update=updates) if updates else base
 
 
@@ -91,20 +184,23 @@ def write_workspace_preferences(
 ) -> None:
     directory = settings.workspace_settings_dir
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, filename = tempfile.mkstemp(dir=directory)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(values, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
-        target = directory / f"{section}.json"
-        for attempt in range(8):
-            try:
-                os.replace(filename, target)
-                break
-            except PermissionError:
-                if attempt == 7:
-                    raise
-                time.sleep(0.05 * (attempt + 1))
-    finally:
-        Path(filename).unlink(missing_ok=True)
+    target = directory / f"{section}.json"
+    with _WRITE_LOCK, _section_file_lock(directory, section):
+        fd, filename = tempfile.mkstemp(dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(values, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            for attempt in range(8):
+                try:
+                    os.replace(filename, target)
+                    break
+                except PermissionError:
+                    if attempt == 7:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
+            with _SECTION_CACHE_LOCK:
+                _SECTION_CACHE.pop(target, None)
+        finally:
+            Path(filename).unlink(missing_ok=True)

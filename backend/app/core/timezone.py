@@ -14,16 +14,21 @@ from starlette.responses import JSONResponse
 
 BEIJING_TZ = timezone(timedelta(hours=8), name="Asia/Shanghai")
 
-# ISO datetimes serialized by jsonable_encoder end with +00:00 (or a bare Z);
-# the lookahead keeps the match inside JSON string/number tokens.
+# Match only standalone JSON string value tokens representing UTC ISO datetimes
+# (ending with +00:00 or Z), avoiding prose timestamps inside abstracts/notes and
+# JSON object keys.
 _UTC_ISO_RE = re.compile(
-    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?)(?:\+00:00|Z)(?=[\"\s,}\]])"
+    r'(?<![^:,\[\s])"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?)(?:\+00:00|Z)"(?!\s*:)'
 )
 
 
 def _shift_to_beijing(match: re.Match[str]) -> str:
-    moment = datetime.fromisoformat(match.group(1)).replace(tzinfo=UTC)
-    return moment.astimezone(BEIJING_TZ).isoformat()
+    try:
+        moment = datetime.fromisoformat(match.group(1)).replace(tzinfo=UTC)
+        converted = moment.astimezone(BEIJING_TZ).isoformat()
+    except (ValueError, OverflowError):
+        return match.group(0)
+    return f'"{converted}"'
 
 
 def utc_iso_to_beijing(text: str) -> str:

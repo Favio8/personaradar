@@ -342,7 +342,7 @@ def save_zotero(data: ZoteroInput, settings: Config) -> dict[str, object]:
 @router.post("/zotero/webdav/test")
 def test_zotero_webdav(data: ZoteroWebDAVTestInput, settings: Config) -> dict[str, str]:
     from app.services.zotero_client import ZoteroClientError
-    from app.services.zotero_webdav import ZoteroWebDAVClient
+    from app.services.zotero_webdav import ZoteroWebDAVClient, normalize_webdav_base_url
 
     next_url = settings.zotero_webdav_url if data.webdav_url is None else data.webdav_url.strip()
     next_user = (
@@ -352,9 +352,25 @@ def test_zotero_webdav(data: ZoteroWebDAVTestInput, settings: Config) -> dict[st
     )
     cleaned_pwd = _clean_secret(data.webdav_password, label="WebDAV 密码")
     next_pwd = cleaned_pwd or SecretStr(settings.zotero_webdav_password.get_secret_value().strip())
+    try:
+        normalized_url = normalize_webdav_base_url(next_url)
+    except ZoteroClientError as exc:
+        raise HTTPException(422, exc.message) from exc
+    if not next_user:
+        raise HTTPException(422, "使用 WebDAV 直传时，请填写 WebDAV 用户名。")
+    prev_norm = ""
+    if settings.zotero_webdav_url.strip():
+        try:
+            prev_norm = normalize_webdav_base_url(settings.zotero_webdav_url)
+        except ZoteroClientError:
+            prev_norm = settings.zotero_webdav_url.strip()
+    if not next_pwd.get_secret_value() or (
+        normalized_url != prev_norm and cleaned_pwd is None
+    ):
+        raise HTTPException(422, "请为此 WebDAV 地址输入密码或应用专用密码。")
     candidate = settings.model_copy(
         update={
-            "zotero_webdav_url": next_url,
+            "zotero_webdav_url": normalized_url,
             "zotero_webdav_username": next_user,
             "zotero_webdav_password": next_pwd,
         }

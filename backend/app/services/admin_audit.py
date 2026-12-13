@@ -4,7 +4,7 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
-from app.api.security import AdminPrincipal
+from app.api.security import AdminPrincipal, sanitize_ip_address
 from app.db.models import AdminAuditLog
 
 
@@ -41,6 +41,6 @@ def record_audit(
             resource_id=str(resource_id) if resource_id is not None else None,
             before_data=before or {},
             after_data=after or {},
-            ip_address=ip_address,
+            ip_address=sanitize_ip_address(ip_address),
         )
     )

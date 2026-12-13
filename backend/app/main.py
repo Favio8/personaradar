@@ -1,6 +1,7 @@
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -17,6 +18,61 @@ from app.schemas.support import SupportError
 from app.services.single_user import initialize_local_scholar
 
 logger = logging.getLogger(__name__)
+
+_TAURI_ORIGINS: tuple[str, ...] = (
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+    "tauri://localhost",
+)
+_DEV_ORIGINS: tuple[str, ...] = (
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+)
+_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _single_user_allowed_origins(settings: Settings) -> list[str]:
+    origins = list(_TAURI_ORIGINS)
+    if settings.app_env == "development" and not settings.desktop_managed:
+        origins.extend(_DEV_ORIGINS)
+    return origins
+
+
+def _origin_key(raw: str) -> tuple[str, str, int | None] | None:
+    try:
+        parsed = urlsplit(raw.strip())
+    except ValueError:
+        return None
+    if not parsed.scheme or not parsed.hostname:
+        return None
+    scheme = parsed.scheme.lower()
+    port = parsed.port
+    if port is None:
+        if scheme == "http":
+            port = 80
+        elif scheme == "https":
+            port = 443
+    return (scheme, parsed.hostname.lower(), port)
+
+
+def _is_allowed_single_user_origin(
+    origin: str,
+    request: Request,
+    allowed_origin_keys: frozenset[tuple[str, str, int | None]],
+) -> bool:
+    key = _origin_key(origin)
+    if key is None:
+        return False
+    if key in allowed_origin_keys:
+        return True
+    host = request.headers.get("host")
+    if host:
+        same_origin = _origin_key(f"{request.url.scheme}://{host}")
+        if same_origin is not None and key == same_origin:
+            return True
+    return False
 
 
 def _warn_insecure_defaults(settings: Settings) -> None:
@@ -60,27 +116,49 @@ def create_app() -> FastAPI:
         default_response_class=BeijingJSONResponse,
     )
     if settings.single_user_mode:
+        allowed_origins = _single_user_allowed_origins(settings)
+        allowed_origin_keys = frozenset(
+            key for origin in allowed_origins if (key := _origin_key(origin)) is not None
+        )
         application.add_middleware(
             CORSMiddleware,
-            allow_origins=[
-                "http://tauri.localhost",
-                "https://tauri.localhost",
-                "tauri://localhost",
-                "http://localhost:3000",
-                "http://127.0.0.1:3000",
-                "http://localhost:5173",
-                "http://127.0.0.1:5173",
-            ],
+            allow_origins=allowed_origins,
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
         )
+
+        @application.middleware("http")
+        async def single_user_csrf_guard(
+            request: Request, call_next: Callable[[Request], Awaitable[Response]]
+        ) -> Response:
+            if request.method in _MUTATING_METHODS:
+                origin = request.headers.get("origin")
+                sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+                if origin is not None:
+                    if not _is_allowed_single_user_origin(origin, request, allowed_origin_keys):
+                        return BeijingJSONResponse(
+                            status_code=403,
+                            content={"detail": "Cross-site request blocked"},
+                        )
+                elif sec_fetch_site == "cross-site":
+                    return BeijingJSONResponse(
+                        status_code=403,
+                        content={"detail": "Cross-site request blocked"},
+                    )
+            return await call_next(request)
     application.include_router(build_api_router(single_user_mode=settings.single_user_mode))
 
     @application.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> Response:
-        if request.url.path.startswith("/api/member/workspace-settings"):
-            # Validation errors can carry the original body, including an API key.
+        if request.url.path.startswith(
+            (
+                "/api/member/workspace-settings",
+                "/api/admin/auth",
+                "/api/member/auth",
+            )
+        ):
+            # Validation errors can carry the original body, including passwords or API keys.
             errors = [{"loc": error["loc"], "msg": error["msg"]} for error in exc.errors()]
             return BeijingJSONResponse(status_code=422, content={"detail": errors})
         return await request_validation_exception_handler(request, exc)
@@ -100,6 +178,9 @@ def create_app() -> FastAPI:
         path = request.url.path
         if path.startswith(
             (
+                "/api/admin/auth",
+                "/api/member/auth",
+                "/api/member/zotero",
                 "/api/admin/hot",
                 "/api/member/hot",
                 "/api/member/support",

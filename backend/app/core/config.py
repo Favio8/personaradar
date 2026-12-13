@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     admin_session_secret: SecretStr = SecretStr("")
     admin_session_hours: int = Field(default=8, ge=1, le=72)
     admin_cookie_secure: bool | None = None
+    trusted_proxies: str = ""
 
     database_url: str = Field(
         default="postgresql+psycopg://research_radar:research_radar_dev@localhost:5432/research_radar"
@@ -380,5 +381,12 @@ def get_settings() -> Settings:
     return with_workspace_overrides(environment_settings())
 
 
+def _clear_settings_caches() -> None:
+    from app.core.workspace_settings import clear_workspace_settings_cache
+
+    environment_settings.cache_clear()
+    clear_workspace_settings_cache()
+
+
 # Existing callers can force a reload after changing the process environment.
-get_settings.cache_clear = environment_settings.cache_clear  # type: ignore[attr-defined]
+get_settings.cache_clear = _clear_settings_caches  # type: ignore[attr-defined]

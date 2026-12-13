@@ -354,3 +354,131 @@ def test_change_password_requires_csrf() -> None:
         cookies={"rr_member_session": member_token()},
     )
     assert response.status_code == 403
+
+
+def test_member_logout_revokes_existing_jwt(monkeypatch: Any) -> None:
+    from app.api.routes import member_auth
+    from app.core.config import Settings
+
+    multi = Settings(_env_file=None, single_user_mode=False)
+    monkeypatch.setattr(member_auth, "get_settings", lambda: multi)
+
+    account = make_account(token_version=1)
+    token = member_token(ver=1)
+    logout_session = FakeSession(get_map={(MemberAccount, 1): account})
+    response = run_request(
+        logout_session,
+        "POST",
+        "/api/member/auth/logout",
+        cookies={"rr_member_session": token, "rr_member_csrf": "csrf-token"},
+        headers={"X-CSRF-Token": "csrf-token"},
+    )
+    assert response.status_code == 204
+    assert account.token_version == 2
+    assert logout_session.committed
+
+    # Old JWT is immediately rejected after logout.
+    me_session = FakeSession(get_map={(MemberAccount, 1): account})
+    me_response = run_request(
+        me_session,
+        "GET",
+        "/api/member/auth/me",
+        cookies={"rr_member_session": token},
+    )
+    assert me_response.status_code == 401
+
+
+def test_member_login_timing_verify_and_per_account_throttle(monkeypatch: Any) -> None:
+    from types import SimpleNamespace
+
+    import pytest
+    from starlette.requests import Request
+
+    from app.api.routes import member_auth
+    from app.core.config import Settings
+
+    verify_calls = 0
+    real_verify = member_auth.password_hash.verify
+
+    def tracked_verify(pw: str, hashed: str) -> bool:
+        nonlocal verify_calls
+        verify_calls += 1
+        return real_verify(pw, hashed)
+
+    monkeypatch.setattr(
+        member_auth,
+        "password_hash",
+        SimpleNamespace(verify=tracked_verify, hash=member_auth.password_hash.hash),
+    )
+
+    class EvalRedis:
+        def __init__(self) -> None:
+            self.counts: dict[str, int] = {}
+            self.ttls: dict[str, int] = {}
+
+        def get(self, key: str) -> str | None:
+            v = self.counts.get(key)
+            return str(v) if v is not None else None
+
+        def eval(self, _script: str, _n: int, key: str, ttl: int) -> int:
+            self.counts[key] = self.counts.get(key, 0) + 1
+            self.ttls[key] = ttl
+            return self.counts[key]
+
+        def delete(self, *keys: str) -> None:
+            for key in keys:
+                self.counts.pop(key, None)
+
+    redis_stub = EvalRedis()
+    monkeypatch.setattr(member_auth, "get_redis", lambda: redis_stub)
+    monkeypatch.setattr(
+        member_auth,
+        "get_settings",
+        lambda: Settings(_env_file=None, single_user_mode=False, trusted_proxies="127.0.0.1"),
+    )
+
+    # Non-existent and disabled accounts still invoke password_hash.verify.
+    assert (
+        run_request(
+            FakeSession(scalar_results=[None]),
+            "POST",
+            "/api/member/auth/login",
+            json_body={"username": "missing-id", "password": PASSWORD},
+        ).status_code
+        == 401
+    )
+    assert (
+        run_request(
+            FakeSession(scalar_results=[make_account(enabled=False)]),
+            "POST",
+            "/api/member/auth/login",
+            json_body={"username": "20230001", "password": PASSWORD},
+        ).status_code
+        == 401
+    )
+    assert verify_calls == 2
+
+    # Rotating IPs via trusted proxy still hits per-account lockout.
+    for idx in range(member_auth._ACCOUNT_MAX_ATTEMPTS):
+        req = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/member/auth/login",
+                "headers": [(b"x-forwarded-for", f"198.51.100.{idx + 1}".encode())],
+                "client": ("127.0.0.1", 12345),
+            }
+        )
+        member_auth._record_failed_login(req, "20239999")
+    probe_req = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/member/auth/login",
+            "headers": [(b"x-forwarded-for", b"203.0.113.42")],
+            "client": ("127.0.0.1", 12345),
+        }
+    )
+    with pytest.raises(member_auth.HTTPException) as exc:
+        member_auth._check_rate_limit(probe_req, "20239999")
+    assert exc.value.status_code == 429

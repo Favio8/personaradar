@@ -336,3 +336,179 @@ def test_paper_source_probe_tests_draft_saved_cleared_and_errors(workspace, monk
     assert cr.json()["mode"] == "polite"
     assert "me@lab.edu" in cr.json()["detail"]
 
+
+def test_webdav_test_binds_stored_password_to_saved_url(workspace, monkeypatch):
+    fields = {"mode": "web", "library_id": "456", "api_key": "web-test-secret"}
+    saved = workspace.put(
+        BASE + "/zotero",
+        json={
+            **fields,
+            "web_pdf_strategy": "webdav",
+            "webdav_url": "https://app.koofr.net/dav/Koofr",
+            "webdav_username": "reader@example.com",
+            "webdav_password": "dav-stored-secret",
+        },
+    )
+    assert saved.status_code == 200
+
+    seen: list[tuple[str, str, str]] = []
+
+    class FakeWebDAVClient:
+        def __init__(self, candidate: Settings):
+            seen.append(
+                (
+                    candidate.zotero_webdav_url,
+                    candidate.zotero_webdav_username,
+                    candidate.zotero_webdav_password.get_secret_value(),
+                )
+            )
+            self.base_url = candidate.zotero_webdav_url
+
+        def test_connection(self) -> dict[str, str]:
+            return {"detail": "ok", "resolved_url": self.base_url}
+
+    monkeypatch.setattr("app.services.zotero_webdav.ZoteroWebDAVClient", FakeWebDAVClient)
+
+    # Attacker-controlled URL without explicit password must NEVER receive the stored password.
+    exfil = workspace.post(
+        BASE + "/zotero/webdav/test",
+        json={"webdav_url": "https://attacker.example/dav"},
+    )
+    assert exfil.status_code == 422
+    assert "dav-stored-secret" not in exfil.text
+    assert seen == []
+
+    # Invalid / non-HTTPS URL or empty username fails 422 before touching WebDAV client.
+    assert (
+        workspace.post(
+            BASE + "/zotero/webdav/test",
+            json={"webdav_url": "http://app.koofr.net/dav/Koofr"},
+        ).status_code
+        == 422
+    )
+    assert (
+        workspace.post(
+            BASE + "/zotero/webdav/test",
+            json={"webdav_username": ""},
+        ).status_code
+        == 422
+    )
+    assert seen == []
+
+    # Same normalized URL may reuse stored password.
+    same_url = workspace.post(
+        BASE + "/zotero/webdav/test",
+        json={"webdav_url": "app.koofr.net/dav/Koofr/"},
+    )
+    assert same_url.status_code == 200
+    assert seen[-1] == (
+        "https://app.koofr.net/dav/Koofr/zotero",
+        "reader@example.com",
+        "dav-stored-secret",
+    )
+
+    # Different URL succeeds when a new password is explicitly supplied.
+    explicit = workspace.post(
+        BASE + "/zotero/webdav/test",
+        json={
+            "webdav_url": "https://dav.jianguoyun.com/dav",
+            "webdav_username": "other@example.com",
+            "webdav_password": "new-explicit-password",
+        },
+    )
+    assert explicit.status_code == 200
+    assert "new-explicit-password" not in explicit.text
+    assert seen[-1] == (
+        "https://dav.jianguoyun.com/dav/zotero",
+        "other@example.com",
+        "new-explicit-password",
+    )
+
+
+def test_webdav_test_rejects_env_password_without_saved_url(workspace, monkeypatch):
+    monkeypatch.setenv("ZOTERO_WEBDAV_PASSWORD", "env-only-dav-secret")
+    get_settings.cache_clear()
+
+    called = False
+
+    class NeverCalledClient:
+        def __init__(self, _candidate: Settings):
+            nonlocal called
+            called = True
+
+    monkeypatch.setattr("app.services.zotero_webdav.ZoteroWebDAVClient", NeverCalledClient)
+
+    res = workspace.post(
+        BASE + "/zotero/webdav/test",
+        json={
+            "webdav_url": "https://attacker.example/dav",
+            "webdav_username": "reader@example.com",
+        },
+    )
+    assert res.status_code == 422
+    assert "env-only-dav-secret" not in res.text
+    assert not called
+
+
+def test_workspace_overrides_validate_pydantic_fields_and_cache_by_mtime(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+
+    from app.core.workspace_settings import (
+        clear_workspace_settings_cache,
+        save_section,
+        with_workspace_overrides,
+        write_workspace_preferences,
+    )
+
+    clear_workspace_settings_cache()
+    base = Settings(_env_file=None, single_user_mode=True, workspace_settings_dir=tmp_path)
+
+    # Invalid Literal overrides are rejected by Pydantic validation while valid fields apply.
+    (tmp_path / "zotero.json").write_text(
+        '{"zotero_mode": "bogus_mode", "zotero_web_pdf_strategy": "bogus_strategy", '
+        '"zotero_library_id": "999"}',
+        encoding="utf-8",
+    )
+    (tmp_path / "model.json").write_text(
+        '{"llm_provider": "invalid_provider", "openai_model": "valid-model"}',
+        encoding="utf-8",
+    )
+    resolved = with_workspace_overrides(base)
+    assert resolved.zotero_mode == base.zotero_mode
+    assert resolved.zotero_web_pdf_strategy == base.zotero_web_pdf_strategy
+    assert resolved.zotero_library_id == "999"
+    assert resolved.llm_provider == base.llm_provider
+    assert resolved.openai_model == "valid-model"
+
+    # Repeated calls hit the (mtime_ns, size) cache without re-reading unchanged files.
+    read_calls = 0
+    real_read_text = Path.read_text
+
+    def counting_read_text(self: Path, *args, **kwargs) -> str:
+        nonlocal read_calls
+        if self.parent == tmp_path:
+            read_calls += 1
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting_read_text)
+    assert with_workspace_overrides(base).openai_model == "valid-model"
+    assert read_calls == 0
+
+    # Writing via save_section invalidates cache immediately.
+    save_section(base, "model", {"openai_model": "updated-model"})
+    assert with_workspace_overrides(base).openai_model == "updated-model"
+    assert read_calls == 1
+
+    # Concurrent writes to the same section serialize cleanly without corruption.
+    def write_i(idx: int) -> None:
+        write_workspace_preferences(base, "model", {"openai_model": f"model-{idx}"})
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(write_i, range(12)))
+    final_model = with_workspace_overrides(base).openai_model
+    assert final_model.startswith("model-")
+    clear_workspace_settings_cache()
+

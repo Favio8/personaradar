@@ -75,3 +75,34 @@ def test_api_response_serializes_datetimes_as_beijing() -> None:
     assert status_code == 200
     assert body["started_at"] == "2026-08-17T21:58:08.959503+08:00"
     assert body["created_at"] == "2026-08-17T21:55:29+08:00"
+
+
+def test_invalid_and_overflow_dates_do_not_crash_render() -> None:
+    payload = {
+        "feb30": "2026-02-30T12:00:00Z",
+        "overflow": "9999-12-31T23:00:00Z",
+        "month99": "2026-99-99T00:00:00Z",
+        "valid": "2026-08-17T16:00:00Z",
+    }
+    raw = BeijingJSONResponse(content=payload).body.decode("utf-8")
+    parsed = json.loads(raw)
+    assert parsed["feb30"] == "2026-02-30T12:00:00Z"
+    assert parsed["overflow"] == "9999-12-31T23:00:00Z"
+    assert parsed["month99"] == "2026-99-99T00:00:00Z"
+    assert parsed["valid"] == "2026-08-18T00:00:00+08:00"
+
+
+def test_prose_escaped_quotes_and_keys_are_not_mutated() -> None:
+    payload = {
+        "abstract": (
+            'Dataset released on 2026-01-01T00:00:00Z and quoted "2026-01-01T00:00:00Z" in text.'
+        ),
+        "2026-01-01T00:00:00Z": "literal-key",
+        "published_at": "2026-01-01T00:00:00Z",
+    }
+    raw = BeijingJSONResponse(content=payload).body.decode("utf-8")
+    parsed = json.loads(raw)
+    assert parsed["abstract"] == payload["abstract"]
+    assert "2026-01-01T00:00:00Z" in parsed
+    assert parsed["2026-01-01T00:00:00Z"] == "literal-key"
+    assert parsed["published_at"] == "2026-01-01T08:00:00+08:00"

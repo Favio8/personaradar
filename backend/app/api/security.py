@@ -1,8 +1,10 @@
+import ipaddress
 import logging
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated
+from functools import lru_cache
+from typing import Annotated, Any
 
 import jwt
 from fastapi import Depends, HTTPException, Request
@@ -10,7 +12,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.db.models import AdminUser, MemberAccount, MemberProfile
 from app.db.session import get_db
 from app.services.single_user import LOCAL_SCHOLAR
@@ -19,6 +21,100 @@ logger = logging.getLogger(__name__)
 bearer_scheme = HTTPBearer(auto_error=False)
 
 _warned_session_secret_fallback = False
+
+_IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+_IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+
+_ATOMIC_INCR_WITH_TTL_LUA = """
+local count = redis.call('INCR', KEYS[1])
+if count == 1 or redis.call('TTL', KEYS[1]) == -1 then
+    redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return count
+"""
+
+
+def _parse_ip(raw: str) -> _IPAddress | None:
+    cleaned = raw.strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    if not cleaned:
+        return None
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped
+    return addr
+
+
+@lru_cache(maxsize=32)
+def _trusted_proxy_networks(raw: str) -> tuple[_IPNetwork, ...]:
+    networks: list[_IPNetwork] = []
+    for entry in raw.split(","):
+        token = entry.strip()
+        if not token:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(token, strict=False))
+        except ValueError:
+            logger.warning("Ignoring invalid trusted proxy entry: %r", token)
+    return tuple(networks)
+
+
+def _is_trusted_proxy(addr: _IPAddress, networks: tuple[_IPNetwork, ...]) -> bool:
+    return any(addr in network for network in networks)
+
+
+def sanitize_ip_address(raw: str | None) -> str | None:
+    """Normalize and bound an IP string so audit-log writes never overflow String(64)."""
+    if raw is None:
+        return None
+    cleaned = "".join(ch for ch in raw.strip() if ch.isprintable() and not ch.isspace())
+    if not cleaned:
+        return None
+    return cleaned[:64]
+
+
+def extract_client_ip(request: Request, settings: Settings | None = None) -> str:
+    """Resolve the client IP, honoring X-Forwarded-For only from configured trusted proxies."""
+    active_settings = settings if settings is not None else get_settings()
+    peer_raw = request.client.host if request.client and request.client.host else ""
+    peer_ip = _parse_ip(peer_raw)
+    networks = _trusted_proxy_networks(active_settings.trusted_proxies)
+
+    if peer_ip is not None and networks and _is_trusted_proxy(peer_ip, networks):
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        if forwarded:
+            for hop in reversed(forwarded.split(",")):
+                hop_ip = _parse_ip(hop)
+                if hop_ip is None:
+                    continue
+                if not _is_trusted_proxy(hop_ip, networks):
+                    return str(hop_ip)[:64]
+
+    if peer_ip is not None:
+        return str(peer_ip)[:64]
+    return sanitize_ip_address(peer_raw) or "unknown"
+
+
+def atomic_incr_with_ttl(redis: Any, key: str, ttl_seconds: int) -> int:
+    """Atomically increment a Redis counter and guarantee a TTL via Lua.
+
+    Falls back to ``incr`` + ``expire`` only when a minimal unit-test stub does
+    not implement ``eval``.
+    """
+    eval_fn = getattr(redis, "eval", None)
+    if callable(eval_fn):
+        try:
+            return int(eval_fn(_ATOMIC_INCR_WITH_TTL_LUA, 1, key, ttl_seconds))
+        except NotImplementedError:
+            pass
+    count = int(redis.incr(key))
+    if count == 1:
+        redis.expire(key, ttl_seconds)
+    return count
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,9 +176,9 @@ def require_admin(
         expires_at = datetime.fromtimestamp(int(payload["exp"]), UTC)
     except (KeyError, TypeError, ValueError, jwt.PyJWTError) as exc:
         raise HTTPException(status_code=401, detail="Admin session is invalid") from exc
-    # Member sessions carry scope="member"; reject them here so a member token
-    # can never impersonate an admin whose id happens to collide.
-    if payload.get("scope") not in (None, "admin"):
+    # Require explicit admin scope so member or unscoped tokens can never
+    # impersonate an admin whose id happens to collide.
+    if payload.get("scope") != "admin":
         raise HTTPException(status_code=401, detail="Admin session is invalid")
     if expires_at <= datetime.now(UTC):
         raise HTTPException(status_code=401, detail="Admin session has expired")

@@ -438,7 +438,7 @@ class PaperComment(TimestampMixin, Base):
         ForeignKey("member_profiles.id", ondelete="CASCADE"), index=True
     )
     chat_id: Mapped[str] = mapped_column(
-        ForeignKey("feishu_chats.chat_id", ondelete="SET NULL"), index=True
+        ForeignKey("feishu_chats.chat_id", ondelete="CASCADE"), index=True
     )
     paper_id: Mapped[int] = mapped_column(ForeignKey("papers.id", ondelete="CASCADE"), index=True)
     content: Mapped[str] = mapped_column(Text)

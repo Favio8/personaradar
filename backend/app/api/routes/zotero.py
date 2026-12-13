@@ -5,7 +5,7 @@ from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query
 from fastapi.responses import RedirectResponse
 from kombu.exceptions import OperationalError  # type: ignore[import-untyped]
 from pydantic import BaseModel, Field
-from sqlalchemy import CompoundSelect, Select, select
+from sqlalchemy import CompoundSelect, Select, func, select
 from sqlalchemy.orm import Session
 
 from app.api.security import MemberPrincipal, require_member
@@ -94,7 +94,7 @@ def collections(
     session: Db,
     settings: Config,
     member: Member,
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=1_000_000),
     page_size: int = Query(100, ge=1, le=200),
     refresh: bool = Query(False),
 ) -> dict[str, Any]:
@@ -218,14 +218,14 @@ def export_paper(
         try:
             run_zotero_export.apply_async(args=[row.id], task_id=row.id, retry=False)
         except (OperationalError, OSError) as exc:
-            mark_export_queue_failed(session, row.id)
+            failed = mark_export_queue_failed(session, row.id) or row
             raise HTTPException(
                 503,
                 {
-                    "code": row.error_code,
-                    "message": row.error_message,
+                    "code": failed.error_code or "queue_unavailable",
+                    "message": failed.error_message or "Zotero 任务未能排队，请重试。",
                     "retryable": True,
-                    "export_id": row.id,
+                    "export_id": failed.id,
                 },
             ) from exc
     return export_payload(row)
@@ -264,10 +264,63 @@ def open_export(export_id: str, session: Db, member: Member, settings: Config) -
     return RedirectResponse(url, headers={"Referrer-Policy": "no-referrer"})
 
 
+_MAX_BATCH_PAPER_IDS = 100
+_MAX_BIGINT = 9_223_372_036_854_775_807
+
+
+def _parse_paper_ids(raw: str) -> list[int]:
+    cleaned = raw.strip()
+    if not cleaned:
+        raise HTTPException(422, "paper_ids 不能为空，请提供逗号分隔的论文 ID。")
+    parsed: list[int] = []
+    for token in cleaned.split(","):
+        part = token.strip()
+        if not part or not part.isascii() or not part.isdecimal():
+            raise HTTPException(422, "paper_ids 必须为逗号分隔的正整数 ID。")
+        value = int(part)
+        if value < 1 or value > _MAX_BIGINT:
+            raise HTTPException(422, "paper_ids 包含超出有效范围的论文 ID。")
+        parsed.append(value)
+    unique = list(dict.fromkeys(parsed))
+    if len(unique) > _MAX_BATCH_PAPER_IDS:
+        raise HTTPException(422, f"单次最多查询 {_MAX_BATCH_PAPER_IDS} 篇论文的导出记录。")
+    return unique
+
+
 @router.get("/zotero/exports")
 def receipts(
-    session: Db, member: Member, paper_id: int | None = None, limit: int = Query(50, ge=1, le=100)
+    session: Db,
+    member: Member,
+    paper_id: int | None = None,
+    paper_ids: str | None = Query(None, max_length=2000),
+    limit: int = Query(50, ge=1, le=100),
 ) -> dict[str, Any]:
+    if paper_id is None and paper_ids is not None:
+        ids = _parse_paper_ids(paper_ids)
+        ranked = (
+            select(
+                ZoteroExport.id.label("export_id"),
+                func.row_number()
+                .over(
+                    partition_by=ZoteroExport.paper_id,
+                    order_by=(ZoteroExport.created_at.desc(), ZoteroExport.id.desc()),
+                )
+                .label("rn"),
+            )
+            .where(
+                ZoteroExport.member_profile_id == member.id,
+                ZoteroExport.paper_id.in_(ids),
+                ZoteroExport.paper_id.in_(_visible_papers(member.id)),
+            )
+            .subquery()
+        )
+        rows = session.scalars(
+            select(ZoteroExport)
+            .join(ranked, ZoteroExport.id == ranked.c.export_id)
+            .where(ranked.c.rn == 1)
+            .order_by(ZoteroExport.created_at.desc(), ZoteroExport.id.desc())
+        )
+        return {"items": [export_payload(r) for r in rows]}
     query = _exports(member.id)
     if paper_id is not None:
         query = query.where(ZoteroExport.paper_id == paper_id)

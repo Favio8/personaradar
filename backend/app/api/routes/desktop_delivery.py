@@ -50,13 +50,14 @@ from app.services.desktop_reading import (
     matched_followed_topics,
     news_identity,
     news_payload,
-    save_reading_state,
+    save_reading_states_bulk,
     subscribed_news,
     summary_key,
     topic_key,
     topic_labels,
     visible_news,
 )
+from app.services.desktop_reading import save_reading_state as _default_save_reading_state
 from app.services.jobs import create_job, mark_job_failed
 from app.services.member_chats import profile_for_open_id
 from app.services.news_feeds import (
@@ -84,6 +85,18 @@ from app.services.zotero_export import get_collections_payload
 
 router = APIRouter(prefix="/api/member/radar/delivery", tags=["desktop-delivery"])
 Db = Annotated[Session, Depends(get_db)]
+save_reading_state = _default_save_reading_state
+_NEWS_HISTORY_LOOKBACK_DAYS = 365
+
+
+def _bulk_mark_read(session: Session, kind: str, identities: list[str], now: datetime) -> None:
+    if not identities:
+        return
+    if save_reading_state is not _default_save_reading_state:
+        for identity in identities:
+            save_reading_state(session, kind, identity, read_at=now)
+        return
+    save_reading_states_bulk(session, kind, identities, read_at=now)
 
 
 def local_member(principal: Annotated[MemberPrincipal, Depends(require_member)]) -> MemberPrincipal:
@@ -369,7 +382,10 @@ def list_news_history_dates(
     query = q.strip().casefold()
     buckets: dict[str, dict[str, Any]] = {}
     total_items = 0
-    with closing(subscribed_news(session, now=now, history=True)) as rows:
+    published_since = now - timedelta(days=_NEWS_HISTORY_LOOKBACK_DAYS)
+    with closing(
+        subscribed_news(session, now=now, history=True, published_since=published_since)
+    ) as rows:
         for item, feed, state in rows:
             if not _matches_news_filter(
                 item, feed, state, topics, view="history", query=query
@@ -652,7 +668,7 @@ def mark_all_news_read(
     }
     if published_before is not None:
         sub_kwargs["published_before"] = published_before
-    count = 0
+    identities: list[str] = []
     with closing(subscribed_news(session, **sub_kwargs)) as rows:
         for item, feed, state in rows:
             if not _matches_news_filter(
@@ -668,10 +684,10 @@ def mark_all_news_read(
                 continue
             if state and state.read_at is not None:
                 continue
-            save_reading_state(session, "news", news_identity(item), read_at=now)
-            count += 1
+            identities.append(news_identity(item))
+    _bulk_mark_read(session, "news", identities, now)
     session.commit()
-    return {"marked": count}
+    return {"marked": len(identities)}
 
 
 @router.post("/news/{item_id}/introduction")
@@ -804,8 +820,7 @@ def mark_all_papers_read(
             .where(*conditions)
         )
     )
-    for rec_id in rec_ids:
-        save_reading_state(session, "papers", str(rec_id), read_at=now)
+    _bulk_mark_read(session, "papers", [str(rec_id) for rec_id in rec_ids], now)
     _sync_paper_notices_read(session, set(rec_ids), now)
     session.commit()
     return {"marked": len(rec_ids)}

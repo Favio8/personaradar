@@ -99,13 +99,15 @@ def _detail(
 
 @member_router.get("/{direction_id}/knowledge-entries")
 def member_list(
-    direction_id: int, session: Db, member: Member, offset: int = Query(0, ge=0)
+    direction_id: int, session: Db, member: Member, offset: int = Query(0, ge=0, le=1_000_000)
 ) -> dict[str, object]:
     return _list(session, direction_id, member.account_id, offset)
 
 
 @admin_router.get("/{direction_id}/knowledge-entries")
-def admin_list(direction_id: int, session: Db, offset: int = Query(0, ge=0)) -> dict[str, object]:
+def admin_list(
+    direction_id: int, session: Db, offset: int = Query(0, ge=0, le=1_000_000)
+) -> dict[str, object]:
     return _list(session, direction_id, None, offset)
 
 

@@ -247,6 +247,8 @@ def validate_context(
     for ref in payload.resource_refs:
         label = ""
         if ref.kind in {"paper", "recommendation"}:
+            from app.services.material_candidates import paper_readable
+
             try:
                 identity = int(ref.id)
             except ValueError as exc:
@@ -262,9 +264,8 @@ def validate_context(
                     if profile is None or profile.open_id != actor.open_id:
                         raise SupportError("bad_reference", "你无权关联该推荐记录", 404)
                 row = session.get(Paper, record.paper_id) if record is not None else None
-            if row is None:
+            if row is None or not paper_readable(session, row, actor.account_id):
                 raise SupportError("bad_reference", "关联论文或推荐不存在", 404)
-            # The member paper-discovery API exposes the shared paper catalogue.
             label = row.title
         elif ref.kind == "topic":
             principal = (

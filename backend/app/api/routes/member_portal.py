@@ -359,6 +359,7 @@ def update_member_news_feeds(
             reset_to_default=payload.reset_to_default,
         )
     except NewsFeedPrefError as exc:
+        session.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     session.commit()
     return result
@@ -626,7 +627,7 @@ def list_member_news(
     q: str | None = Query(default=None, max_length=200),
     date_from: datetime | None = None,
     date_to: datetime | None = None,
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=1_000_000),
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> dict[str, object]:
     profiles = _own_profiles(session, principal.open_id)
@@ -719,19 +720,21 @@ def list_member_news(
         if alternate_ids
         else []
     )
-    from app.services.material_candidates import news_readable
+    from app.services.material_candidates import readable_news_ids
 
+    all_news_items = [item for _, item, _, _ in rows] + [item for item, _ in alternate_rows]
+    readable_ids = readable_news_ids(session, all_news_items, principal.account_id)
     alternates = {
         item.id: _member_news_payload(item, feed)
         for item, feed in alternate_rows
         if not (item.raw or {}).get("withdrawn")
         and not (item.raw or {}).get("correction_pending")
-        and news_readable(session, item, principal.account_id)
+        and item.id in readable_ids
     }
     items = []
     for log, item, feed, chat_name in rows:
         news_payload = _member_news_payload(item, feed)
-        source_visible = news_readable(session, item, principal.account_id)
+        source_visible = item.id in readable_ids
         if not source_visible:
             news_payload.update(
                 title="原资料当前不可访问", summary="", summary_zh="", original_url=None
@@ -791,7 +794,7 @@ def list_recommendations(
     collection: CollectionFilter = "all",
     date_from: datetime | None = None,
     date_to: datetime | None = None,
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=1_000_000),
     page_size: int = Query(default=20, ge=1, le=100),
 ) -> dict[str, object]:
     empty_facets = {"all": 0, **{name: 0 for name in TIER_FILTERS}}
@@ -822,7 +825,8 @@ def list_recommendations(
     conditions: list[ColumnElement[bool]] = list(scope_conditions)
     if recommendation_id is not None:
         conditions.append(MemberRecommendation.id == recommendation_id)
-    desktop = get_settings().desktop_managed and get_settings().single_user_mode
+    settings = get_settings()
+    desktop = settings.desktop_managed and settings.single_user_mode
     delivery_date = delivery_date_expr(desktop)
     window_fallback = False
     window_date: str | None = None
@@ -831,7 +835,7 @@ def list_recommendations(
         window_start, window_end, window_fallback, window_date = resolve_recent_window(
             session,
             desktop=desktop,
-            timezone=get_settings().schedule_timezone,
+            timezone=settings.schedule_timezone,
             recent_days=recent_days,
             fallback_latest=True,
             scope_conditions=scope_conditions,
@@ -845,7 +849,7 @@ def list_recommendations(
         conditions.extend(
             recommendation_conditions(
                 desktop=desktop,
-                timezone=get_settings().schedule_timezone,
+                timezone=settings.schedule_timezone,
                 q=q,
                 recent_days=effective_recent_days,
                 exclude_recent_days=exclude_recent_days,
@@ -943,7 +947,7 @@ def list_recommendations(
             ).order_by(MemberFeedback.created_at.desc(), MemberFeedback.id.desc())
         ):
             selected = feedback_map.setdefault(int(paper_id), [])
-            if get_settings().single_user_mode and action in INTEREST_ACTIONS and any(
+            if settings.single_user_mode and action in INTEREST_ACTIONS and any(
                 value in INTEREST_ACTIONS for value in selected
             ):
                 continue
@@ -1046,7 +1050,7 @@ def submit_feedback(
         raise HTTPException(status_code=404, detail="Paper was not recommended to you")
 
     # Same code path as Feishu card feedback: same table, same profile learning.
-    result = handle_feedback(principal.open_id, payload.action, payload.paper_id)
+    result = handle_feedback(principal.open_id, payload.action, payload.paper_id, session=session)
     if not result.get("ok"):
         raise HTTPException(status_code=400, detail=str(result.get("message", "feedback failed")))
     return {"ok": True, "duplicate": bool(result.get("duplicate", False))}
@@ -1155,7 +1159,7 @@ def list_comment_history(
     mine_only: bool = False,
     sentiment: str | None = None,
     q: str | None = None,
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=1_000_000),
     page_size: int = Query(20, ge=1, le=100),
 ) -> dict[str, object]:
     """Aggregated comment feed across the requester's chats (group-shared,
@@ -1265,6 +1269,8 @@ def update_profile(
     if profile.open_id != principal.open_id:
         raise HTTPException(status_code=403, detail="Cannot edit another member's profile")
 
+    if payload.classic_enabled is not None:
+        profile.classic_enabled = payload.classic_enabled
     if payload.research_direction is not None:
         from app.services.research_directions import legacy_write_blocked
 
@@ -1289,4 +1295,5 @@ def update_profile(
         "research_direction": profile.research_direction,
         "keywords": list(profile.keywords or []),
         "negative_keywords": list(profile.negative_keywords or []),
+        "classic_enabled": profile.classic_enabled,
     }

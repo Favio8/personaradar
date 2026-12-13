@@ -43,6 +43,8 @@ _PROXY_DEFAULT_PORTS = {
 _MAX_ERROR_BODY_BYTES = 64 * 1024
 # RFC 2544 benchmarking range, commonly used by Clash/Mihomo fake-ip DNS.
 _FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+# RFC 6052 Well-Known Prefix for IPv4-embedded IPv6 (NAT64).
+_NAT64_NETWORK = ipaddress.ip_network("64:ff9b::/96")
 
 
 class UnsafeUrlError(ValueError):
@@ -128,6 +130,9 @@ def is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
         mapped = ip.ipv4_mapped
         if mapped is not None:
             return is_blocked_ip(mapped)
+        if ip in _NAT64_NETWORK:
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+            return is_blocked_ip(embedded)
         sixtofour = ip.sixtofour
         if sixtofour is not None:
             return is_blocked_ip(sixtofour)
@@ -148,12 +153,16 @@ def _host_is_blocked_name(host: str) -> bool:
 def safe_article_url(url: str) -> str | None:
     """Accept http(s) article links without credentials. Does not resolve DNS."""
     raw = (url or "").strip()
-    if not raw or any(ch.isspace() for ch in raw):
+    if (
+        not raw
+        or "\\" in raw
+        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw)
+    ):
         return None
     parsed = urlparse(raw)
     if parsed.scheme not in {"http", "https"}:
         return None
-    if parsed.username or parsed.password:
+    if parsed.username is not None or parsed.password is not None:
         return None
     host = parsed.hostname
     if not host:
@@ -163,7 +172,7 @@ def safe_article_url(url: str) -> str | None:
     literal = parse_ip_literal(host)
     if literal is not None and is_blocked_ip(literal):
         return None
-    return raw.replace("\\", "").replace("(", "%28").replace(")", "%29")
+    return raw.replace("(", "%28").replace(")", "%29")
 
 
 def _validate_public_http_base(
@@ -179,7 +188,7 @@ def _validate_public_http_base(
     parsed = urlparse(raw)
     if parsed.scheme not in {"http", "https"}:
         raise UnsafeUrlError("只允许 http 或 https 地址")
-    if parsed.username or parsed.password:
+    if parsed.username is not None or parsed.password is not None:
         raise UnsafeUrlError("不允许带用户名或密码的地址")
     host = parsed.hostname
     if not host:

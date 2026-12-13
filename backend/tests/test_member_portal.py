@@ -241,7 +241,7 @@ def test_feedback_delegates_to_shared_handler() -> None:
         )
     assert response.status_code == 200
     assert response.json() == {"ok": True, "duplicate": False}
-    handler.assert_called_once_with("ou_student", "interested", 101)
+    handler.assert_called_once_with("ou_student", "interested", 101, session=session)
 
 
 def test_feedback_rejects_unknown_action() -> None:
@@ -396,3 +396,27 @@ def test_news_list_returns_own_pushed_item() -> None:
     assert body["items"][0]["chat_name"] == "群A"
     assert body["items"][0]["score"] == 88
     assert body["items"][0]["reason"] == "与研究方向相关"
+
+
+def test_update_news_feeds_rejects_foreign_private_feed_with_400() -> None:
+    foreign_private = NewsFeed(
+        id=42,
+        name="Other Private Feed",
+        url="https://other.example/private.xml",
+        homepage=None,
+        source_kind="member_rss",
+        visibility="private",
+        owner_open_id="ou_other",
+        enabled=True,
+    )
+    session = portal_session(scalars_results=[[foreign_private]])
+    response = run_request(
+        session,
+        "PUT",
+        "/api/member/news-feeds",
+        json_body={"feeds": [{"feed_id": 42, "enabled": True}]},
+        headers=CSRF,
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "资讯源不存在"
+    assert not session.committed

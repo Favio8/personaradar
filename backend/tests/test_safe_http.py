@@ -52,6 +52,23 @@ def test_safe_article_url_rejects_javascript() -> None:
     assert safe_article_url("https://example.com/a(1)") == "https://example.com/a%281%29"
 
 
+def test_safe_article_url_rejects_backslashes_controls_and_empty_credentials() -> None:
+    for bad in (
+        r"https://example.com\@127.0.0.1/secret",
+        r"https://example.com\path",
+        "https://example.com/a\x00b",
+        "https://example.com/a\x1fb",
+        "https://example.com/a\x7fb",
+        "http://:@example.com/path",
+        "https://user:@example.com/path",
+        "https://:pass@example.com/path",
+    ):
+        assert safe_article_url(bad) is None, f"expected None for {bad!r}"
+
+    with pytest.raises(UnsafeUrlError):
+        assert_public_http_url("http://:@example.com/path", resolve=False)
+
+
 def test_dns_to_loopback_is_blocked(monkeypatch: Any) -> None:
     monkeypatch.setattr(
         "app.services.safe_http.socket.getaddrinfo",
@@ -401,3 +418,25 @@ def test_assert_public_peer_reports_closed_socket_clearly() -> None:
     resp = httpx.Response(201, request=req, extensions={"network_stream": _ClosedStream()})
     with pytest.raises(ClosedConnectionPeerError, match="closed"):
         assert_public_peer(resp, trust_env=True)
+
+
+def test_blocks_ipv6_nat64_embedded_private_and_loopback_ips() -> None:
+    import ipaddress
+
+    from app.services.safe_http import is_blocked_ip
+
+    for blocked_ip in (
+        "64:ff9b::127.0.0.1",
+        "64:ff9b::169.254.169.254",
+        "64:ff9b::10.0.0.1",
+        "64:ff9b::192.168.1.1",
+    ):
+        assert is_blocked_ip(ipaddress.ip_address(blocked_ip)) is True
+        with pytest.raises(UnsafeUrlError):
+            assert_public_http_url(f"http://[{blocked_ip}]/latest/meta-data/", resolve=False)
+
+    assert is_blocked_ip(ipaddress.ip_address("64:ff9b::8.8.8.8")) is False
+    assert (
+        assert_public_http_url("https://[64:ff9b::8.8.8.8]/feed.xml", resolve=False)
+        == "https://[64:ff9b::8.8.8.8]/feed.xml"
+    )
