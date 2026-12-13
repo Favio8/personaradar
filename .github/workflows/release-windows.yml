@@ -132,8 +132,14 @@ jobs:
           if (-not (Test-Path (Join-Path $runtimeDir "supervisor.py"))) {
             throw "Installed runtime missing supervisor.py under $runtimeDir"
           }
-          python desktop/distribution/verify_install.py $runtimeDir --workspace $smokeWorkspace
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -X utf8 desktop/distribution/verify_install.py $runtimeDir --workspace $smokeWorkspace
+          if ($LASTEXITCODE -ne 0) {
+            Get-ChildItem (Join-Path $smokeWorkspace "logs") -ErrorAction SilentlyContinue | ForEach-Object {
+              Write-Host "=== $($_.Name) ==="
+              Get-Content $_.FullName -Tail 80 -Encoding utf8 -ErrorAction SilentlyContinue
+            }
+            exit $LASTEXITCODE
+          }
 
       - name: Sign checksum manifest
         shell: pwsh
