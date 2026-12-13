@@ -2,6 +2,18 @@
 
 All notable changes to **PersonaRadar** are documented in this file.
 
+## [0.2.50] - 2026-12-13
+
+### 安全与可靠性加固
+- **安全边界全面收紧**：修复 Zotero WebDAV 测试接口变更地址时复用旧密码的外泄风险，强化建连前 DNS 校验、fail-closed 对端校验与响应体上限；修复多用户私密 RSS 订阅源越权（IDOR）；为 Tauri 桌面端与 Nginx 补齐严格 CSP 及安全响应头，移除未使用 `opener:default` 能力并增加主窗口/托盘命令级鉴权，全量净化前端外链与阅读笔记 `<iframe>` 沙箱；单人模式新增写请求 CSRF 防护并收敛生产 CORS；登出即时吊销 JWT、增加可信代理 `TRUSTED_PROXIES` 与账号维度限流，阻断 `safe_article_url` 反斜杠绕过与 IPv6 NAT64 SSRF。
+- **AI 智能体、画像学习与扫描状态机修复**：修复单次「不相关」负反馈将宽泛关键词变成全局硬黑名单的问题，区分显式硬排除与软推断负向偏好；修复画像每日衰减在 `<= 0.24` 进入数学不动点永不淘汰的缺陷，并为 `profile_data` 并发写入补齐 `FOR UPDATE` 行锁；修复 LLM 未闭合 `<think>` 解析、嵌套 JSON 滑落与数字子串核验绕过；为 `direction_papers` 补全 `PDFIUM_LOCK` 防 C 层线程崩溃；修复 8 小时检索计划缓存 JSONB 路径错误、崩溃扫描锁 Token 不匹配与定时重准备 `DigestMetrics` 唯一冲突；重构 `RedisSemaphore` 去除阻塞 `KEYS` 并补齐主备模型熔断恢复与 PDF 旋转页/退化裁剪修复。
+- **Zotero、外部源与后台任务稳定性**：修复 Zotero PDF 上传失败清理后确定性附件 Key 被 `412` 墓碑锁死的问题，并支持超百页/扫描版 PDF 原文件直传兜底；修复旧式 arXiv ID 冲突与 DOI 跨源去重、原子 Lua 限流器 TTL、`news_rss` 重试码与 AIHOT 重定向绕过、手动刷新资讯 `force=True` 被冷却忽略、飞书客户端超时与重复推卡，以及夜间队列并发锁、Chord 异常清锁与连接池嵌套自死锁；新增 Alembic 迁移 `7c9e4a1f2b3d` 修复 `paper_comments.chat_id` 矛盾外键。
+
+### 桌面端、前端与部署改进
+- **前端性能与状态一致性**：新增 Zotero 回执批量查询接口彻底消除 `olderExports` 最高 100 路 N+1 轮询风暴；桌面通知跳转改为 SPA 无刷新路由并移除设置页 `destroyOnHidden`，不再丢失未保存草稿；修复摘要翻译竞态、笔记重生成并发互斥、Zotero 超时退避与幂等键复用、离开守卫与跨时区/隔夜日期同步，并移除已废弃的「首页论文保留天数」过时控件。
+- **Windows 桌面运行时与安装包**：安装包改用 Unicode 原生解压 + ASCII 归档文件名彻底兼容英文与非 CJK Windows 系统；修复 `pg_ctl stop` 忽略退出码导致 Postgres 强杀、后台服务崩溃无自愈、`restart_workspace` 假重启、内置 Ollama 端口竞态、WebView2 `0.0.0.0` 误判与无提示静默退出；更新器改用内存 `-EncodedCommand` 执行并修复 `app.previous` 误拉旧版。
+- **Docker 与 CI/CD 门禁**：补齐 `backend/Dockerfile` 缺失上传目录权限，切换前端容器为 `nginx-unprivileged`（8080）并统一 Node 22；`docker-compose.yml` 拆分 `DB_BIND_HOST` 并启用 Redis 密码鉴权；CI 新增 `--features standalone` 测试，Release 流水线隔离签名密钥并在发布前执行静默安装与 `verify_install.py` 烟测门禁。
+
 ## [0.2.49] - 2026-12-12
 
 ### 新增与改进
