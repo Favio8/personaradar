@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeftOutlined, BellOutlined, CloudDownloadOutlined, ExperimentOutlined, ExportOutlined, FolderOpenOutlined, PoweroffOutlined, RadarChartOutlined } from '@ant-design/icons'
 import { Alert, Button } from 'antd'
 import { useMutation, useQuery } from '@tanstack/react-query'
@@ -51,7 +51,7 @@ export default function TrayPanel() {
   })
   const zotero = useQuery({
     queryKey: ['tray-zotero'], queryFn: () => api<ZoteroStatusResponse>('/api/member/zotero/status'),
-    enabled: active, retry: false, refetchInterval: 60_000,
+    enabled: active, retry: false, staleTime: 0, refetchInterval: 60_000,
   })
   const inbox = useQuery({
     queryKey: ['tray-delivery-notices'], queryFn: () => api<DeliveryInboxState>(noticeEndpoint),
@@ -61,9 +61,20 @@ export default function TrayPanel() {
     mutationFn: trayAction,
     onSuccess: (_, command) => { if (command === 'scan') void scan.refetch() },
   })
+  const refetchRef = useRef({ runtime: runtime.refetch, scan: scan.refetch, zotero: zotero.refetch, ready })
+  useEffect(() => {
+    refetchRef.current = { runtime: runtime.refetch, scan: scan.refetch, zotero: zotero.refetch, ready }
+  })
 
   useEffect(() => {
-    const focus = () => setFocused(true)
+    const focus = () => {
+      setFocused(true)
+      void refetchRef.current.runtime()
+      if (refetchRef.current.ready) {
+        void refetchRef.current.scan()
+        void refetchRef.current.zotero()
+      }
+    }
     const blur = () => { setFocused(false); setUpdates(false) }
     const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') void trayAction('hide').catch(() => undefined) }
     window.addEventListener('focus', focus)

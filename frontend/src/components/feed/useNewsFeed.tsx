@@ -41,7 +41,8 @@ export function useNewsFeed({ enabled = true }: { enabled?: boolean } = {}) {
     },
     getNextPageParam: (last, pages) => last.has_more ? pages.length + 1 : undefined,
     placeholderData: keepPreviousData,
-    refetchInterval: 20_000,
+    refetchInterval: q => (q.state.data?.pages.length ?? 0) > 1 ? false : 20_000,
+    refetchIntervalInBackground: false,
   })
   const linkedStory = useQuery({
     queryKey: [...newsKey, linked],
@@ -50,23 +51,29 @@ export function useNewsFeed({ enabled = true }: { enabled?: boolean } = {}) {
     retry: false,
   })
 
-  const patch = (id: number, change: Partial<Story>) => {
-    client.setQueryData<InfiniteData<NewsPage>>(listKey, old => old && {
-      ...old, pages: old.pages.map(page => ({ ...page, items: page.items.map(item => item.id === id ? { ...item, ...change } : item) })),
-    })
-    if (linked > 0) {
-      client.setQueryData<NewsPage>([...newsKey, linked], old => old && {
+  const patch = (id: number, change: Partial<Story>, targetLinked?: number) => {
+    client.setQueriesData<InfiniteData<NewsPage>>(
+      { queryKey: [...newsKey, 'compact'] },
+      old => old && Array.isArray(old.pages)
+        ? { ...old, pages: old.pages.map(page => ({ ...page, items: page.items.map(item => item.id === id ? { ...item, ...change } : item) })) }
+        : old,
+    )
+    const linkedId = targetLinked ?? linked
+    if (linkedId > 0) {
+      client.setQueryData<NewsPage>([...newsKey, linkedId], old => old && {
         ...old, items: old.items.map(item => item.id === id ? { ...item, ...change } : item),
       })
     }
   }
   const reading = useMutation({
-    mutationFn: ({ id, read, feedback }: { id: number; read?: boolean; feedback?: 'interested' | 'hidden' | 'clear'; quiet?: boolean }) =>
+    mutationFn: ({ id, read, feedback }: {
+      id: number; read?: boolean; feedback?: 'interested' | 'hidden' | 'clear'; quiet?: boolean; linkedId?: number
+    }) =>
       api(`${root}/news/${id}/reading`, { method: 'PUT', body: JSON.stringify({ read, feedback }) }),
     onSuccess: (_, variables) => {
-      if (variables.read !== undefined) patch(variables.id, { read_at: variables.read ? new Date().toISOString() : null })
+      if (variables.read !== undefined) patch(variables.id, { read_at: variables.read ? new Date().toISOString() : null }, variables.linkedId)
       if (variables.feedback !== undefined) {
-        patch(variables.id, { feedback: variables.feedback === 'clear' ? null : variables.feedback })
+        patch(variables.id, { feedback: variables.feedback === 'clear' ? null : variables.feedback }, variables.linkedId)
         if (variables.feedback === 'interested') void message.success('已标记为感兴趣，可在「感兴趣」查看')
         else if (variables.feedback === 'hidden') void message.success('已隐藏这条资讯，可在「主题与日期归档」的历史中恢复')
         else void message.success('已更新标记')
@@ -118,10 +125,10 @@ export function useNewsFeed({ enabled = true }: { enabled?: boolean } = {}) {
     setQuery: (value: string) => setQueryValue(value.trim()),
     hasUnread: items.some(item => !item.read_at),
     markAllRead, refresh, topic, reading,
-    markRead: (item: Story) => { if (!item.read_at) reading.mutate({ id: item.id, read: true, quiet: true }) },
-    toggleRead: (item: Story) => reading.mutate({ id: item.id, read: !item.read_at }),
+    markRead: (item: Story) => { if (!item.read_at) reading.mutate({ id: item.id, read: true, quiet: true, linkedId: linked }) },
+    toggleRead: (item: Story) => reading.mutate({ id: item.id, read: !item.read_at, linkedId: linked }),
     toggleFeedback: (item: Story, feedback: 'interested' | 'hidden') =>
-      reading.mutate({ id: item.id, feedback: item.feedback === feedback ? 'clear' : feedback }),
+      reading.mutate({ id: item.id, feedback: item.feedback === feedback ? 'clear' : feedback, linkedId: linked }),
     topicState: (label: string) => topicRuleFor(label, rules),
   }
 }

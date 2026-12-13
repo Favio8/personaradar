@@ -39,14 +39,38 @@ export function zoteroReasonText(reasonCode: string | null | undefined, fallback
   return (reasonCode && reasons[reasonCode]) || fallback || reasonCode || null
 }
 
-export function zoteroExportStatusMeta(status: ZoteroExportStatus) {
-  return {
-    queued: { label: '排队中', color: 'processing', active: true },
-    running: { label: '写入中', color: 'processing', active: true },
-    succeeded: { label: '已入库', color: 'success', active: false },
-    partial: { label: '部分成功（待补笔记）', color: 'warning', active: false },
-    failed: { label: '入库失败', color: 'error', active: false },
-  }[status]
+const EXPORT_STATUS_META: Record<ZoteroExportStatus, { label: string; color: string; active: boolean }> = {
+  queued: { label: '排队中', color: 'processing', active: true },
+  running: { label: '写入中', color: 'processing', active: true },
+  succeeded: { label: '已入库', color: 'success', active: false },
+  partial: { label: '部分成功（待补笔记）', color: 'warning', active: false },
+  failed: { label: '入库失败', color: 'error', active: false },
+}
+
+export function zoteroExportStatusMeta(status: ZoteroExportStatus | string) {
+  return EXPORT_STATUS_META[status as ZoteroExportStatus] ?? {
+    label: status ? `状态未知（${status}）` : '状态未知',
+    color: 'default',
+    active: false,
+  }
+}
+
+export const ZOTERO_EXPORT_STALE_MS = 10 * 60 * 1000
+
+export function isZoteroExportStale(
+  receipt: Pick<ZoteroExportReceipt, 'status' | 'created_at'>,
+  now: number = Date.now(),
+): boolean {
+  if (!zoteroExportStatusMeta(receipt.status).active) return false
+  const created = Date.parse(receipt.created_at)
+  return Number.isFinite(created) && now - created > ZOTERO_EXPORT_STALE_MS
+}
+
+export function isZoteroExportActive(
+  receipt: Pick<ZoteroExportReceipt, 'status' | 'created_at'>,
+  now: number = Date.now(),
+): boolean {
+  return zoteroExportStatusMeta(receipt.status).active && !isZoteroExportStale(receipt, now)
 }
 
 export function buildZoteroExportInit(collectionKey: string | undefined, idempotencyKey: string, recommendationId?: number): RequestInit {
@@ -79,6 +103,7 @@ export async function refreshZoteroCollections(): Promise<ZoteroCollectionsRespo
 async function fetchZoteroCollections(forceRefresh: boolean): Promise<ZoteroCollectionsResponse> {
   const url = '/api/member/zotero/collections'
   const first = await api<ZoteroCollectionsResponse>(forceRefresh ? `${url}?refresh=true` : url)
+  if (!first.can_read || first.page_size <= 0) return first
   const items = [...first.items]
   for (let page = 2; page <= Math.ceil(first.total / first.page_size); page++) {
     const next = await api<ZoteroCollectionsResponse>(`${url}?page=${page}`)

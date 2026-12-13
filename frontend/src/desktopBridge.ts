@@ -45,7 +45,7 @@ export function serviceWaitText(runtime: RuntimeStatus | undefined, service: Des
 
 export async function readRuntimeStatus(): Promise<RuntimeStatus> {
   if (!window.__TAURI_INTERNALS__) return { phase: 'external' }
-  const status = await window.__TAURI_INTERNALS__.invoke<RuntimeStatus>('desktop_runtime')
+  const status = await invokeDesktop<RuntimeStatus>('desktop_runtime')
   if (status.phase === 'ready') managedApiBase = status.base ?? ''
   return status
 }
@@ -58,14 +58,16 @@ export function canOpenWorkspaceLogs(): boolean {
 
 /** Opens the desktop workspace log folder; the shell owns the path, so none is passed from the UI. */
 export async function openWorkspaceLogs(): Promise<void> {
-  if (!window.__TAURI_INTERNALS__) throw new Error('桌面 IPC 未就绪')
-  await window.__TAURI_INTERNALS__.invoke('open_workspace_logs')
+  await invokeDesktop<void>('open_workspace_logs')
 }
 
 export async function probeLocalServices(): Promise<LocalServicesStatus | null> {
   if (!isTauriDesktop()) return null
-  if (!window.__TAURI_INTERNALS__) throw new Error('桌面 IPC 未就绪')
-  return window.__TAURI_INTERNALS__.invoke('probe_local_services', { backendUrl: resolveApiUrl('') })
+  return invokeDesktop<LocalServicesStatus>('probe_local_services', { backendUrl: resolveApiUrl('') })
+}
+
+export function restartWorkspace(): Promise<void> {
+  return invokeDesktop<void>('restart_workspace')
 }
 
 export interface DesktopUpdate {
@@ -103,9 +105,13 @@ async function invokeDesktop<T>(operation: string, args?: Record<string, unknown
   const bridge = window.__TAURI_INTERNALS__
   if (!bridge) throw new Error('桌面 IPC 未就绪')
   try {
-    return await bridge.invoke<T>(operation, args)
+    return await (args === undefined ? bridge.invoke<T>(operation) : bridge.invoke<T>(operation, args))
   } catch (error) {
-    throw error instanceof Error ? error : new Error(String(error))
+    if (error instanceof Error) {
+      throw error.message.trim() ? error : new Error('桌面命令执行失败')
+    }
+    const text = typeof error === 'string' ? error.trim() : String(error ?? '').trim()
+    throw new Error(text || '桌面命令执行失败')
   }
 }
 

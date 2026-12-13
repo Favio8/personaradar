@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Card, Checkbox, Empty, Input, Pagination, Select, Space, Tag, Typography } from 'antd'
 import { api, queryString } from '../api'
 import { PageTitle, RefreshButton } from '../components/Common'
+import { safeHttpUrl } from '../components/safeUrl'
 import { sentimentTags } from '../components/sentimentTags'
 import type { CommentHistoryItem, PageResult, PortalMe } from '../types'
 
@@ -93,9 +94,16 @@ export default function PortalCommentsPage() {
               <Typography.Paragraph style={{ margin: '8px 0 4px' }}>
                 {item.content}
               </Typography.Paragraph>
-              <Typography.Link href={item.paper_url} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
-                {item.paper_title}
-              </Typography.Link>
+              {(() => {
+                const safeUrl = safeHttpUrl(item.paper_url)
+                return safeUrl ? (
+                  <Typography.Link href={safeUrl} target="_blank" rel="noopener noreferrer" style={{ fontSize: 12 }}>
+                    {item.paper_title}
+                  </Typography.Link>
+                ) : (
+                  <Typography.Text style={{ fontSize: 12 }}>{item.paper_title}</Typography.Text>
+                )
+              })()}
             </Card>
           )
         })

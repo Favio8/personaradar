@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { Alert, App, Button, Modal, Space, Spin, TreeSelect, Typography } from 'antd'
@@ -48,10 +48,18 @@ export default function ZoteroSaveModal({ target, onClose }: { target: ZoteroTar
       void client.invalidateQueries({ queryKey: ['zotero-settings'] })
     },
   })
+  const exportRequest = useRef<{ signature: string; key: string } | null>(null)
   const store = useMutation({
-    mutationFn: (key: string) => api<ZoteroExportReceipt>(`/api/member/papers/${target.paperId}/zotero`,
-      buildZoteroExportInit(key, newRequestKey(), target.recommendationId)),
+    mutationFn: (key: string) => {
+      const signature = `${target.paperId}:${key}`
+      if (exportRequest.current?.signature !== signature) {
+        exportRequest.current = { signature, key: newRequestKey() }
+      }
+      return api<ZoteroExportReceipt>(`/api/member/papers/${target.paperId}/zotero`,
+        buildZoteroExportInit(key, exportRequest.current.key, target.recommendationId))
+    },
     onSuccess: saved => {
+      exportRequest.current = null
       client.setQueryData<{ items: ZoteroExportReceipt[] }>(['zotero-exports'], old => ({
         items: [saved, ...(old?.items ?? []).filter(item => item.export_id !== saved.export_id)],
       }))

@@ -19,6 +19,7 @@ import {
 import { api } from '../api'
 import { PageTitle, RefreshButton } from '../components/Common'
 import { AddPaperToDirectionModal, PaperReviewDrawer } from '../components/PaperInsight'
+import { safeHttpUrl } from '../components/safeUrl'
 import type { PageResult } from '../types'
 
 interface Bookmark {
@@ -159,12 +160,19 @@ export default function PortalLibraryPage() {
             <List
               dataSource={bookmarks.data?.items ?? []}
               locale={{ emptyText: <Empty description="还没有收藏的论文" /> }}
-              renderItem={(item) => (
+              renderItem={(item) => {
+                const paperUrl = safeHttpUrl(item.url)
+                const pdfUrl = safeHttpUrl(item.pdf_url)
+                return (
                 <Card key={item.paper_id} style={{ marginBottom: 12 }}>
                   <Space orientation="vertical" style={{ width: '100%' }} size={8}>
-                    <Typography.Link strong href={item.url} target="_blank">
-                      {item.title}
-                    </Typography.Link>
+                    {paperUrl ? (
+                      <Typography.Link strong href={paperUrl} target="_blank" rel="noopener noreferrer">
+                        {item.title}
+                      </Typography.Link>
+                    ) : (
+                      <Typography.Text strong>{item.title}</Typography.Text>
+                    )}
                     <Typography.Text type="secondary">
                       {item.authors.slice(0, 6).join(', ')} {item.venue && ` · ${item.venue}`} ·
                       收藏于 {new Date(item.saved_at).toLocaleString('zh-CN')}
@@ -182,8 +190,8 @@ export default function PortalLibraryPage() {
                       <Button size="small" onClick={() => setReviewPaper(item.paper_id)}>
                         质量与可复现性
                       </Button>
-                      {item.pdf_url && (
-                        <Button size="small" href={item.pdf_url} target="_blank">
+                      {pdfUrl && (
+                        <Button size="small" href={pdfUrl} target="_blank" rel="noopener noreferrer">
                           PDF
                         </Button>
                       )}
@@ -197,7 +205,8 @@ export default function PortalLibraryPage() {
                     </Space>
                   </Space>
                 </Card>
-              )}
+                )
+              }}
             />
           )}
           {tab === 'feedback' && (

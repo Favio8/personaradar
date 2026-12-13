@@ -42,7 +42,13 @@ import './feedLayouts.css'
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 const commandKey = isMac ? '⌘K' : 'Ctrl K'
-const today = () => new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' })
+const today = (timezone?: string) => {
+  try {
+    return new Date().toLocaleDateString('zh-CN', { timeZone: timezone || undefined, month: 'long', day: 'numeric', weekday: 'short' })
+  } catch {
+    return new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' })
+  }
+}
 
 function scoreTone(item: PortalRecommendation): string {
   if (item.decision?.downgrade_reason) return 'warn'
@@ -105,8 +111,8 @@ function RowShell({ id, selected, read, dismissed, onSelect, onMove, children }:
 }
 
 /** Groups consecutive rows under 今天 / 昨天 / date headings. */
-function DayGroups<T extends { id: number }>({ items, dateOf, render }: { items: T[]; dateOf: (item: T) => string; render: (item: T) => ReactNode }) {
-  const labels = items.map(item => dayLabel(dateOf(item)))
+function DayGroups<T extends { id: number }>({ items, dateOf, timezone, render }: { items: T[]; dateOf: (item: T) => string; timezone?: string; render: (item: T) => ReactNode }) {
+  const labels = items.map(item => dayLabel(dateOf(item), timezone))
   return <>{items.map((item, index) => {
     const label = labels[index]
     const head = index === 0 || label !== labels[index - 1]
@@ -221,10 +227,10 @@ function PaperDock({ item, feed }: { item: PortalRecommendation; feed: Recommend
     && feed.feedback.variables?.action === action
   return <div className="fc-dock">
     <Button icon={liked ? <HeartFilled /> : <HeartOutlined />} aria-pressed={liked} data-active={liked || undefined}
-      loading={pending('interested')} onClick={() => feed.sendFeedback(item, 'interested')}>
+      loading={pending('interested')} disabled={feed.feedback.isPending && !pending('interested')} onClick={() => feed.sendFeedback(item, 'interested')}>
       {liked ? '已喜欢' : '喜欢'}<kbd>L</kbd></Button>
     <Button icon={<CloseOutlined />} aria-pressed={dismissed} data-active={dismissed || undefined}
-      loading={pending('not_relevant')} onClick={() => feed.sendFeedback(item, 'not_relevant')}>
+      loading={pending('not_relevant')} disabled={feed.feedback.isPending && !pending('not_relevant')} onClick={() => feed.sendFeedback(item, 'not_relevant')}>
       不感兴趣<kbd>X</kbd></Button>
     <span className="fc-spacer" />
     {evidenceOf(item).mustRead && <Button icon={<ReadOutlined />} onClick={() => feed.openReading(item, 'note')}>阅读笔记<kbd>N</kbd></Button>}
@@ -275,14 +281,15 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
   mode: 'today' | 'history'; feed: RecommendationFeed; chrome: FeedChrome; paused: boolean; openPalette: () => void
 }) {
   const items = feed.items
+  const stale = feed.list.isPlaceholderData
   // A paper is marked read when the reader picks it (click, Enter, J/K), matching NewsApp.
   const { selected, index, select, move } = useSelection(items, item => feed.markRead(item))
   useShortcuts(!paused && !feed.overlayOpen && Boolean(selected), {
     j: () => move(1), k: () => move(-1),
-    l: () => selected && feed.sendFeedback(selected, 'interested'),
-    x: () => { if (selected) { feed.sendFeedback(selected, 'not_relevant'); move(1) } },
-    z: () => selected && feed.openZotero(selected),
-    n: selected && evidenceOf(selected).mustRead ? () => feed.openReading(selected, 'note') : undefined,
+    l: !stale ? () => selected && feed.sendFeedback(selected, 'interested') : undefined,
+    x: !stale ? () => { if (selected && !feed.feedback.isPending) { feed.sendFeedback(selected, 'not_relevant'); move(1) } } : undefined,
+    z: !stale ? () => selected && feed.openZotero(selected) : undefined,
+    n: !stale && selected && evidenceOf(selected).mustRead ? () => feed.openReading(selected, 'note') : undefined,
   })
   const collections = collectionOptions(feed)
   const unreadEmpty = chrome.managed && feed.readState === 'unread' && !feed.hasScopedFilter
@@ -297,7 +304,7 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
     <section className="fc-list" aria-label="推荐列表">
       <header className="fc-lh">
         <div className="fc-lh-top"><h2>{mode === 'today' ? '今日推送' : '推送历史'}</h2>
-          {mode === 'today' ? <span>{today()}</span> : <HistoryFilters feed={feed} chrome={chrome} />}</div>
+          {mode === 'today' ? <span>{today(chrome.timezone)}</span> : <HistoryFilters feed={feed} chrome={chrome} />}</div>
         {mode === 'today' && <ScanLineRow chrome={chrome} />}
         {mode === 'today' && chrome.scanLine?.running && <div className="fc-progress" role="progressbar" aria-label="扫描进度"
           aria-valuenow={chrome.scanLine.progress} data-indeterminate={chrome.scanLine.progress === undefined || undefined}
@@ -351,8 +358,8 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
             {feed.hasScopedFilter && <Button size="small" onClick={() => { feed.setCollection('all'); feed.setQuery(''); feed.setDirection(); feed.setRange(null) }}>清除筛选</Button>}
             {mode === 'today' && !feed.focused && !unreadEmpty && !feed.hasScopedFilter && <Link to="/search">前往主题检索</Link>}
           </Empty></div>
-          : <ul className="fc-rows" role="listbox" aria-label="推荐论文">
-            <DayGroups items={items} dateOf={item => item.pushed_at ?? item.recommended_at} render={item =>
+          : <ul className="fc-rows" role="listbox" aria-label="推荐论文" data-loading={stale || undefined} aria-busy={stale || undefined}>
+            <DayGroups items={items} dateOf={item => item.pushed_at ?? item.recommended_at} timezone={chrome.timezone} render={item =>
               <PaperRow item={item} selected={item.id === selected?.id} managed={chrome.managed} feed={feed}
                 onSelect={() => select(item, true)} onMove={move} />} />
           </ul>}
@@ -386,7 +393,7 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
         </>}
         {chrome.inbox}
       </div>
-      <div className="fc-rbody" key={selected?.id ?? 'empty'}>
+      <div className="fc-rbody" key={selected?.id ?? 'empty'} data-loading={stale || undefined} aria-busy={stale || undefined}>
         <div className="fc-wrap">
           {chrome.notices}
           {mode === 'today' && chrome.scanBar}
@@ -439,25 +446,41 @@ function TopicMenu({ item, news }: { item: Story; news: NewsFeed }) {
 }
 function NewsApp({ news, chrome, paused }: { news: NewsFeed; chrome: FeedChrome; paused: boolean }) {
   const items = news.items
+  const stale = news.list.isPlaceholderData
   // A story is marked read when the reader picks it (click, Enter, J/K), never just by being first in the list.
   const { selected: listed, index, select, move } = useSelection(items, story => { news.clearLink(); news.markRead(story) })
   // An inbox link (?news=) shows its story until the reader picks another one.
   const selected = news.linkedItem ?? listed
+  const linkedIndex = news.linkedItem ? items.findIndex(item => item.id === selected?.id) : index
+  const moveNews = (step: number) => {
+    if (items.length === 0) {
+      if (news.linkedItem) news.clearLink()
+      return
+    }
+    if (news.linkedItem) {
+      const nextIndex = linkedIndex >= 0
+        ? Math.min(items.length - 1, Math.max(0, linkedIndex + step))
+        : (step > 0 ? 0 : items.length - 1)
+      select(items[nextIndex])
+      return
+    }
+    move(step)
+  }
   const [searchDraft, setSearchDraft] = useState<{ base: string; value: string }>(() => ({ base: news.query, value: news.query }))
   const search = searchDraft.base === news.query ? searchDraft.value : news.query
   const setSearch = (value: string) => setSearchDraft({ base: news.query, value })
   const [manager, setManager] = useState(false)
   const url = selected ? safeHttpUrl(selected.url) : undefined
   useShortcuts(!paused && !manager && Boolean(selected), {
-    j: () => move(1), k: () => move(-1),
-    l: () => selected && news.toggleFeedback(selected, 'interested'),
-    x: () => { if (selected) { news.toggleFeedback(selected, 'hidden'); move(1) } },
+    j: () => moveNews(1), k: () => moveNews(-1),
+    l: !stale ? () => selected && news.toggleFeedback(selected, 'interested') : undefined,
+    x: !stale ? () => { if (selected) { news.toggleFeedback(selected, 'hidden'); moveNews(1) } } : undefined,
     o: selected && url ? () => { news.markRead(selected); window.open(url, '_blank', 'noopener') } : undefined,
   })
   return <div className="fc-app">
     <section className="fc-list" aria-label="资讯列表">
       <header className="fc-lh">
-        <div className="fc-lh-top"><h2>研究资讯</h2><span>{today()}</span></div>
+        <div className="fc-lh-top"><h2>研究资讯</h2><span>{today(chrome.timezone)}</span></div>
         <div className="fc-lh-scan">
           <span className="feed-muted">AIHOT · AI 日报 · 自定义 RSS</span>
           <button type="button" className="fc-textbtn" onClick={() => news.refresh.mutate()}
@@ -484,9 +507,9 @@ function NewsApp({ news, chrome, paused }: { news: NewsFeed; chrome: FeedChrome;
             {news.view !== 'latest' && <Button size="small" onClick={() => news.setView('latest')}>查看全部最新</Button>}
             <Button size="small" onClick={() => { news.clearLink(); setManager(true) }}>按日期查看历史</Button>
           </Empty></div>
-          : <ul className="fc-rows" role="listbox" aria-label="资讯">
-            <DayGroups items={items} dateOf={item => item.published_at} render={item =>
-              <NewsRow item={item} selected={item.id === selected?.id} onSelect={() => select(item, true)} onMove={move} />} />
+          : <ul className="fc-rows" role="listbox" aria-label="资讯" data-loading={stale || undefined} aria-busy={stale || undefined}>
+            <DayGroups items={items} dateOf={item => item.published_at} timezone={chrome.timezone} render={item =>
+              <NewsRow item={item} selected={item.id === selected?.id} onSelect={() => select(item, true)} onMove={moveNews} />} />
           </ul>}
         {items.length > 0 && <div className="fc-list-foot">
           <span className="feed-muted">共 {items.length}{news.list.hasNextPage ? '+' : ''} 条</span>
@@ -499,14 +522,14 @@ function NewsApp({ news, chrome, paused }: { news: NewsFeed; chrome: FeedChrome;
     </section>
     <main className="fc-reader">
       <div className="fc-rbar">
-        {selected && !news.linkedItem ? <><span>{index + 1} / {items.length}</span>
+        {selected && linkedIndex >= 0 ? <><span>{linkedIndex + 1} / {items.length}</span>
           <span className="fc-keys" aria-hidden="true"><kbd>J</kbd><kbd>K</kbd> 切换</span></> : <span />}
         <span className="fc-spacer" />
         {selected && <button type="button" className="fc-tool" onClick={() => news.toggleRead(selected)}>{selected.read_at ? '标为未读' : '标为已读'}</button>}
         <Link className="fc-tool" to="/settings?tab=delivery">订阅源</Link>
         {chrome.inbox}
       </div>
-      <div className="fc-rbody" key={selected?.id ?? 'empty'}>
+      <div className="fc-rbody" key={selected?.id ?? 'empty'} data-loading={stale || undefined} aria-busy={stale || undefined}>
         <div className="fc-wrap">
           {chrome.notices}
           {news.linkedFailed && <Alert type="warning" title="无法打开这条资讯" closable onClose={news.clearLink} />}
@@ -590,9 +613,9 @@ function CommandPalette({ open, onClose, chrome, feed, news }: {
 
 /** Layout A: compact list and a reading pane for today's papers, the delivery history and the news. */
 export default function ClarityFeed({ chrome, feedOptions }: { chrome: FeedChrome; feedOptions: FeedOptions }) {
-  const today = useRecommendationFeed({ ...feedOptions, todayOnly: chrome.managed, enabled: chrome.tab === 'papers' })
+  const today = useRecommendationFeed({ ...feedOptions, todayOnly: chrome.managed, enabled: chrome.tab === 'papers', timezone: chrome.timezone })
   const history = useRecommendationFeed({
-    defaultReadState: 'all', enabled: chrome.managed && chrome.tab === 'history',
+    defaultReadState: 'all', enabled: chrome.managed && chrome.tab === 'history', timezone: chrome.timezone,
   })
   const news = useNewsFeed({ enabled: chrome.managed && chrome.tab === 'news' })
   const feed = chrome.tab === 'history' ? history : today

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { DisclosureChevron } from '../components/DisclosureChevron'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Alert,
   Button,
@@ -59,7 +59,7 @@ import {
   visualReviewStageLabel,
 } from '../components/paperDecisionDisplay'
 import { noticeKey } from '../components/deliveryHelpers'
-import { buildZoteroExportInit, latestExportByPaper, loadZoteroCollections, zoteroCollectionTree, zoteroExportStatusMeta, zoteroReasonText } from '../components/zoteroDisplay'
+import { buildZoteroExportInit, isZoteroExportActive, isZoteroExportStale, latestExportByPaper, loadZoteroCollections, refreshZoteroCollections, zoteroCollectionTree, zoteroExportStatusMeta, zoteroReasonText } from '../components/zoteroDisplay'
 import { newRequestKey } from '../requestKey'
 import { formatIsoDayLabel } from '../components/feed/feedModel'
 import type { CollectionFilter } from '../components/feed/useRecommendationFeed'
@@ -272,21 +272,36 @@ export default function PortalPapersPage({
   const folders = library?.items ?? []
   const destinationKey = collectionKey ?? zoteroPaper?.retryKey ?? library?.default_collection_key
   const selectedFolder = folders.find(folder => folder.key === destinationKey && folder.can_write)
+  const refreshFolders = useMutation({
+    mutationFn: refreshZoteroCollections,
+    onSuccess: data => {
+      queryClient.setQueryData(['zotero-collections'], data)
+      void queryClient.invalidateQueries({ queryKey: ['zotero-settings'] })
+    },
+    onError: (error: Error) => message.error(error.message),
+  })
   const archiveWait = serviceWaitText(useWorkspaceRuntime(), 'interactive')
-  const canSaveToZotero = Boolean(!archiveWait && library?.can_write && selectedFolder && !collections.isFetching && !collections.isError)
+  const canSaveToZotero = Boolean(!archiveWait && library?.can_write && selectedFolder && !collections.isFetching && !refreshFolders.isPending && !collections.isError)
   const connectionIssue = collections.error?.message
     ?? zoteroReasonText(library?.reason_code, library?.error_message)
     ?? '当前资料库没有可写权限。'
   const exportsQuery = useQuery({
     queryKey: ['zotero-exports'], enabled: exportHistoryEnabled,
-    queryFn: () => api<{ items: ZoteroExportReceipt[] }>('/api/member/zotero/exports'),
-    refetchInterval: query => query.state.data?.items?.some(item => zoteroExportStatusMeta(item.status).active) ? 2000 : false,
+    queryFn: ({ signal }) => api<{ items: ZoteroExportReceipt[] }>('/api/member/zotero/exports', { signal }),
+    refetchInterval: query => query.state.data?.items?.some(item => isZoteroExportActive(item)) ? 2000 : false,
   })
+  const exportRequest = useRef<{ signature: string; key: string } | null>(null)
   const storePaper = useMutation({
-    mutationFn: ({ paperId, target, recommendationId }: { paperId: number; target: string; recommendationId: number }) =>
-      api<ZoteroExportReceipt>(`/api/member/papers/${paperId}/zotero`,
-        buildZoteroExportInit(target, newRequestKey(), recommendationId)),
+    mutationFn: ({ paperId, target, recommendationId }: { paperId: number; target: string; recommendationId: number }) => {
+      const signature = `${paperId}:${target}`
+      if (exportRequest.current?.signature !== signature) {
+        exportRequest.current = { signature, key: newRequestKey() }
+      }
+      return api<ZoteroExportReceipt>(`/api/member/papers/${paperId}/zotero`,
+        buildZoteroExportInit(target, exportRequest.current.key, recommendationId))
+    },
     onSuccess: receipt => {
+      exportRequest.current = null
       queryClient.setQueryData<{ items: ZoteroExportReceipt[] }>(['zotero-exports'], old => ({
         items: [receipt, ...(old?.items ?? []).filter(item => item.export_id !== receipt.export_id)],
       }))
@@ -335,7 +350,7 @@ export default function PortalPapersPage({
 
   const listQuery = useQuery({
     queryKey: ['portal-recommendations', params.toString()],
-    queryFn: () => api<RecommendationPage>(`/api/member/recommendations?${params.toString()}`),
+    queryFn: ({ signal }) => api<RecommendationPage>(`/api/member/recommendations?${params.toString()}`, { signal }),
   })
   useEffect(() => {
     if (initialFeed && !listQuery.isPending) finishStartupPreview()
@@ -386,17 +401,42 @@ export default function PortalPapersPage({
   const latest = latestExportByPaper(recent ?? [])
   // The history endpoint returns the latest 50 receipts across all papers.
   const olderPaperIds = recent && recent.length >= 50
-    ? [...new Set(listQuery.data?.items.map(item => item.paper.id))].filter(id => !latest[id])
+    ? [...new Set(listQuery.data?.items.map(item => item.paper.id))].filter(id => !latest[id]).sort((a, b) => a - b).slice(0, 100)
     : []
   const olderExports = useQuery({
     queryKey: ['zotero-exports', 'older', olderPaperIds], enabled: exportHistoryEnabled && olderPaperIds.length > 0,
-    queryFn: async () => (await Promise.all(olderPaperIds.map(id =>
-      api<{ items: ZoteroExportReceipt[] }>(`/api/member/zotero/exports?paper_id=${id}&limit=1`)))).flatMap(page => page.items),
-    refetchInterval: query => query.state.data?.some(item => zoteroExportStatusMeta(item.status).active) ? 2000 : false,
+    queryFn: async ({ signal }) => (await api<{ items: ZoteroExportReceipt[] }>(
+      `/api/member/zotero/exports?paper_ids=${olderPaperIds.join(',')}`,
+      { signal },
+    )).items,
   })
-  const older = olderExports.data
-  const byPaper = { ...latestExportByPaper(older ?? []), ...latest }
+  const activeOlderPaperIds = (olderExports.data ?? [])
+    .filter(item => isZoteroExportActive(item))
+    .map(item => item.paper_id)
+    .sort((a, b) => a - b)
+  const activeOlderExports = useQuery({
+    queryKey: ['zotero-exports', 'older-active', activeOlderPaperIds],
+    enabled: exportHistoryEnabled && activeOlderPaperIds.length > 0,
+    queryFn: async ({ signal }) => (await api<{ items: ZoteroExportReceipt[] }>(
+      `/api/member/zotero/exports?paper_ids=${activeOlderPaperIds.join(',')}`,
+      { signal },
+    )).items,
+    refetchInterval: query => query.state.data?.some(item => isZoteroExportActive(item)) ? 2000 : false,
+  })
+  const olderData = olderExports.data
+  const activeOlderData = activeOlderExports.data
+  const byPaper = {
+    ...latestExportByPaper(olderData ?? []),
+    ...latestExportByPaper(activeOlderData ?? []),
+    ...latest,
+  }
+  const regeneratingCount = useIsMutating({
+    mutationKey: ['regenerate-note', reading?.recId ?? null],
+    exact: true,
+  })
+  const isRegenerating = Boolean(reading && regeneratingCount > 0)
   const regenerateNote = useMutation({
+    mutationKey: ['regenerate-note', reading?.recId ?? null],
     mutationFn: (recId: number) =>
       api<{ status: string; note_version?: string; has_deep_note?: boolean }>(
         `/api/member/radar/readings/${recId}/note/regenerate`,
@@ -410,19 +450,24 @@ export default function PortalPapersPage({
           : current,
       )
       void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] })
+      void queryClient.invalidateQueries({ queryKey: ['zotero-exports'] })
       void message.success(res.has_deep_note ? '已基于本地全文重新生成精读笔记' : '已重新生成精读笔记')
     },
     onError: (error: Error) => void message.error(error.message),
   })
   const previous = useRef(new Set<string>())
   useEffect(() => {
-    const receipts = [...(recent ?? []), ...(older ?? [])]
+    const receipts = Object.values({
+      ...latestExportByPaper(olderData ?? []),
+      ...latestExportByPaper(activeOlderData ?? []),
+      ...latestExportByPaper(recent ?? []),
+    })
     if (receipts.some(item => previous.current.has(item.export_id) && ['succeeded', 'partial'].includes(item.status) && item.item_key)) {
       void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] })
       void queryClient.invalidateQueries({ queryKey: ['radar-profile-events'] })
     }
     previous.current = new Set(receipts.filter(item => item.status !== 'succeeded').map(item => item.export_id))
-  }, [recent, older, queryClient])
+  }, [recent, olderData, activeOlderData, queryClient])
   const actions = embedded ? feedbackButtons.slice(0, 2).map((button, index) => ({
     ...button, label: index === 0 ? '喜欢' : '不感兴趣',
   })) : feedbackButtons
@@ -493,14 +538,14 @@ export default function PortalPapersPage({
               treeLine
               value={selectedFolder?.key}
               onChange={setCollectionKey}
-              loading={collections.isFetching}
+              loading={collections.isFetching || refreshFolders.isPending}
               notFoundContent="没有找到 Zotero 分类"
             />
             {selectedFolder && <p className="zotero-destination-path">{selectedFolder.path}</p>}
           </>
         ) : <Alert type="warning" showIcon title={connectionIssue} />}
         <Space wrap className="zotero-destination-actions">
-          <Button size="small" onClick={() => void collections.refetch()} loading={collections.isFetching}>刷新分类</Button>
+          <Button size="small" onClick={() => refreshFolders.mutate()} loading={collections.isFetching || refreshFolders.isPending}>刷新分类</Button>
           {embedded && <Link to="/settings?tab=connections" onClick={() => setZoteroPaper(null)}>Zotero 连接设置</Link>}
         </Space>
       </Modal>}
@@ -613,15 +658,15 @@ export default function PortalPapersPage({
       )}
       {/* Readers live outside the list so a refetch that empties it does not close them. */}
       <Drawer title={reading?.title} open={!!reading}
-        onClose={() => { if (!regenerateNote.isPending) setReading(null) }}
+        onClose={() => setReading(null)}
         extra={reading?.asset === 'note' && (
-          <Button size="small" icon={<ReloadOutlined />} loading={regenerateNote.isPending}
-            onClick={() => regenerateNote.mutate(reading.recId)}>
-            {regenerateNote.isPending ? '正在重新生成…' : '重新生成笔记'}
+          <Button size="small" icon={<ReloadOutlined />} loading={isRegenerating} disabled={isRegenerating}
+            onClick={() => { if (!isRegenerating && reading) regenerateNote.mutate(reading.recId) }}>
+            {isRegenerating ? '正在重新生成…' : '重新生成笔记'}
           </Button>
         )}
         size="min(960px, 100vw)" zIndex={1010} destroyOnHidden>
-        {reading && <iframe key={reading.url} className="radar-reading-frame" title={reading.title} src={reading.url} />}
+        {reading && <iframe key={reading.url} className="radar-reading-frame" title={reading.title} src={reading.url} sandbox={reading.asset === 'note' ? '' : undefined} />}
       </Drawer>
       {auditItem?.decision && (
         <EvidenceAuditDrawer
@@ -703,13 +748,16 @@ export default function PortalPapersPage({
               const expectedNotes = receipt?.notes_expected ?? 1
               const savedNotes = Number(Boolean(receipt?.note_key)) + Number(Boolean(receipt?.recommendation_note_key))
               const incomplete = receipt?.status === 'succeeded' && (!receipt.item_key || savedNotes !== expectedNotes)
+              const stale = receipt ? isZoteroExportStale(receipt) : false
               const meta = receipt && (incomplete ? { label: '回执不完整', color: 'warning', active: false }
+                : stale ? { label: '导出超时（可重试）', color: 'warning', active: false }
                 : receipt.status === 'running' && receipt.item_key
                   ? { label: receipt.pdf_status === 'pending' ? '正在保存 PDF' : '正在整理笔记', color: 'processing', active: true }
-                : receipt.status === 'partial' && receipt.pdf_status === 'failed' && savedNotes === expectedNotes
+                : receipt.pdf_status === 'failed' && savedNotes === expectedNotes
                   ? { label: '论文和笔记已保存，PDF 待补传', color: 'warning', active: false }
                   : zoteroExportStatusMeta(receipt.status))
-              const reason = incomplete ? zoteroReasonText('readback_mismatch') : zoteroReasonText(receipt?.error_code, receipt?.error_message)
+              const reason = incomplete ? zoteroReasonText('readback_mismatch')
+                : zoteroReasonText(receipt?.error_code, receipt?.error_message) ?? (stale ? '导出长时间未响应，可重新尝试存入 Zotero。' : null)
               const mustRead = decision?.tier === 'must_read'
               const readReason = decision?.must_read_reason?.trim()
               const summaryText = decision?.summary_zh || item.paper.summary_zh || item.paper.abstract
@@ -897,7 +945,7 @@ export default function PortalPapersPage({
                   {canShowExport && <div className="ink-actions-right">
                     <Button size="small" type="primary" icon={<FolderAddOutlined />}
                       loading={storePaper.isPending && storePaper.variables?.paperId === paperId}
-                      disabled={storePaper.isPending || meta?.active}
+                      disabled={(storePaper.isPending && storePaper.variables?.paperId === paperId) || meta?.active}
                       onClick={() => {
                         setCollectionKey(undefined)
                         setZoteroPaper({
@@ -906,8 +954,9 @@ export default function PortalPapersPage({
                             && receipt.library_id === library?.library_id ? receipt.collection_key : undefined,
                         })
                       }}>
-                      {receipt?.retryable && ['partial', 'failed'].includes(receipt.status) ? '重试续补'
-                        : receipt?.item_key && ['failed', 'unavailable'].includes(receipt.pdf_status ?? '') ? '补传 PDF' : '存入 Zotero'}
+                      {stale || (receipt?.retryable && ['partial', 'failed'].includes(receipt.status)) ? '重试续补'
+                        : receipt?.item_key && ['failed', 'unavailable'].includes(receipt.pdf_status ?? '') ? '补传 PDF'
+                        : receipt?.note_upgrade_available ? '更新笔记' : '存入 Zotero'}
                     </Button>
                   </div>}
                 </section>
@@ -931,7 +980,7 @@ export default function PortalPapersPage({
                     <Tag>{receipt.mode === 'web' ? 'Zotero 在线库' : 'Zotero 本地库'}</Tag>
                     {receipt.item_key && <Typography.Link
                       href={resolveApiUrl('/api/member/zotero/exports/' + receipt.export_id + '/open')}
-                      target="_blank" rel="noreferrer">打开 Zotero 条目</Typography.Link>}
+                      target="_blank" rel="noopener noreferrer">打开 Zotero 条目</Typography.Link>}
                     {receipt.pdf_status === 'saved' && <Tag color="green">PDF 已附入</Tag>}
                     {receipt.pdf_status === 'pending' && <Tag>PDF 待处理</Tag>}
                     {receipt.pdf_status === 'unavailable' && <Tag color="gold">PDF 未取得</Tag>}

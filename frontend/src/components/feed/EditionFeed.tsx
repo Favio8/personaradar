@@ -158,9 +158,10 @@ function Lede({ item, feed, chrome, kicker, onDismiss }: {
       {evidence.downgraded && <aside className="fe-editor-note"><b>编者按</b>本条触发防幻觉降级，只作速览：{snapshot?.downgrade_reason}</aside>}
     </div>}
     <div className="fe-actions">
-      <button type="button" aria-pressed={liked} data-active={liked || undefined} onClick={() => feed.sendFeedback(item, 'interested')}>
+      <button type="button" aria-pressed={liked} data-active={liked || undefined} disabled={feed.feedback.isPending} onClick={() => feed.sendFeedback(item, 'interested')}>
         {liked ? '♥ 已收藏' : '♡ 收藏'}</button>
-      <button type="button" aria-pressed={dismissed} data-active={dismissed || undefined} onClick={() => {
+      <button type="button" aria-pressed={dismissed} data-active={dismissed || undefined} disabled={feed.feedback.isPending} onClick={() => {
+        if (feed.feedback.isPending) return
         feed.sendFeedback(item, 'not_relevant')
         if (!dismissed) onDismiss?.()
       }}>
@@ -264,15 +265,16 @@ function Front({ mode, feed, chrome, onPromote, leadId }: {
     </Empty>
   </div>
   const fallbackDay = formatIsoDayLabel(feed.fallbackDate)
+  const stale = feed.list.isPlaceholderData
   return <>
     {feed.focused && chrome.clearRecommendation && <p className="fe-dateline">正在查看指定推荐 ·{' '}
       <button type="button" className="fe-inline-btn" onClick={chrome.clearRecommendation}>查看全部推荐</button></p>}
     {feed.fallback && <p className="fe-dateline">今天暂无新推送，本期自动展示最近一次推送{fallbackDay ? `（${fallbackDay}）` : ''}。</p>}
-    <section className="fe-front">
-      <Lede item={lead} feed={feed} chrome={chrome} kicker={mode === 'today' ? '头版' : `往期 · ${dayLabel(lead.pushed_at ?? lead.recommended_at)}`} onDismiss={dismissLead} />
+    <section className="fe-front" data-loading={stale || undefined} aria-busy={stale || undefined}>
+      <Lede item={lead} feed={feed} chrome={chrome} kicker={mode === 'today' ? '头版' : `往期 · ${dayLabel(lead.pushed_at ?? lead.recommended_at, chrome.timezone)}`} onDismiss={dismissLead} />
       <Margin item={lead} feed={feed} chrome={chrome} />
     </section>
-    <section className="fe-rest" aria-label={mode === 'today' ? '本期其余' : '往期目录'}>
+    <section className="fe-rest" aria-label={mode === 'today' ? '本期其余' : '往期目录'} data-loading={stale || undefined} aria-busy={stale || undefined}>
       <header><h4>{mode === 'today' ? '本期其余' : '往期目录'} <span className="feed-muted">{rest.length ? '点击任一篇，替换为头版' : '只有这一篇'}</span></h4>{!feed.focused && filters}</header>
       {rest.length > 0 && <div className="fe-cards">{rest.map((item, index) => {
         const evidence = evidenceOf(item)
@@ -280,7 +282,7 @@ function Front({ mode, feed, chrome, onPromote, leadId }: {
           data-dismissed={item.feedback_actions.includes('not_relevant') || undefined} onClick={() => onPromote(item.id)}>
           <span className="fe-card-no">{index + 2 < 10 ? '〇一二三四五六七八九'[index + 2] : index + 2}</span>
           <span className="fe-card-kicker">{tierLabel(item)} · <b>{Math.round(item.score)}</b>
-            {mode === 'history' && <> · {dayLabel(item.pushed_at ?? item.recommended_at)}</>}
+            {mode === 'history' && <> · {dayLabel(item.pushed_at ?? item.recommended_at, chrome.timezone)}</>}
             {evidence.visual && evidence.corroborated && <span className="feed-ok"> · 已核验</span>}
             {chrome.managed && !item.read_at && 'read_at' in item && <span> · 未读</span>}</span>
           <span className="fe-card-title">{item.paper.title}</span>
@@ -358,7 +360,7 @@ function NewsDesk({ news, chrome }: { news: NewsFeed; chrome: FeedChrome }) {
         : news.view === 'interested' ? '暂无感兴趣的内容' : '近 30 天暂无资讯'}>
         {news.view !== 'latest' && <Button size="small" onClick={() => news.setView('latest')}>查看全部最新</Button>}
         <Button size="small" onClick={() => setManager(true)}>按日期查看历史</Button></Empty></div>
-      : <div className="fe-news-grid">{story(lead, 'lead')}<div className="fe-news-cols">{rest.map(item => story(item, 'col'))}</div></div>}
+      : <div className="fe-news-grid" data-loading={news.list.isPlaceholderData || undefined} aria-busy={news.list.isPlaceholderData || undefined}>{story(lead, 'lead')}<div className="fe-news-cols">{rest.map(item => story(item, 'col'))}</div></div>}
     {news.list.hasNextPage && <footer className="fe-rest-foot"><Button size="small" type="text" loading={news.list.isFetchingNextPage}
       onClick={() => void news.list.fetchNextPage()}>加载更多</Button></footer>}
     <Drawer title={active?.title} open={Boolean(active)} size="min(720px, 100vw)" destroyOnHidden
@@ -404,9 +406,9 @@ function Colophon({ chrome }: { chrome: FeedChrome }) {
 /** Layout B: a front page edited for one reader, with margin notes for the evidence trail. */
 export default function EditionFeed({ chrome, feedOptions }: { chrome: FeedChrome; feedOptions: FeedOptions }) {
   const navigate = useNavigate()
-  const today = useRecommendationFeed({ ...feedOptions, todayOnly: chrome.managed, enabled: chrome.tab === 'papers' })
+  const today = useRecommendationFeed({ ...feedOptions, todayOnly: chrome.managed, enabled: chrome.tab === 'papers', timezone: chrome.timezone })
   const history = useRecommendationFeed({
-    defaultReadState: 'all', enabled: chrome.managed && chrome.tab === 'history',
+    defaultReadState: 'all', enabled: chrome.managed && chrome.tab === 'history', timezone: chrome.timezone,
   })
   const news = useNewsFeed({ enabled: chrome.managed && chrome.tab === 'news' })
   const feed = chrome.tab === 'history' ? history : today

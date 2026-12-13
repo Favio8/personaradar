@@ -12,6 +12,7 @@ import { guardedProfileNavigation } from '../components/profileNavigation'
 import { type DirtySource, dirtyLabels, dirtySources, discardDirty, saveDirty, setDirtySource } from '../components/leaveGuard'
 import { useModelReadiness } from '../components/modelReadiness'
 import { legacyDirectionDrafts, splitLegacyDirections } from '../components/legacyDirections'
+import { safeHttpUrl } from '../components/safeUrl'
 import './researchDirections.css'
 import type {
   AcademicProfile, DirectionDetail, DirectionHistory, DirectionLimits, DirectionListResponse,
@@ -69,9 +70,6 @@ function Tags({ items }: { items: string[] }) {
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : ''
 }
-function safeUrl(url: string | null | undefined) {
-  return url && /^https?:\/\//i.test(url) ? url : undefined
-}
 
 function PaperCard({ paper, actions }: { paper: DirectionPaper; actions?: React.ReactNode }) {
   return (
@@ -95,7 +93,7 @@ function PaperCard({ paper, actions }: { paper: DirectionPaper; actions?: React.
         children: <Space direction="vertical" className="rd-full" size={6}>
           {paper.doi && <Typography.Text copyable>DOI：{paper.doi}</Typography.Text>}
           {paper.arxiv && <Typography.Text copyable>arXiv：{paper.arxiv}</Typography.Text>}
-          {safeUrl(paper.url) && <Typography.Link href={safeUrl(paper.url)} target="_blank" rel="noreferrer">查看论文来源</Typography.Link>}
+          {safeHttpUrl(paper.url) && <Typography.Link href={safeHttpUrl(paper.url)} target="_blank" rel="noopener noreferrer">查看论文来源</Typography.Link>}
           <Typography.Text type="secondary">
             {paper.source === 'user_edit' || paper.source === 'manual' ? '本人提供，未经外部核验' : '材料来源：' + (paper.source || '暂缺')}
           </Typography.Text>
@@ -172,6 +170,7 @@ function DirectionEditor({ detail, limits, lastActive, previousPrimary, fallback
   const [historyOpen, setHistoryOpen] = useState(false)
   const [activeOpen, setActiveOpen] = useState(false)
   const persistRef = useRef<(review?: boolean) => Promise<DirectionDetail>>(async () => detail)
+  const persistInFlight = useRef<Promise<DirectionDetail> | null>(null)
   const watched = Form.useWatch((values: Values) => values, form) as Values | undefined
   const initial = valuesOf(detail)
   const current: Values = {
@@ -219,30 +218,42 @@ function DirectionEditor({ detail, limits, lastActive, previousPrimary, fallback
     store(data)
     return data
   }
-  const persist = async (review = false) => {
-    await form.validateFields(['name'])
-    const values = form.getFieldsValue(true) as Values
-    const base = baseline.current
-    const known = new Set(papers.map(paper => paper.id))
-    const next = { ...emptyStructured(), ...values.structured }
-    next.representative_papers = next.representative_papers.filter(paper => known.has(paper.ref_id))
-    const changedStructure = JSON.stringify(next) !== JSON.stringify(valuesOf(base).structured)
-    const data = await api<DirectionDetail>('/api/member/research-directions/' + detail.id, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        expected_revision: base.draft.revision, name: values.name, description: values.description,
-        relation_type: values.relation_type, excluded_topics: values.excluded_topics ?? [],
-        ...(changedStructure || base.draft.structured_source || review ? { structured: next } : {}),
-        acknowledge_conflicts: review,
-      }),
-    }).catch((error: unknown) => {
-      if (error instanceof ApiError && error.status === 409) {
-        void client.invalidateQueries({ queryKey: ['research-direction', detail.id] })
-      }
-      throw error
-    })
-    store(data)
-    return data
+  const persist = async (review = false): Promise<DirectionDetail> => {
+    while (persistInFlight.current) {
+      const prior = await persistInFlight.current
+      if (!dirtyRef.current && !review) return prior
+    }
+    const run = (async () => {
+      await form.validateFields(['name'])
+      const values = form.getFieldsValue(true) as Values
+      const base = baseline.current
+      const known = new Set(papers.map(paper => paper.id))
+      const next = { ...emptyStructured(), ...values.structured }
+      next.representative_papers = next.representative_papers.filter(paper => known.has(paper.ref_id))
+      const changedStructure = JSON.stringify(next) !== JSON.stringify(valuesOf(base).structured)
+      const data = await api<DirectionDetail>('/api/member/research-directions/' + detail.id, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          expected_revision: base.draft.revision, name: values.name, description: values.description,
+          relation_type: values.relation_type, excluded_topics: values.excluded_topics ?? [],
+          ...(changedStructure || base.draft.structured_source || review ? { structured: next } : {}),
+          acknowledge_conflicts: review,
+        }),
+      }).catch((error: unknown) => {
+        if (error instanceof ApiError && error.status === 409) {
+          void client.invalidateQueries({ queryKey: ['research-direction', detail.id] })
+        }
+        throw error
+      })
+      store(data)
+      return data
+    })()
+    persistInFlight.current = run
+    try {
+      return await run
+    } finally {
+      if (persistInFlight.current === run) persistInFlight.current = null
+    }
   }
   useEffect(() => { persistRef.current = persist })
   useEffect(() => {
@@ -340,7 +351,10 @@ function DirectionEditor({ detail, limits, lastActive, previousPrimary, fallback
         })}>恢复为草稿</Button> : <Button size="small" type="text" danger disabled={busy} onClick={() => modal.confirm({
           title: '归档“' + detail.draft.name + '”？',
           content: lastActive ? '这是最后一个生效方向，归档后将使用：' + fallback + '。历史推荐会保留。' : '此方向不再参与后续推荐，其他方向和历史推荐会保留。',
-          okText: '确认归档', onOk: () => paperAction(async () => { await api('/api/member/research-directions/' + detail.id + '/archive', { method: 'POST' }) }),
+          okText: '确认归档', onOk: () => perform(async () => {
+            await api('/api/member/research-directions/' + detail.id + '/archive', { method: 'POST' })
+            await refresh()
+          }),
         })}>归档</Button>}
       </Space>
     </div>
@@ -471,18 +485,18 @@ function useLeaveGuard() {
   const { modal, message } = App.useApp()
   const blocker = useBlocker(({ currentLocation, nextLocation }) => dirtySources().length > 0
     && currentLocation.pathname !== nextLocation.pathname && !nextLocation.pathname.endsWith('/login'))
-  const prompt = useCallback((list: DirtySource[], proceed: () => void, cancel: () => void) => {
+  const prompt = useCallback((inPageOnly: boolean, initialList: DirtySource[], proceed: () => void, cancel: () => void) => {
     const dialog = modal.confirm({
       title: '有未保存的修改',
-      content: '未保存：' + dirtyLabels(list) + '。可以先保存再离开，也可以放弃这些修改。',
+      content: '未保存：' + dirtyLabels(initialList) + '。可以先保存再离开，也可以放弃这些修改。',
       okText: '保存并继续', cancelText: '继续编辑',
       onOk: async () => {
-        try { await saveDirty(list); dialog.destroy(); proceed() }
+        try { await saveDirty(dirtySources(inPageOnly)); dialog.destroy(); proceed() }
         catch (error) { message.error(errorText(error) || '请检查输入后再保存'); throw error }
       },
       onCancel: cancel,
       footer: (_, { OkBtn, CancelBtn }) => <Space wrap>
-        <Button danger onClick={() => { discardDirty(list); dialog.destroy(); proceed() }}>放弃修改</Button>
+        <Button danger onClick={() => { discardDirty(dirtySources(inPageOnly)); dialog.destroy(); proceed() }}>放弃修改</Button>
         <CancelBtn /><OkBtn />
       </Space>,
     })
@@ -492,13 +506,15 @@ function useLeaveGuard() {
     let promptOpen = false
     const beforeUnload = (event: BeforeUnloadEvent) => { if (dirtySources().length) { event.preventDefault(); event.returnValue = '' } }
     const beforeLeave = (event: Event) => {
-      const list = dirtySources(true)
+      const detail = (event as CustomEvent<{ proceed: () => void; inPageOnly?: boolean }>).detail
+      const inPageOnly = detail?.inPageOnly ?? true
+      const list = dirtySources(inPageOnly)
       if (!list.length) return
       event.preventDefault()
       if (promptOpen) return
       promptOpen = true
-      const proceed = (event as CustomEvent<{ proceed: () => void }>).detail.proceed
-      prompt(list, () => { promptOpen = false; proceed() }, () => { promptOpen = false })
+      const proceed = detail.proceed
+      prompt(inPageOnly, list, () => { promptOpen = false; proceed() }, () => { promptOpen = false })
     }
     window.addEventListener('beforeunload', beforeUnload)
     window.addEventListener('portal-before-leave', beforeLeave)
@@ -506,7 +522,7 @@ function useLeaveGuard() {
   }, [prompt])
   useEffect(() => {
     if (blocker.state !== 'blocked') return
-    const dialog = prompt(dirtySources(), () => blocker.proceed(), () => blocker.reset())
+    const dialog = prompt(false, dirtySources(false), () => blocker.proceed(), () => blocker.reset())
     return () => dialog.destroy()
   }, [blocker, prompt])
 }

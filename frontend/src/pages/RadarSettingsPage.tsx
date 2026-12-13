@@ -69,7 +69,9 @@ const required = [{ required: true, whitespace: true, message: '请填写此项'
 const collectionsQuery = { queryKey: ['zotero-collections'], queryFn: loadZoteroCollections, retry: false }
 
 function ModelSettings({ data }: { data: Connections }) {
-  const [provider, setProvider] = useState(data.llm_provider)
+  const [providerDraft, setProviderDraft] = useState<{ base: Provider; value: Provider } | null>(null)
+  const provider = providerDraft?.base === data.llm_provider ? providerDraft.value : data.llm_provider
+  const setProvider = (value: Provider) => setProviderDraft({ base: data.llm_provider, value })
   return <Card title="大模型配置" className="ink-card">
     <Form.Item label="服务类型">
       <Select aria-label="服务类型" value={provider} onChange={setProvider} options={[
@@ -88,7 +90,7 @@ function ModelForm({ provider, data }: { provider: Provider; data: Connections }
   const local = provider === 'ollama'
   const save = useMutation({
     mutationFn: (fields: ModelFields) => api<Connections>(endpoint + '/model', {
-      method: 'PUT', body: JSON.stringify({ ...fields, provider, api_key: fields.api_key || undefined }),
+      method: 'PUT', body: JSON.stringify({ ...fields, provider, api_key: fields.api_key?.trim() || undefined }),
     }),
     onSuccess: result => {
       client.setQueryData(['workspace-settings'], result)
@@ -100,7 +102,7 @@ function ModelForm({ provider, data }: { provider: Provider; data: Connections }
   })
   const test = useMutation({
     mutationFn: (fields: ModelFields) => api<{ detail: string }>(endpoint + '/model/test', {
-      method: 'POST', body: JSON.stringify({ ...fields, provider, api_key: fields.api_key || undefined }),
+      method: 'POST', body: JSON.stringify({ ...fields, provider, api_key: fields.api_key?.trim() || undefined }),
     }),
   })
   return <Form layout="vertical" form={form} initialValues={{
@@ -241,8 +243,13 @@ function ZoteroPreferences() {
 }
 
 function ZoteroConnection({ data }: { data: Connections }) {
-  const [mode, setMode] = useState(data.zotero_mode)
-  const [pdfStrategy, setPdfStrategy] = useState<ZoteroWebPdfStrategy>(data.zotero_web_pdf_strategy ?? 'zotero_storage')
+  const savedStrategy: ZoteroWebPdfStrategy = data.zotero_web_pdf_strategy ?? 'zotero_storage'
+  const [modeDraft, setModeDraft] = useState<{ base: ZoteroMode; value: ZoteroMode } | null>(null)
+  const [strategyDraft, setStrategyDraft] = useState<{ base: ZoteroWebPdfStrategy; value: ZoteroWebPdfStrategy } | null>(null)
+  const mode = modeDraft?.base === data.zotero_mode ? modeDraft.value : data.zotero_mode
+  const pdfStrategy = strategyDraft?.base === savedStrategy ? strategyDraft.value : savedStrategy
+  const setMode = (value: ZoteroMode) => setModeDraft({ base: data.zotero_mode, value })
+  const setPdfStrategy = (value: ZoteroWebPdfStrategy) => setStrategyDraft({ base: savedStrategy, value })
   const [form] = Form.useForm<WebFields>()
   const client = useQueryClient()
   const { message } = App.useApp()
@@ -259,11 +266,11 @@ function ZoteroConnection({ data }: { data: Connections }) {
         ? {
           mode: targetMode,
           library_id: fields.library_id,
-          api_key: fields.api_key || undefined,
+          api_key: fields.api_key?.trim() || undefined,
           web_pdf_strategy: fields.web_pdf_strategy ?? pdfStrategy,
           webdav_url: fields.webdav_url,
           webdav_username: fields.webdav_username,
-          webdav_password: fields.webdav_password || undefined,
+          webdav_password: fields.webdav_password?.trim() || undefined,
         }
         : { mode: targetMode }
       return api<Connections>(endpoint + '/zotero', {
@@ -273,8 +280,8 @@ function ZoteroConnection({ data }: { data: Connections }) {
     },
     onSuccess: async result => {
       client.setQueryData(['workspace-settings'], result)
-      setMode(result.zotero_mode)
-      if (result.zotero_web_pdf_strategy) setPdfStrategy(result.zotero_web_pdf_strategy)
+      setModeDraft(null)
+      setStrategyDraft(null)
       form.setFieldValue('api_key', undefined)
       form.setFieldValue('webdav_password', undefined)
       await Promise.all(['zotero-settings', 'zotero-collections', 'tray-zotero'].map(key => client.invalidateQueries({ queryKey: [key] })))
@@ -282,14 +289,13 @@ function ZoteroConnection({ data }: { data: Connections }) {
     },
   })
   const testWebdav = useMutation({
-    mutationFn: () => {
-      const values = form.getFieldsValue(['webdav_url', 'webdav_username', 'webdav_password'])
+    mutationFn: (values: Pick<WebFields, 'webdav_url' | 'webdav_username' | 'webdav_password'>) => {
       return api<{ detail: string; resolved_url: string }>(endpoint + '/zotero/webdav/test', {
         method: 'POST',
         body: JSON.stringify({
           webdav_url: values.webdav_url,
           webdav_username: values.webdav_username,
-          webdav_password: values.webdav_password || undefined,
+          webdav_password: values.webdav_password?.trim() || undefined,
         }),
       })
     },
@@ -301,8 +307,8 @@ function ZoteroConnection({ data }: { data: Connections }) {
       web_pdf_strategy: data.zotero_web_pdf_strategy ?? 'zotero_storage',
       webdav_url: data.zotero_webdav_url ?? '',
       webdav_username: data.zotero_webdav_username ?? '',
-    }} onFinish={values => save.mutate(values)}>
-      <Form.Item label="连接方式"><Select aria-label="连接方式" value={mode} onChange={setMode} options={
+    }} onFinish={values => save.mutate(values)} onValuesChange={() => { testWebdav.reset(); save.reset() }}>
+      <Form.Item label="连接方式"><Select aria-label="连接方式" value={mode} onChange={v => { setMode(v); testWebdav.reset(); save.reset() }} options={
         (['local', 'web', 'disabled'] as const).map(value => ({ value, label: zoteroModeLabel(value) }))
       } /></Form.Item>
       {mode === 'local' && <>
@@ -327,10 +333,12 @@ function ZoteroConnection({ data }: { data: Connections }) {
                 if (diagnostics.desktop_webdav_host && !form.getFieldValue('webdav_url')) {
                   form.setFieldValue('webdav_url', 'https://' + diagnostics.desktop_webdav_host)
                 }
+                testWebdav.reset(); save.reset()
               }}>改用 WebDAV 直传</Button>
               <Button size="small" onClick={() => {
                 setPdfStrategy('linked_url')
                 form.setFieldValue('web_pdf_strategy', 'linked_url')
+                testWebdav.reset(); save.reset()
               }}>仅保存 PDF 链接</Button>
             </Space>
           </Space>}
@@ -345,6 +353,7 @@ function ZoteroConnection({ data }: { data: Connections }) {
             if (v === 'webdav' && diagnostics?.desktop_webdav_host && !form.getFieldValue('webdav_url')) {
               form.setFieldValue('webdav_url', 'https://' + diagnostics.desktop_webdav_host)
             }
+            testWebdav.reset(); save.reset()
           }} options={(['zotero_storage', 'webdav', 'linked_url', 'skip'] as const).map(value => ({
             value, label: zoteroWebPdfStrategyLabel(value),
           }))} />
@@ -363,7 +372,7 @@ function ZoteroConnection({ data }: { data: Connections }) {
             <Input.Password autoComplete="new-password" placeholder={data.zotero_webdav_password_set ? '已配置，留空保留当前密码' : '输入 WebDAV 密码或应用专用密码'} />
           </Form.Item>
           <Space wrap style={{ marginBottom: 12 }}>
-            <Button onClick={() => testWebdav.mutate()} loading={testWebdav.isPending}>测试 WebDAV 连接</Button>
+            <Button onClick={() => void form.validateFields(['webdav_url', 'webdav_username', 'webdav_password']).then(values => testWebdav.mutate(values), () => {})} loading={testWebdav.isPending}>测试 WebDAV 连接</Button>
           </Space>
           {testWebdav.data && <Alert type="success" showIcon style={{ marginBottom: 12 }} title={testWebdav.data.detail} />}
           {testWebdav.error && <Alert type="error" showIcon style={{ marginBottom: 12 }} title={testWebdav.error.message} />}
@@ -375,16 +384,27 @@ function ZoteroConnection({ data }: { data: Connections }) {
   </Card>{mode === data.zotero_mode && mode !== 'disabled' && <ZoteroPreferences />}</div>
 }
 
-function ServiceStatus() {
+function ServiceStatus({ provider }: { provider: Provider }) {
+  const isRemote = provider === 'openai'
   const health = useQuery({ queryKey: ['backend-health'], queryFn: () => api('/health'), retry: false })
-  const model = useQuery({ queryKey: ['configured-model-status'], queryFn: () => api<{ detail: string }>(endpoint + '/model/test', { method: 'POST' }), retry: false })
+  const model = useQuery({
+    queryKey: ['configured-model-status', provider],
+    queryFn: () => api<{ detail: string }>(endpoint + '/model/test', { method: 'POST' }),
+    enabled: !isRemote,
+    retry: false,
+  })
   const library = useQuery(collectionsQuery)
+  const modelStatus = model.error?.message
+    ?? model.data?.detail
+    ?? (model.isFetching ? '检测中…' : isRemote
+      ? <Space size="small"><span>远程 OpenAI 兼容服务（按需测试）</span><Button size="small" onClick={() => void model.refetch()}>测试连接</Button></Space>
+      : '检测中…')
   return <Card title="服务状态" className="ink-card" extra={<Button
     loading={health.isFetching || model.isFetching || library.isFetching}
     onClick={() => void Promise.all([health.refetch(), model.refetch(), library.refetch()])}>刷新</Button>}>
     <Descriptions column={1} items={[
       { key: 'api', label: '后端 API', children: health.error?.message ?? (health.isSuccess ? '在线' : '检测中…') },
-      { key: 'model', label: '当前大模型', children: model.error?.message ?? model.data?.detail ?? '检测中…' },
+      { key: 'model', label: '当前大模型', children: modelStatus },
       { key: 'library', label: 'Zotero', children: library.error?.message ?? libraryStatus(library.data) },
     ]} />
   </Card>
@@ -695,14 +715,14 @@ export default function RadarSettingsPage() {
     {settings.isPending && <Spin />}
     {settings.error && <Alert type="error" title={settings.error.message} action={<Button onClick={() => void settings.refetch()}>重试</Button>} />}
     {settings.error && isTauriDesktop() && <DesktopDiagnostics />}
-    {data && <Tabs destroyOnHidden activeKey={(isManagedWorkspace() ? ['general','appearance','connections','delivery'] : ['general','appearance','connections']).includes(tab) ? tab : 'general'}
+    {data && <Tabs activeKey={(isManagedWorkspace() ? ['general','appearance','connections','delivery'] : ['general','appearance','connections']).includes(tab) ? tab : 'general'}
       onChange={key => setParams(key === 'general' ? {} : { tab: key }, { replace: true })} items={[
       { key: 'general', label: '通用', children: <div className="radar-panel">
         <GeneralSettings />
       </div> },
       ...(isManagedWorkspace() ? [{ key: 'delivery', label: '推送与资讯源', children: <DeliverySettings /> }] : []),
       { key: 'appearance', label: '外观', children: <AppearanceSettings /> },
-      { key: 'connections', label: '连接', children: <div className="radar-panel"><LocalModelSetup /><ModelSettings data={data} /><PaperSourceSettings data={data} /><ZoteroConnection data={data} /><ServiceStatus /></div> },
+      { key: 'connections', label: '连接', children: <div className="radar-panel"><LocalModelSetup /><ModelSettings data={data} /><PaperSourceSettings data={data} /><ZoteroConnection data={data} /><ServiceStatus provider={data.llm_provider} /></div> },
     ]} />}
   </div>
 }

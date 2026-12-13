@@ -139,6 +139,10 @@ span.feed-locator { cursor: default; }
 .fc-seg + .fc-seg { padding-left: 6px; border-left: 1px solid var(--ink-line); }
 .fc-items { flex: 1; min-height: 0; }
 .fc-rows { list-style: none; margin: 0; padding: 0; }
+.fc-rows[data-loading], .fc-rbody[data-loading], .fe-front[data-loading], .fe-rest[data-loading], .fe-news-grid[data-loading] {
+  opacity: .6;
+  transition: opacity .15s ease;
+}
 .fc-row {
   position: relative; display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 12px; padding: 14px 18px;
   border-bottom: 1px solid var(--ink-line-soft); cursor: pointer; outline: none;

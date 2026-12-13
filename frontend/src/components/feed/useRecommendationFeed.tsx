@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { App, Button, Drawer } from 'antd'
@@ -20,7 +20,8 @@ import {
 } from '../paperDecisionDisplay'
 import { safeHttpUrl } from '../safeUrl'
 import { noticeKey } from '../deliveryHelpers'
-import { latestExportByPaper, zoteroExportStatusMeta, zoteroReasonText } from '../zoteroDisplay'
+import { isoDateInTimezone } from '../newsArchiveHelpers'
+import { isZoteroExportActive, isZoteroExportStale, latestExportByPaper, zoteroExportStatusMeta, zoteroReasonText } from '../zoteroDisplay'
 import ZoteroSaveModal, { type ZoteroTarget } from './ZoteroSaveModal'
 
 export type ReadState = 'unread' | 'all' | 'read'
@@ -47,6 +48,8 @@ export interface FeedOptions {
   defaultReadState?: ReadState
   /** Off while another tab is shown, so the list and receipt polling do not run unseen. */
   enabled?: boolean
+  /** Preferred IANA timezone matching backend schedule_timezone. */
+  timezone?: string
 }
 
 export interface ReceiptView {
@@ -63,12 +66,14 @@ export interface ReceiptView {
 }
 
 /** Same status rules as the classic paper card receipt line. */
-export function receiptView(receipt: ZoteroExportReceipt | undefined): ReceiptView | null {
+export function receiptView(receipt: ZoteroExportReceipt | undefined, now: number = Date.now()): ReceiptView | null {
   if (!receipt) return null
   const expectedNotes = receipt.notes_expected ?? 1
   const savedNotes = Number(Boolean(receipt.note_key)) + Number(Boolean(receipt.recommendation_note_key))
   const incomplete = receipt.status === 'succeeded' && (!receipt.item_key || savedNotes !== expectedNotes)
+  const stale = isZoteroExportStale(receipt, now)
   const meta = incomplete ? { label: '回执不完整', active: false }
+    : stale ? { label: '导出超时（可重试）', active: false }
     : receipt.status === 'running' && receipt.item_key
       ? { label: receipt.pdf_status === 'pending' ? '正在保存 PDF' : '正在整理笔记', active: true }
     : receipt.pdf_status === 'failed' && savedNotes === expectedNotes
@@ -79,8 +84,9 @@ export function receiptView(receipt: ZoteroExportReceipt | undefined): ReceiptVi
       : receipt.status === 'failed' ? 'failed' : 'partial'
   return {
     receipt, label: meta.label, tone, savedNotes, expectedNotes, busy: meta.active,
-    reason: incomplete ? zoteroReasonText('readback_mismatch') : zoteroReasonText(receipt.error_code, receipt.error_message),
-    actionLabel: receipt.retryable && ['partial', 'failed'].includes(receipt.status) ? '重试续补'
+    reason: incomplete ? zoteroReasonText('readback_mismatch')
+      : zoteroReasonText(receipt.error_code, receipt.error_message) ?? (stale ? '导出长时间未响应，可重新尝试存入 Zotero。' : null),
+    actionLabel: stale || (receipt.retryable && ['partial', 'failed'].includes(receipt.status)) ? '重试续补'
       : receipt.item_key && ['failed', 'unavailable'].includes(receipt.pdf_status ?? '') ? '补传 PDF'
       : receipt.note_upgrade_available ? '更新笔记' : '存入 Zotero',
   }
@@ -133,7 +139,7 @@ export function authorsOf(paper: PortalRecommendation['paper'], limit = 6): stri
  * Data and actions for the paper recommendation tab, shared by the compact layouts.
  * Query keys and endpoints match the classic cards so caches and invalidations stay in sync.
  */
-export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defaultReadState = 'all', enabled = true }: FeedOptions) {
+export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defaultReadState = 'all', enabled = true, timezone }: FeedOptions) {
   const { message } = App.useApp()
   const client = useQueryClient()
   const [searchParams] = useSearchParams()
@@ -181,7 +187,7 @@ export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defa
 
   const list = useQuery({
     queryKey: ['portal-recommendations', listKey],
-    queryFn: () => api<FeedPage>(`/api/member/recommendations?${listKey}`),
+    queryFn: ({ signal }) => api<FeedPage>(`/api/member/recommendations?${listKey}`, { signal }),
     placeholderData: keepPreviousData,
     enabled,
   })
@@ -241,26 +247,85 @@ export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defa
     onError: (error: Error) => void message.error(error.message),
   })
 
+  const [currentDay, setCurrentDay] = useState(() => isoDateInTimezone(new Date(), timezone))
+  const lastDayRef = useRef(currentDay)
+  const lastTzRef = useRef(timezone)
+  useEffect(() => {
+    if (lastTzRef.current !== timezone) {
+      lastTzRef.current = timezone
+      const nextDay = isoDateInTimezone(new Date(), timezone)
+      lastDayRef.current = nextDay
+      setCurrentDay(nextDay)
+    }
+  }, [timezone])
+  useEffect(() => {
+    if (!enabled) return
+    const checkRollover = () => {
+      const nextDay = isoDateInTimezone(new Date(), timezone)
+      if (nextDay !== lastDayRef.current) {
+        lastDayRef.current = nextDay
+        setCurrentDay(nextDay)
+        void client.invalidateQueries({ queryKey: ['portal-recommendations'] })
+      }
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') checkRollover()
+    }
+    const timer = window.setInterval(checkRollover, 60_000)
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', checkRollover)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', checkRollover)
+    }
+  }, [client, enabled, timezone])
+
   const exportsQuery = useQuery({
     queryKey: ['zotero-exports'], enabled,
-    queryFn: () => api<{ items: ZoteroExportReceipt[] }>('/api/member/zotero/exports'),
-    refetchInterval: q => q.state.data?.items?.some(item => zoteroExportStatusMeta(item.status).active) ? 2000 : false,
+    queryFn: ({ signal }) => api<{ items: ZoteroExportReceipt[] }>('/api/member/zotero/exports', { signal }),
+    refetchInterval: q => q.state.data?.items?.some(item => isZoteroExportActive(item)) ? 2000 : false,
   })
   const recent = exportsQuery.data?.items
   const latest = latestExportByPaper(recent ?? [])
   // The history endpoint returns the latest 50 receipts across all papers.
   const olderPaperIds = recent && recent.length >= 50
-    ? [...new Set(list.data?.items.map(item => item.paper.id))].filter(id => !latest[id])
+    ? [...new Set(list.data?.items.map(item => item.paper.id))].filter(id => !latest[id]).sort((a, b) => a - b).slice(0, 100)
     : []
   const olderExports = useQuery({
     queryKey: ['zotero-exports', 'older', olderPaperIds], enabled: enabled && olderPaperIds.length > 0,
-    queryFn: async () => (await Promise.all(olderPaperIds.map(id =>
-      api<{ items: ZoteroExportReceipt[] }>(`/api/member/zotero/exports?paper_id=${id}&limit=1`)))).flatMap(page => page.items),
-    refetchInterval: q => q.state.data?.some(item => zoteroExportStatusMeta(item.status).active) ? 2000 : false,
+    queryFn: async ({ signal }) => (await api<{ items: ZoteroExportReceipt[] }>(
+      `/api/member/zotero/exports?paper_ids=${olderPaperIds.join(',')}`,
+      { signal },
+    )).items,
   })
-  const older = olderExports.data
-  const byPaper = { ...latestExportByPaper(older ?? []), ...latest }
+  const activeOlderPaperIds = (olderExports.data ?? [])
+    .filter(item => isZoteroExportActive(item))
+    .map(item => item.paper_id)
+    .sort((a, b) => a - b)
+  const activeOlderExports = useQuery({
+    queryKey: ['zotero-exports', 'older-active', activeOlderPaperIds],
+    enabled: enabled && activeOlderPaperIds.length > 0,
+    queryFn: async ({ signal }) => (await api<{ items: ZoteroExportReceipt[] }>(
+      `/api/member/zotero/exports?paper_ids=${activeOlderPaperIds.join(',')}`,
+      { signal },
+    )).items,
+    refetchInterval: q => q.state.data?.some(item => isZoteroExportActive(item)) ? 2000 : false,
+  })
+  const olderData = olderExports.data
+  const activeOlderData = activeOlderExports.data
+  const byPaper = {
+    ...latestExportByPaper(olderData ?? []),
+    ...latestExportByPaper(activeOlderData ?? []),
+    ...latest,
+  }
+  const regeneratingCount = useIsMutating({
+    mutationKey: ['regenerate-note', reading?.recId ?? null],
+    exact: true,
+  })
+  const isRegenerating = Boolean(reading && regeneratingCount > 0)
   const regenerateNote = useMutation({
+    mutationKey: ['regenerate-note', reading?.recId ?? null],
     mutationFn: (recId: number) =>
       api<{ status: string; note_version?: string; has_deep_note?: boolean; table_comparisons_count?: number }>(
         `/api/member/radar/readings/${recId}/note/regenerate`,
@@ -274,19 +339,24 @@ export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defa
           : current,
       )
       void client.invalidateQueries({ queryKey: ['portal-recommendations'] })
+      void client.invalidateQueries({ queryKey: ['zotero-exports'] })
       void message.success(res.has_deep_note ? '已基于本地全文重新生成精读笔记' : '已重新生成精读笔记')
     },
     onError: (error: Error) => void message.error(error.message),
   })
   const pendingExports = useRef(new Set<string>())
   useEffect(() => {
-    const receipts = [...(recent ?? []), ...(older ?? [])]
+    const receipts = Object.values({
+      ...latestExportByPaper(olderData ?? []),
+      ...latestExportByPaper(activeOlderData ?? []),
+      ...latestExportByPaper(recent ?? []),
+    })
     if (receipts.some(item => pendingExports.current.has(item.export_id) && ['succeeded', 'partial'].includes(item.status) && item.item_key)) {
       void client.invalidateQueries({ queryKey: ['portal-recommendations'] })
       void client.invalidateQueries({ queryKey: ['radar-profile-events'] })
     }
     pendingExports.current = new Set(receipts.filter(item => item.status !== 'succeeded').map(item => item.export_id))
-  }, [recent, older, client])
+  }, [recent, olderData, activeOlderData, client])
 
   const markRead = (item: PortalRecommendation) => {
     if (isManagedWorkspace() && !item.read_at && 'read_at' in item) readingState.mutate({ id: item.id, read: true, deferRefresh: true })
@@ -301,15 +371,15 @@ export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defa
       sourceUrl={abstractItem.paper.url} onClose={() => setAbstractItem(null)} />}
     {zoteroTarget && <ZoteroSaveModal key={zoteroTarget.paperId} target={zoteroTarget} onClose={() => setZoteroTarget(null)} />}
     <Drawer title={reading?.title} open={!!reading}
-      onClose={() => { if (!regenerateNote.isPending) setReading(null) }}
+      onClose={() => setReading(null)}
       extra={reading?.asset === 'note' && (
-        <Button size="small" icon={<ReloadOutlined />} loading={regenerateNote.isPending}
-          onClick={() => regenerateNote.mutate(reading.recId)}>
-          {regenerateNote.isPending ? '正在重新生成…' : '重新生成笔记'}
+        <Button size="small" icon={<ReloadOutlined />} loading={isRegenerating} disabled={isRegenerating}
+          onClick={() => { if (!isRegenerating && reading) regenerateNote.mutate(reading.recId) }}>
+          {isRegenerating ? '正在重新生成…' : '重新生成笔记'}
         </Button>
       )}
       size="min(960px, 100vw)" zIndex={1010} destroyOnHidden>
-      {reading && <iframe key={reading.url} className="radar-reading-frame" title={reading.title} src={reading.url} />}
+      {reading && <iframe key={reading.url} className="radar-reading-frame" title={reading.title} src={reading.url} sandbox={reading.asset === 'note' ? '' : undefined} />}
     </Drawer>
     {auditItem?.decision && <EvidenceAuditDrawer key={auditItem.id} open recId={auditItem.id}
       paperTitle={auditItem.paper.title} snapshot={auditItem.decision} embedded
@@ -333,7 +403,7 @@ export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defa
     tier, setTier: (value: TierFilter) => { setTierValue(value); resetPage() },
     collection, setCollection: (value: CollectionFilter) => { setCollectionValue(value); resetPage() },
     query, setQuery: (value: string) => { setQueryValue(value.trim()); resetPage() },
-    hasScopedFilter, fallback, fallbackDate,
+    hasScopedFilter, fallback, fallbackDate, currentDay,
     direction, setDirection: (value?: number) => { setDirectionValue(value); resetPage() },
     range, setRange: (value: [string, string] | null) => { setRangeValue(value); resetPage() },
     markAllRead, readingState, feedback, regenerateNote,
@@ -341,6 +411,7 @@ export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defa
     overlayOpen: Boolean(reading || abstractItem || auditItem || zoteroTarget),
     markRead,
     sendFeedback: (item: PortalRecommendation, action: FeedbackAction) => {
+      if (feedback.isPending) return
       if (!item.feedback_actions.includes(action)) feedback.mutate({ paper_id: item.paper.id, action })
     },
     toggleRead: (item: PortalRecommendation) => {

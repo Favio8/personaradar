@@ -41,9 +41,13 @@ export default function DeliverySettings() {
     directory.mode !== knownRule.mode || directory.library_id !== knownRule.library_id ||
     !directory.items.some(folder => folder.key === knownRule.collection_key && folder.can_write)
   )
-  const desiredRule = !rule.enabled ? null : ruleEdit === null ? knownRule
+  const writableCollection = Boolean(
+    rule.collection &&
+    directory?.items.some(folder => folder.key === rule.collection && folder.can_write),
+  )
+  const desiredRule = !rule.enabled ? null : ruleEdit === null ? (unavailableRule ? undefined : knownRule)
     : directory?.can_write && (directory.mode === 'local' || directory.mode === 'web') &&
-      rule.direction && rule.collection ? {
+      rule.direction && rule.collection && writableCollection ? {
         direction_id: rule.direction, collection_key: rule.collection,
         library_id: directory.library_id, mode: directory.mode,
       } : undefined
@@ -97,14 +101,17 @@ export default function DeliverySettings() {
     onSuccess: enabled => client.setQueryData(['desktop-autostart'], enabled),
   })
   const error = settings.error ?? save.error ?? updateFeeds.error ?? refresh.error ?? sample.error ?? changeStartup.error
-  if (!data || !selected) return error ? <Alert type="error" title={error.message} /> : <Spin />
-  const change = (next: Partial<Preferences>) => setDraft({ ...selected, ...next })
+  const retryAction = settings.error ? <Button size="small" onClick={() => void settings.refetch()}>重试</Button> : undefined
+  if (!data || !selected) return error ? <Alert type="error" showIcon title={error.message} action={retryAction} /> : <Spin />
+  const resetMutationErrors = () => { save.reset(); updateFeeds.reset(); sample.reset() }
+  const change = (next: Partial<Preferences>) => { resetMutationErrors(); setDraft({ ...selected, ...next }) }
+  const updateRule = (next: RuleEdit) => { resetMutationErrors(); setRuleEdit(next) }
   const dirs = data.directions.map(item => ({ value: item.direction_id, label: item.name }))
   const canSave = desiredRule !== undefined && (draft || ruleEdit) &&
     (!selected.news_enabled || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(selected.news_time))
 
   return <div className="radar-panel">
-    {error && <Alert type="warning" showIcon title={error.message} />}
+    {error && <Alert type="warning" showIcon title={error.message} action={retryAction} />}
     <DailyScanSettings independent />
     <Card title="论文推送范围" className="ink-card">
       <Space orientation="vertical" style={{ width: '100%' }}>
@@ -112,9 +119,6 @@ export default function DeliverySettings() {
           placeholder="全部已确认方向" options={dirs} value={selected.paper_directions}
           onChange={paper_directions => change({ paper_directions })} allowClear />
         <Checkbox checked={selected.paper_desktop} onChange={e => change({ paper_desktop: e.target.checked })}>论文桌面提醒</Checkbox>
-        <Select aria-label="首页论文保留天数" value={selected.paper_history_days ?? 7} style={{ minWidth: 168 }}
-          options={[3, 7, 14, 30, 0].map(value => ({ value, label: value ? `首页显示最近 ${value} 天` : '首页显示全部记录' }))}
-          onChange={paper_history_days => change({ paper_history_days })} />
       </Space>
     </Card>
     <Card title="资讯推送" className="ink-card">
@@ -143,14 +147,14 @@ export default function DeliverySettings() {
     </Card>
     <Card title="按方向自动归档" className="ink-card">
       <Space orientation="vertical" style={{ width: '100%' }}>
-        <Checkbox checked={rule.enabled} onChange={e => setRuleEdit({ ...rule, enabled: e.target.checked })}>启用一个方向的 Zotero 自动归档</Checkbox>
+        <Checkbox checked={rule.enabled} onChange={e => updateRule({ ...rule, enabled: e.target.checked })}>启用一个方向的 Zotero 自动归档</Checkbox>
         {rule.enabled && <>
           <Select aria-label="自动归档方向" placeholder="选择已确认方向" options={dirs}
-            value={rule.direction} onChange={direction => setRuleEdit({ ...rule, direction })} />
+            value={rule.direction} onChange={direction => updateRule({ ...rule, direction })} />
           <Select aria-label="自动归档分类" placeholder="选择可写分类或子分类"
             options={directory?.can_write ? collectionOptions(directory.items) : []}
             value={rule.collection} loading={library.isFetching}
-            onChange={collection => setRuleEdit({ ...rule, collection })} />
+            onChange={collection => updateRule({ ...rule, collection })} />
           {(library.error || (directory && !directory.can_write)) && <Alert type="warning"
             title="请先在连接设置中授权 Zotero 写入" />}
           {unavailableRule && <Alert type="warning" title="当前归档目标已不可用，请重新选择分类" />}
@@ -166,7 +170,7 @@ export default function DeliverySettings() {
         <Select aria-label="桌面提醒样式" value={selected.reminder_style ?? 'overlay'} style={{ width: 188 }}
           options={[{ value: 'overlay', label: 'PersonaRadar 右下角提醒' }, { value: 'system', label: 'Windows 系统通知' }]}
           onChange={reminder_style => change({ reminder_style })} />
-        <Button loading={sample.isPending} onClick={() => sample.mutate()}>发送测试提醒</Button>
+        <Button loading={sample.isPending} onClick={() => { resetMutationErrors(); sample.mutate() }}>发送测试提醒</Button>
         <Checkbox checked={startup.data === true} disabled={startup.isPending || Boolean(startup.error)}
           onChange={e => changeStartup.mutate(e.target.checked)}>随 Windows 登录启动</Checkbox>
       </>}
@@ -182,7 +186,7 @@ export default function DeliverySettings() {
               {source.failed && <Tag color="warning">最近检查失败</Tag>}
               <Switch aria-label={'启用 ' + source.name} checked={source.enabled && source.feed_enabled}
                 disabled={updateFeeds.isPending || !source.feed_enabled}
-                onChange={() => updateFeeds.mutate({ toggle: source.id })} />
+                onChange={() => { resetMutationErrors(); updateFeeds.mutate({ toggle: source.id }) }} />
             </Space>
             <Typography.Text type="secondary">最近成功 · {deliveryTime(source.last_success_at, data.timezone)}
               {'　'}最新内容 · {deliveryTime(source.latest_item_at, data.timezone)}
@@ -193,15 +197,15 @@ export default function DeliverySettings() {
           <details><summary><DisclosureChevron /><span>其他可启用来源</span></summary>
             <Space wrap>{data.sources.filter(source => !source.preset && !source.enabled && source.feed_enabled)
               .map(source => <Button key={source.id} disabled={updateFeeds.isPending}
-                onClick={() => updateFeeds.mutate({ toggle: source.id })}>启用 {source.name}</Button>)}</Space>
+                onClick={() => { resetMutationErrors(); updateFeeds.mutate({ toggle: source.id }) }}>启用 {source.name}</Button>)}</Space>
           </details>
         )}
         <Space wrap>
           <Input aria-label="RSS 或 Atom 地址" value={feedUrl} maxLength={1000}
-            placeholder="添加 RSS 或 Atom 地址" onChange={e => { setFeedUrl(e.target.value); preview.reset() }} />
-          <Button disabled={!feedUrl.trim()} loading={preview.isPending} onClick={() => preview.mutate(feedUrl.trim())}>预览</Button>
+            placeholder="添加 RSS 或 Atom 地址" onChange={e => { setFeedUrl(e.target.value); preview.reset(); resetMutationErrors() }} />
+          <Button disabled={!feedUrl.trim()} loading={preview.isPending} onClick={() => { resetMutationErrors(); preview.mutate(feedUrl.trim()) }}>预览</Button>
           <Button disabled={!preview.isSuccess || preview.variables !== feedUrl.trim()} loading={updateFeeds.isPending}
-            onClick={() => updateFeeds.mutate({ add: feedUrl.trim() })}>添加来源</Button>
+            onClick={() => { resetMutationErrors(); updateFeeds.mutate({ add: feedUrl.trim() }) }}>添加来源</Button>
         </Space>
         {preview.error && <Alert type="warning" showIcon title={preview.error.message} />}
         {preview.data && <ul>{preview.data.items.map((item, index) => <li key={index}>{item.title}</li>)}</ul>}

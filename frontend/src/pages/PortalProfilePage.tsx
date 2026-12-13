@@ -29,6 +29,7 @@ import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { PageTitle, RefreshButton } from '../components/Common'
 import { guardedProfileNavigation } from '../components/profileNavigation'
+import { safeHttpUrl } from '../components/safeUrl'
 import PortalResearchDirectionsPage, { ProfileSummary } from './PortalResearchDirectionsPage'
 import type {
   AcademicProfile,
@@ -289,9 +290,16 @@ function NewsFeedsEditor() {
                   {!item.feed_enabled && <Tag>后台已停用</Tag>}
                 </Space>
                 <div>
-                  <Typography.Link href={item.homepage || item.url} target="_blank" rel="noreferrer">
-                    {item.url}
-                  </Typography.Link>
+                  {(() => {
+                    const feedHref = safeHttpUrl(item.homepage) ?? safeHttpUrl(item.url)
+                    return feedHref ? (
+                      <Typography.Link href={feedHref} target="_blank" rel="noopener noreferrer">
+                        {item.url}
+                      </Typography.Link>
+                    ) : (
+                      <Typography.Text type="secondary">{item.url}</Typography.Text>
+                    )
+                  })()}
                 </div>
               </div>
               <Switch
@@ -715,9 +723,16 @@ function FollowsEditor({
             renderItem={(item) => (
               <List.Item>
                 <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                  <Typography.Link href={item.url} target="_blank" strong>
-                    {item.title}
-                  </Typography.Link>
+                  {(() => {
+                    const matchUrl = safeHttpUrl(item.url)
+                    return matchUrl ? (
+                      <Typography.Link href={matchUrl} target="_blank" rel="noopener noreferrer" strong>
+                        {item.title}
+                      </Typography.Link>
+                    ) : (
+                      <Typography.Text strong>{item.title}</Typography.Text>
+                    )
+                  })()}
                   <Space wrap>
                     {item.matched_follows.map((hit) => (
                       <Tag color="green" key={`${hit.kind}:${hit.key}`}>

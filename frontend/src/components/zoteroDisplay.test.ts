@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ZoteroExportReceipt } from '../types'
 import { receiptView } from './feed/useRecommendationFeed'
-import { buildZoteroExportInit, latestExportByPaper, zoteroExportStatusMeta, zoteroModeLabel, zoteroReasonText, zoteroWebPdfStrategyLabel } from './zoteroDisplay'
+import { buildZoteroExportInit, isZoteroExportActive, isZoteroExportStale, latestExportByPaper, loadZoteroCollections, ZOTERO_EXPORT_STALE_MS, zoteroExportStatusMeta, zoteroModeLabel, zoteroReasonText, zoteroWebPdfStrategyLabel } from './zoteroDisplay'
 
 describe('Zotero 显示与导出', () => {
   it('区分三种连接模式与四种 Web PDF 策略', () => {
@@ -47,6 +47,30 @@ describe('Zotero 显示与导出', () => {
     expect(zoteroExportStatusMeta(status)).toEqual({ label, color, active })
   })
 
+  it('未知导出状态返回安全兜底且不触发轮询', () => {
+    expect(zoteroExportStatusMeta('cancelled')).toEqual({ label: '状态未知（cancelled）', color: 'default', active: false })
+    expect(zoteroExportStatusMeta('')).toEqual({ label: '状态未知', color: 'default', active: false })
+  })
+
+  it('超过 10 分钟的排队或写入中回执停止轮询并允许重试', () => {
+    const now = Date.parse('2026-12-11T00:15:00Z')
+    const fresh: ZoteroExportReceipt = {
+      export_id: 'e-fresh', paper_id: 1, status: 'running', mode: 'local', library_id: '1',
+      collection_key: 'AI', collection_path: 'AI', trigger: 'manual',
+      item_key: null, note_key: null, retryable: false,
+      error_code: null, error_message: null,
+      created_at: new Date(now - ZOTERO_EXPORT_STALE_MS + 30_000).toISOString(),
+      finished_at: null,
+    }
+    const stale = { ...fresh, export_id: 'e-stale', created_at: new Date(now - ZOTERO_EXPORT_STALE_MS - 1_000).toISOString() }
+    expect(isZoteroExportStale(fresh, now)).toBe(false)
+    expect(isZoteroExportActive(fresh, now)).toBe(true)
+    expect(isZoteroExportStale(stale, now)).toBe(true)
+    expect(isZoteroExportActive(stale, now)).toBe(false)
+    expect(receiptView(fresh, now)).toMatchObject({ busy: true, tone: 'writing' })
+    expect(receiptView(stale, now)).toMatchObject({ busy: false, tone: 'partial', actionLabel: '重试续补' })
+  })
+
   it('提交幂等键，只有指定目标时附带请求体', () => {
     const base = { method: 'POST', headers: { 'Idempotency-Key': 'req-1' } }
     expect(buildZoteroExportInit(undefined, 'req-1')).toEqual(base)
@@ -66,5 +90,24 @@ describe('Zotero 显示与导出', () => {
     expect(latestExportByPaper([first, other, second])).toEqual({ 1: second, 2: other })
     expect(latestExportByPaper([second, first])).toEqual({ 1: second })
     expect(latestExportByPaper([])).toEqual({})
+  })
+
+  it('当不可读或 page_size<=0 时停止继续分页拉取集合', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        mode: 'local', library_id: '1', can_read: false, can_write: false,
+        items: [], total: 100, page: 1, page_size: 0, reason_code: 'desktop_offline',
+      }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const result = await loadZoteroCollections()
+      expect(result.can_read).toBe(false)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

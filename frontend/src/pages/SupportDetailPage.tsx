@@ -65,7 +65,7 @@ function Attachments({ files, base }: { files: SupportFile[]; base: string }) {
             <a
               href={`${base}/files/${file.id}?mode=download`}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
             >
               <DownloadOutlined /> 下载原文件
             </a>
@@ -664,6 +664,7 @@ export default function SupportDetailPage({
                         key={format}
                         href={`${base}/tickets/${ticket.ticket_no}/export?format=${format}`}
                         target="_blank"
+                        rel="noopener noreferrer"
                         icon={<DownloadOutlined />}
                       >
                         {format === 'zip' ? '附件 ZIP' : format.toUpperCase()}

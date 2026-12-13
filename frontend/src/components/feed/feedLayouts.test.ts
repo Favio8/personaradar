@@ -34,7 +34,8 @@ describe('receiptView', () => {
     expect(receiptView(receipt({ pdf_status: 'unavailable' }))?.actionLabel).toBe('补传 PDF')
   })
   it('blocks a second export while notes are still being written', () => {
-    expect(receiptView(receipt({ status: 'running' }))).toMatchObject({ tone: 'writing', busy: true })
+    const now = Date.parse('2026-12-07T00:05:00Z')
+    expect(receiptView(receipt({ status: 'running' }), now)).toMatchObject({ tone: 'writing', busy: true })
   })
   it('flags a succeeded export without its note as incomplete', () => {
     expect(receiptView(receipt({ note_key: null }))).toMatchObject({ label: '回执不完整', tone: 'partial' })
@@ -103,6 +104,12 @@ describe('dates', () => {
     expect(dayLabel(new Date().toISOString())).toBe('今天')
     expect(dayLabel(new Date(Date.now() - 86_400_000).toISOString())).toBe('昨天')
     expect(dayLabel(null)).toBe('')
+  })
+  it('groups delivery days according to the configured timezone', () => {
+    const now = new Date('2026-12-09T17:30:00Z') // 2026-12-10 01:30 in Asia/Shanghai, 2026-12-09 in UTC
+    expect(dayLabel('2026-12-09T16:30:00Z', 'Asia/Shanghai', now)).toBe('今天')
+    expect(dayLabel('2026-12-09T15:30:00Z', 'Asia/Shanghai', now)).toBe('昨天')
+    expect(dayLabel('2026-12-09T15:30:00Z', 'UTC', now)).toBe('今天')
   })
   it('writes the masthead date in Chinese numerals', () => {
     expect(mastheadDate(new Date(2026, 11, 9))).toBe('二〇二六年十二月九日 · 星期三')

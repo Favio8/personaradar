@@ -24,6 +24,7 @@ import { GridComponent, TooltipComponent, VisualMapComponent } from 'echarts/com
 import { CanvasRenderer } from 'echarts/renderers'
 import { api, queryString } from '../api'
 import { PageTitle, RefreshButton } from '../components/Common'
+import { safeHttpUrl } from '../components/safeUrl'
 import type {
   Chat,
   CoverageMatrix,
@@ -295,14 +296,16 @@ export default function SupervisorPage() {
                       title: '论文',
                       dataIndex: 'title',
                       ellipsis: true,
-                      render: (value, row) =>
-                        row.url ? (
-                          <Typography.Link href={row.url} target="_blank">
+                      render: (value, row) => {
+                        const safeUrl = safeHttpUrl(row.url)
+                        return safeUrl ? (
+                          <Typography.Link href={safeUrl} target="_blank" rel="noopener noreferrer">
                             {value}
                           </Typography.Link>
                         ) : (
                           value
-                        ),
+                        )
+                      },
                     },
                     { title: '人数', dataIndex: 'member_count', width: 70 },
                     {
@@ -365,14 +368,16 @@ export default function SupervisorPage() {
                 {
                   title: '论文',
                   dataIndex: 'title',
-                  render: (value, row) =>
-                    row.url ? (
-                      <Typography.Link href={row.url} target="_blank">
+                  render: (value, row) => {
+                    const safeUrl = safeHttpUrl(row.url)
+                    return safeUrl ? (
+                      <Typography.Link href={safeUrl} target="_blank" rel="noopener noreferrer">
                         {value}
                       </Typography.Link>
                     ) : (
                       value
-                    ),
+                    )
+                  },
                 },
                 { title: '相关成员数', dataIndex: 'member_count', width: 120 },
                 {
@@ -520,14 +525,16 @@ function ReportDetail({ data }: { data: WeeklyReportData }) {
               title: '论文',
               dataIndex: 'title',
               ellipsis: true,
-              render: (value, row) =>
-                row.url ? (
-                  <Typography.Link href={row.url} target="_blank">
+              render: (value, row) => {
+                const safeUrl = safeHttpUrl(row.url)
+                return safeUrl ? (
+                  <Typography.Link href={safeUrl} target="_blank" rel="noopener noreferrer">
                     {value}
                   </Typography.Link>
                 ) : (
                   value
-                ),
+                )
+              },
             },
             { title: '人数', dataIndex: 'member_count', width: 70 },
             {
@@ -555,14 +562,16 @@ function ReportDetail({ data }: { data: WeeklyReportData }) {
               title: '论文',
               dataIndex: 'title',
               ellipsis: true,
-              render: (value, row) =>
-                row.url ? (
-                  <Typography.Link href={row.url} target="_blank">
+              render: (value, row) => {
+                const safeUrl = safeHttpUrl(row.url)
+                return safeUrl ? (
+                  <Typography.Link href={safeUrl} target="_blank" rel="noopener noreferrer">
                     {value}
                   </Typography.Link>
                 ) : (
                   value
-                ),
+                )
+              },
             },
             { title: '人数', dataIndex: 'member_count', width: 70 },
             {
@@ -581,10 +590,12 @@ function ReportDetail({ data }: { data: WeeklyReportData }) {
         <Empty description="上周暂无成员点评" />
       ) : (
         <Space direction="vertical" style={{ width: '100%' }} size={12}>
-          {comments.map((group: WeeklyCommentGroup) => (
+          {comments.map((group: WeeklyCommentGroup) => {
+            const groupUrl = safeHttpUrl(group.url)
+            return (
             <Card key={group.paper_id} size="small" title={
-              group.url ? (
-                <Typography.Link href={group.url} target="_blank">
+              groupUrl ? (
+                <Typography.Link href={groupUrl} target="_blank" rel="noopener noreferrer">
                   {group.title}
                 </Typography.Link>
               ) : (
@@ -600,7 +611,8 @@ function ReportDetail({ data }: { data: WeeklyReportData }) {
                 ))}
               </Space>
             </Card>
-          ))}
+            )
+          })}
         </Space>
       )}
     </>

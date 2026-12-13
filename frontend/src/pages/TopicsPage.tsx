@@ -8,6 +8,7 @@ import { api, formatApiDetail, queryString } from '../api'
 import { resolveApiUrl } from '../desktopBridge'
 import { PageTitle, RefreshButton } from '../components/Common'
 import Markdown from '../components/Markdown'
+import { safeHttpUrl } from '../components/safeUrl'
 import './TopicsPage.css'
 
 interface Source { id: number; title: string; url: string; original_url?: string; kind: string; evidence: string; published_at: string | null; discovered_at?: string; provider?: string; fetched_at?: string; cache_status?: string; citable?: boolean; fetch_status?: string; support_role?: 'core' | 'background' | 'case_study'; provenance?: { mirror?: boolean }; quality?: { score1?: number; score2?: number; decision: string; reason: string }; event?: { related_source_ids: number[] }; authors?: string[]; venue?: string | null; year?: number | null; doi?: string | null; evidence_note?: string; source_layer?: string; citation_count?: number; relevance_score?: number }
@@ -112,8 +113,9 @@ function SourceLinks({ ids, sources }: { ids: number[]; sources: Source[] }) {
   return <Space wrap size={8}>{[...new Set(ids)].map(id => {
     const source = sources.find(item => item.id === id)
     if (!source) return null
-    return source.url
-      ? <Typography.Link key={id} href={source.url} target="_blank" rel="noopener noreferrer">[{id}] {source.title}</Typography.Link>
+    const safeUrl = safeHttpUrl(source.url)
+    return safeUrl
+      ? <Typography.Link key={id} href={safeUrl} target="_blank" rel="noopener noreferrer">[{id}] {source.title}</Typography.Link>
       : <Typography.Text key={id}>[{id}] {source.title}</Typography.Text>
   })}</Space>
 }
@@ -357,9 +359,14 @@ function TopicDetail({ id, base, member, personalWorkspace, onClose }: { id: str
       <SourceLinks ids={section.source_ids} sources={sources} />
     </Card>)}
     {sources.length > 0 && <Card title={`参考资料（${sources.length}）`}>
-      {sources.map(source => <div key={source.id} className="topic-source">
-        <Typography.Link href={source.url} target="_blank" rel="noopener noreferrer">[{source.id}] {source.title}</Typography.Link>
-        {source.original_url && <Typography.Link href={source.original_url} target="_blank" rel="noopener noreferrer"> · 阅读原文</Typography.Link>}
+      {sources.map(source => {
+        const safeUrl = safeHttpUrl(source.url)
+        const safeOrig = safeHttpUrl(source.original_url)
+        return <div key={source.id} className="topic-source">
+        {safeUrl
+          ? <Typography.Link href={safeUrl} target="_blank" rel="noopener noreferrer">[{source.id}] {source.title}</Typography.Link>
+          : <Typography.Text>[{source.id}] {source.title}</Typography.Text>}
+        {safeOrig && <Typography.Link href={safeOrig} target="_blank" rel="noopener noreferrer"> · 阅读原文</Typography.Link>}
         {!!source.authors?.length && <div>{source.authors.slice(0, 5).join('、')}{source.venue ? ` · ${source.venue}` : ''}{source.year ? ` · ${source.year}` : ''}{source.citation_count ? ` · 被引 ${source.citation_count}` : ''}</div>}
         {source.quality && <div><Tag color={source.citable ? 'green' : 'orange'}>{source.citable ? '通过相关性校验' : '未用于正文'}</Tag>{source.quality.score1 != null && <span>两次评分：{source.quality.score1} / {source.quality.score2} · </span>}{source.quality.reason}</div>}
         {source.event && source.event.related_source_ids.length > 1 && <Typography.Text type="secondary">同一事实包含 {source.event.related_source_ids.length} 条可见来源</Typography.Text>}
@@ -376,7 +383,8 @@ function TopicDetail({ id, base, member, personalWorkspace, onClose }: { id: str
           {source.fetched_at && <Typography.Text type="secondary">获取于 {new Date(source.fetched_at).toLocaleString()}</Typography.Text>}
           {source.fetch_status && source.fetch_status !== 'extracted' && <Tag>{({ challenge: '页面要求访问验证', access_restricted: '正文访问受限，可能需要登录或付费', encrypted: 'PDF 已加密', no_text: '未提取到足够文字，PDF 可能为扫描件', encoding_error: '正文编码异常', rate_limited: '正文来源限流', unsupported: '不支持的文档格式' } as Record<string, string>)[source.fetch_status] || '未取得可用正文'}</Tag>}
         </Space>
-      </div>)}
+      </div>
+      })}
     </Card>}
     <Collapse items={[{ key: 'instructions', label: '调研要求与检索说明', children: <>
       <Typography.Paragraph className="topic-prose">{row.instructions}</Typography.Paragraph>

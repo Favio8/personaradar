@@ -10,6 +10,7 @@ import { PageTitle } from '../components/Common'
 import { DisclosureChevron } from '../components/DisclosureChevron'
 import { buildRunScanInit, SOURCE_DISPLAY_NAMES } from '../components/paperDecisionDisplay'
 import { shouldSuggestSourceKey } from '../components/paperSourceSettings'
+import { safeHttpUrl } from '../components/safeUrl'
 import type { RadarScanPlan } from '../types'
 import type { PortalProfileBundle } from '../types'
 import { isManagedWorkspace, serviceWaitText } from '../desktopBridge'
@@ -221,10 +222,13 @@ function ScanTaskBar({ scan, history, actions }: { scan: Scan; history?: boolean
           : `已完成相关性匹配，正在核查 · 已核查 ${papers.reviewed ?? 0} 篇 · ${papers.eligible ?? 0} 篇通过核查`}</span>
       {!!papers.previews?.length && <details className="ink-scan-rationale">
         <summary><DisclosureChevron /><span>查看已发现候选</span></summary>
-        <ul className="radar-detail-list">{papers.previews.map(paper => <li key={paper.id}>
-          {/^https?:\/\//i.test(paper.url) ? <a href={paper.url} target="_blank" rel="noreferrer">{paper.title}</a> : paper.title}
+        <ul className="radar-detail-list">{papers.previews.map(paper => {
+          const paperUrl = safeHttpUrl(paper.url)
+          return <li key={paper.id}>
+          {paperUrl ? <a href={paperUrl} target="_blank" rel="noopener noreferrer">{paper.title}</a> : paper.title}
           {paper.abstract && <p>{paper.abstract}</p>}
-        </li>)}</ul>
+        </li>
+        })}</ul>
       </details>}
     </div>}
     {expanded && performance && <div className="ink-scan-notes">
@@ -259,6 +263,9 @@ function FirstRunGuide({ setup, profileReady }: { setup: ReturnType<typeof useMo
     </ol>
   </section>
 }
+
+type SeenScan = { id: string; paperStatus?: string; newsStatus?: string }
+let lastSeenScan: SeenScan | null = null
 
 export default function RadarFeedPage() {
   const runtime = useWorkspaceRuntime()
@@ -318,21 +325,30 @@ export default function RadarFeedPage() {
       void client.invalidateQueries({ queryKey: ['radar-scan-history'] })
     },
   })
+  const scanId = scan.data?.id
   const paperStatus = scan.data?.phases.papers.status
   const newsStatus = scan.data?.phases.news.status
   useEffect(() => {
-    if (paperStatus === 'completed' || paperStatus === 'partial') {
+    if (!scanId) return
+    const prev = lastSeenScan
+    lastSeenScan = { id: scanId, paperStatus, newsStatus }
+    if (!prev) return
+    const isDone = (state?: string) => state === 'completed' || state === 'partial'
+    const newScan = prev.id !== scanId
+    const paperCompleted = isDone(paperStatus) && (newScan || prev.paperStatus !== paperStatus)
+    const newsCompleted = isDone(newsStatus) && (newScan || prev.newsStatus !== newsStatus)
+    if (paperCompleted) {
       void client.invalidateQueries({ queryKey: ['portal-recommendations'] })
       void client.invalidateQueries({ queryKey: ['zotero-exports'] })
       void client.invalidateQueries({ queryKey: ['desktop-notices'] })
       void client.invalidateQueries({ queryKey: ['radar-profile-events'] })
     }
-    if (newsStatus === 'completed' || newsStatus === 'partial') {
+    if (newsCompleted) {
       void client.invalidateQueries({ queryKey: ['portal-news'] })
       void client.invalidateQueries({ queryKey: ['subscription-news'] })
-      void client.invalidateQueries({ queryKey: ['desktop-notices'] })
+      if (!paperCompleted) void client.invalidateQueries({ queryKey: ['desktop-notices'] })
     }
-  }, [client, scan.data?.id, paperStatus, newsStatus])
+  }, [client, scanId, paperStatus, newsStatus])
 
   const modelState = setup.readiness.state
   const showGuide = managed && modelState !== 'checking' && (!setup.readiness.canRunModel || needsProfile)
@@ -413,6 +429,7 @@ export default function RadarFeedPage() {
         {params.has('recommendation') && <Button type="link" onClick={() => setParams({})}>查看全部推荐</Button>}
       </div>,
       directions: prefs.data?.directions ?? [],
+      timezone: prefs.data?.timezone ?? paperSchedule.data?.timezone,
       newsManager: managed ? <SubscriptionNews /> : <PortalNewsPage embedded />,
       goal, setGoal, presets: GOAL_PRESETS,
       runScan: () => { if (!blockedReason && !start.isPending) start.mutate() },

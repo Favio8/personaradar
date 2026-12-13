@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { isoDateInTimezone } from '../newsArchiveHelpers'
 import type { CollectionFilter, ReceiptView, RecommendationFeed, TierFilter } from './useRecommendationFeed'
 
 export type FeedTab = 'papers' | 'history' | 'news'
@@ -22,6 +23,8 @@ export interface FeedChrome {
   schedule: ReactNode
   /** Research directions for the history filter. */
   directions: { direction_id: number; name: string }[]
+  /** Preferred IANA timezone matching backend schedule_timezone. */
+  timezone?: string
   /** The full classic news view, opened for date archives and topic rules. */
   newsManager: ReactNode
   goal: string
@@ -96,12 +99,15 @@ export function isTypingTarget(target: EventTarget | null): boolean {
     || element.closest('[role="dialog"], .ant-select-dropdown, .ant-picker-dropdown')))
 }
 
-/** True when any Ant Design drawer or modal is currently visible on screen, regardless of focus target. */
+/** True when any Ant Design drawer, modal, popover, or dropdown is currently visible on screen, regardless of focus target. */
 export function hasOpenOverlay(): boolean {
   if (typeof document === 'undefined') return false
   if (document.querySelector('.ant-drawer-open')) return true
-  for (const wrap of document.querySelectorAll<HTMLElement>('.ant-modal-wrap')) {
-    if (getComputedStyle(wrap).display !== 'none') return true
+  for (const el of document.querySelectorAll<HTMLElement>(
+    '.ant-modal-wrap, .ant-popover:not(.ant-popover-hidden), .ant-dropdown:not(.ant-dropdown-hidden)',
+  )) {
+    const style = getComputedStyle(el)
+    if (style.display !== 'none' && style.visibility !== 'hidden') return true
   }
   return false
 }
@@ -114,15 +120,31 @@ export function formatShortTime(value?: string | null): string {
 }
 
 /** 今天 / 昨天 / 12月7日 周一, for grouping a list by delivery day. */
-export function dayLabel(value?: string | null): string {
+export function dayLabel(value?: string | null, timezone?: string, now: Date = new Date()): string {
   if (!value) return ''
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ''
-  const start = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
-  const days = Math.round((start(new Date()) - start(date)) / 86_400_000)
-  if (days === 0) return '今天'
-  if (days === 1) return '昨天'
-  return date.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' })
+  const toUtcDay = (iso: string) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso)
+    return match ? Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) : Number.NaN
+  }
+  const todayUtc = toUtcDay(isoDateInTimezone(now, timezone))
+  const itemUtc = toUtcDay(isoDateInTimezone(date, timezone))
+  if (Number.isFinite(todayUtc) && Number.isFinite(itemUtc)) {
+    const days = Math.round((todayUtc - itemUtc) / 86_400_000)
+    if (days === 0) return '今天'
+    if (days === 1) return '昨天'
+  }
+  try {
+    return date.toLocaleDateString('zh-CN', {
+      timeZone: timezone || undefined,
+      month: 'long',
+      day: 'numeric',
+      weekday: 'short',
+    })
+  } catch {
+    return date.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' })
+  }
 }
 
 const DIGITS = '〇一二三四五六七八九'

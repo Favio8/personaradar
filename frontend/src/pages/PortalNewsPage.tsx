@@ -19,6 +19,7 @@ import { LinkOutlined } from '@ant-design/icons'
 import type { Dayjs } from 'dayjs'
 import { api } from '../api'
 import { PageTitle, RefreshButton } from '../components/Common'
+import { safeHttpUrl } from '../components/safeUrl'
 import type { PageResult, PortalMe, PortalNewsItem } from '../types'
 
 interface Filters {
@@ -95,13 +96,23 @@ export default function PortalNewsPage({ embedded = false }: { embedded?: boolea
         <>
           <List
             dataSource={listQuery.data.items}
-            renderItem={(item) => (
+            renderItem={(item) => {
+              const newsUrl = safeHttpUrl(item.news.url)
+              const originalUrl = safeHttpUrl(item.news.original_url)
+              const primaryUrl = originalUrl ?? newsUrl
+              return (
               <Card style={{ marginBottom: 12 }} key={item.id}>
                 <Space direction="vertical" style={{ width: '100%' }} size={8}>
                   <Space wrap align="center">
-                    <Typography.Link href={item.news.url} target="_blank" strong style={{ fontSize: 16 }}>
-                      {item.news.title}
-                    </Typography.Link>
+                    {newsUrl ? (
+                      <Typography.Link href={newsUrl} target="_blank" rel="noopener noreferrer" strong style={{ fontSize: 16 }}>
+                        {item.news.title}
+                      </Typography.Link>
+                    ) : (
+                      <Typography.Text strong style={{ fontSize: 16 }}>
+                        {item.news.title}
+                      </Typography.Text>
+                    )}
                     <Tag>{item.news.source_name}</Tag>
                     {item.news.source_kind === 'member_rss' ? (
                       <Tag color="purple">成员源</Tag>
@@ -122,29 +133,34 @@ export default function PortalNewsPage({ embedded = false }: { embedded?: boolea
                     <Typography.Text><Tag color="cyan">推荐理由</Tag>{item.reason}</Typography.Text>
                   )}
                   {(item.news.withdrawn || item.news.correction_pending) && <Alert type="warning" message={embedded ? '来源已撤回或更正，旧摘要已隐藏。' : '来源已撤回或更正，旧摘要已隐藏；已发出的飞书卡片无法自动收回。'} />}
-                  {!!item.news.alternate_sources?.length && <Collapse size="small" items={[{ key: 'sources', label: '同一事实的其他来源（' + item.news.alternate_sources.length + '）', children: <Space direction="vertical">{item.news.alternate_sources.map(source => <Space key={source.id} wrap><Typography.Link href={source.url} target="_blank" rel="noopener noreferrer">{source.source_name} · {source.title}</Typography.Link>{source.original_url && source.original_url !== source.url && <Typography.Link href={source.original_url} target="_blank" rel="noopener noreferrer">阅读原文</Typography.Link>}</Space>)}</Space> }]} />}
+                  {!!item.news.alternate_sources?.length && <Collapse size="small" items={[{ key: 'sources', label: '同一事实的其他来源（' + item.news.alternate_sources.length + '）', children: <Space direction="vertical">{item.news.alternate_sources.map(source => { const srcUrl = safeHttpUrl(source.url); const srcOrig = safeHttpUrl(source.original_url); return <Space key={source.id} wrap>{srcUrl ? <Typography.Link href={srcUrl} target="_blank" rel="noopener noreferrer">{source.source_name} · {source.title}</Typography.Link> : <Typography.Text>{source.source_name} · {source.title}</Typography.Text>}{srcOrig && srcOrig !== srcUrl && <Typography.Link href={srcOrig} target="_blank" rel="noopener noreferrer">阅读原文</Typography.Link>}</Space> })}</Space> }]} />}
                   <Typography.Paragraph type="secondary" ellipsis={{ rows: 3, expandable: true, symbol: '展开' }} style={{ marginBottom: 0 }}>
                     {item.news.summary_zh || item.news.summary}
                   </Typography.Paragraph>
                   {item.news.provider === 'aihot' ? (
-                    <Space>
-                      <Typography.Link href={item.news.url} target="_blank" rel="noopener noreferrer">
-                        <LinkOutlined /> AIHOT
-                      </Typography.Link>
-                      {item.news.original_url ? (
-                        <Typography.Link href={item.news.original_url} target="_blank" rel="noopener noreferrer">
-                          阅读原文
-                        </Typography.Link>
-                      ) : null}
-                    </Space>
-                  ) : (
-                    <Typography.Link href={item.news.original_url || item.news.url} target="_blank" rel="noopener noreferrer">
+                    (newsUrl || originalUrl) ? (
+                      <Space>
+                        {newsUrl && (
+                          <Typography.Link href={newsUrl} target="_blank" rel="noopener noreferrer">
+                            <LinkOutlined /> AIHOT
+                          </Typography.Link>
+                        )}
+                        {originalUrl && (
+                          <Typography.Link href={originalUrl} target="_blank" rel="noopener noreferrer">
+                            阅读原文
+                          </Typography.Link>
+                        )}
+                      </Space>
+                    ) : null
+                  ) : primaryUrl ? (
+                    <Typography.Link href={primaryUrl} target="_blank" rel="noopener noreferrer">
                       <LinkOutlined /> 原文
                     </Typography.Link>
-                  )}
+                  ) : null}
                 </Space>
               </Card>
-            )}
+              )
+            }}
           />
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
             <Pagination

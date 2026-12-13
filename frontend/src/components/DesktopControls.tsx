@@ -9,10 +9,30 @@ export default function DesktopControls() {
   const ipc = window.__TAURI_INTERNALS__
   useEffect(() => {
     if (!ipc) return
-    const sync = () => { void ipc.invoke<boolean>('desktop_window_action', { action: 'state' }).then(setMaximized, () => {}) }
+    let cancelled = false
+    let rafId: number | null = null
+    let seq = 0
+    const sync = () => {
+      const current = ++seq
+      void ipc.invoke<boolean>('desktop_window_action', { action: 'state' }).then(
+        value => { if (!cancelled && current === seq) setMaximized(value) },
+        () => {},
+      )
+    }
+    const onResize = () => {
+      if (rafId !== null) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null
+        if (!cancelled) sync()
+      })
+    }
     sync()
-    window.addEventListener('resize', sync)
-    return () => window.removeEventListener('resize', sync)
+    window.addEventListener('resize', onResize)
+    return () => {
+      cancelled = true
+      if (rafId !== null) window.cancelAnimationFrame(rafId)
+      window.removeEventListener('resize', onResize)
+    }
   }, [ipc])
   if (!isTauriDesktop() || !ipc) return null
   const action = (name: string) => {

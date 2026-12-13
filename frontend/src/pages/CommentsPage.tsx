@@ -5,6 +5,7 @@ import { CommentOutlined, DislikeOutlined, LikeOutlined, MehOutlined } from '@an
 import dayjs from 'dayjs'
 import { api, queryString } from '../api'
 import { PageTitle, RefreshButton } from '../components/Common'
+import { safeHttpUrl } from '../components/safeUrl'
 import { sentimentTags } from '../components/sentimentTags'
 import type { AdminComment, Chat, PageResult } from '../types'
 
@@ -106,11 +107,16 @@ export default function CommentsPage() {
             title: '论文',
             key: 'paper',
             width: 280,
-            render: (_, row) => (
-              <a href={row.paper_url} target="_blank" rel="noreferrer">
-                {row.paper_title}
-              </a>
-            ),
+            render: (_, row) => {
+              const safeUrl = safeHttpUrl(row.paper_url)
+              return safeUrl ? (
+                <a href={safeUrl} target="_blank" rel="noopener noreferrer">
+                  {row.paper_title}
+                </a>
+              ) : (
+                row.paper_title
+              )
+            },
           },
           { title: '点评内容', dataIndex: 'content', ellipsis: true },
           {

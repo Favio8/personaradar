@@ -15,7 +15,13 @@ function getCookie(name: string): string {
   const item = document.cookie
     .split('; ')
     .find((entry) => entry.startsWith(`${name}=`))
-  return item ? decodeURIComponent(item.split('=').slice(1).join('=')) : ''
+  if (!item) return ''
+  const raw = item.split('=').slice(1).join('=')
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
 }
 
 function fieldLabel(loc: unknown): string {
@@ -66,6 +72,16 @@ function isLoginRequest(path: string): boolean {
   return /\/auth\/login\/?$/.test(path)
 }
 
+export function isSessionLoginPath(pathname: string): boolean {
+  return pathname === '/login' || pathname === '/portal/login'
+}
+
+function dispatchSessionExpired(isMemberScope: boolean): void {
+  if (typeof window === 'undefined') return
+  if (isSessionLoginPath(window.location?.pathname ?? '')) return
+  window.dispatchEvent(new Event(isMemberScope ? 'member-session-expired' : 'admin-session-expired'))
+}
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
@@ -83,8 +99,8 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers,
     credentials: 'include',
   })
-  if (response.status === 401 && !isLoginRequest(path) && typeof window !== 'undefined') {
-    window.dispatchEvent(new Event(isMemberScope ? 'member-session-expired' : 'admin-session-expired'))
+  if (response.status === 401 && !isLoginRequest(path)) {
+    dispatchSessionExpired(isMemberScope)
   }
   if (!response.ok) {
     const fallback = `请求失败 (${response.status})`
@@ -128,7 +144,13 @@ export function uploadFile<T>(
   const isMemberScope = path.startsWith('/api/member')
   const csrf = getCookie(isMemberScope ? 'rr_member_csrf' : 'rr_csrf')
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new ApiError(0, '上传已取消'))
+      return
+    }
     const xhr = new XMLHttpRequest()
+    const onAbort = () => xhr.abort()
+    const cleanup = () => signal?.removeEventListener('abort', onAbort)
     xhr.open('POST', resolveApiUrl(path))
     xhr.withCredentials = true
     xhr.setRequestHeader('Content-Type', contentType)
@@ -141,6 +163,7 @@ export function uploadFile<T>(
       }
     }
     xhr.onload = () => {
+      cleanup()
       let payload: unknown
       try {
         payload = JSON.parse(xhr.responseText)
@@ -151,8 +174,8 @@ export function uploadFile<T>(
         resolve(payload as T)
         return
       }
-      if (xhr.status === 401 && typeof window !== 'undefined') {
-        window.dispatchEvent(new Event(isMemberScope ? 'member-session-expired' : 'admin-session-expired'))
+      if (xhr.status === 401 && !isLoginRequest(path)) {
+        dispatchSessionExpired(isMemberScope)
       }
       const detail = formatApiDetail(
         (payload as { detail?: unknown } | undefined)?.detail,
@@ -160,9 +183,20 @@ export function uploadFile<T>(
       )
       reject(new ApiError(xhr.status, detail))
     }
-    xhr.onerror = () => reject(new ApiError(0, '网络错误，请稍后重试'))
-    xhr.onabort = () => reject(new ApiError(0, '上传已取消'))
-    signal?.addEventListener('abort', () => xhr.abort(), { once: true })
+    xhr.onerror = () => {
+      cleanup()
+      reject(new ApiError(0, '网络错误，请稍后重试'))
+    }
+    xhr.onabort = () => {
+      cleanup()
+      reject(new ApiError(0, '上传已取消'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (signal?.aborted) {
+      cleanup()
+      xhr.abort()
+      return
+    }
     xhr.send(file)
   })
 }

@@ -5,11 +5,39 @@ export type Motion = 'system' | 'reduced'
 /** Layout of the paper feed home page: the original cards, a list + reader split, or an editorial front page. */
 export type FeedLayout = 'classic' | 'clarity' | 'edition'
 const event = 'radar-appearance'
+const palettes: readonly Palette[] = ['paper', 'warm', 'mist']
+const motions: readonly Motion[] = ['system', 'reduced']
 const feedLayouts: readonly FeedLayout[] = ['classic', 'clarity', 'edition']
 
+function readStorage(key: string): string | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null
+  } catch {
+    return null
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(key, value)
+  } catch {
+    // Ignore storage quota or restricted-mode errors.
+  }
+}
+
+function readPalette(): Palette {
+  const stored = readStorage('radar.palette')
+  return palettes.includes(stored as Palette) ? (stored as Palette) : 'paper'
+}
+
+function readMotion(): Motion {
+  const stored = readStorage('radar.motion')
+  return motions.includes(stored as Motion) ? (stored as Motion) : 'system'
+}
+
 function readFeedLayout(): FeedLayout {
-  const stored = localStorage.getItem('radar.feedLayout')
-  return feedLayouts.includes(stored as FeedLayout) ? stored as FeedLayout : 'clarity'
+  const stored = readStorage('radar.feedLayout')
+  return feedLayouts.includes(stored as FeedLayout) ? (stored as FeedLayout) : 'clarity'
 }
 
 function subscribe(callback: () => void) {
@@ -35,16 +63,16 @@ function systemPrefersReducedMotion() {
 }
 
 export function useAppearance() {
-  const palette = useSyncExternalStore(subscribe, () => localStorage.getItem('radar.palette') || 'paper')
-  const motion = useSyncExternalStore(subscribe, () => localStorage.getItem('radar.motion') || 'system')
+  const palette = useSyncExternalStore(subscribe, readPalette, () => 'paper' as Palette)
+  const motion = useSyncExternalStore(subscribe, readMotion, () => 'system' as Motion)
   const systemReduced = useSyncExternalStore(subscribeMotionQuery, systemPrefersReducedMotion, () => false)
-  const feedLayout = useSyncExternalStore(subscribe, readFeedLayout)
+  const feedLayout = useSyncExternalStore(subscribe, readFeedLayout, () => 'clarity' as FeedLayout)
   return {
     palette, motion, feedLayout,
-    setFeedLayout(value: FeedLayout) { localStorage.setItem('radar.feedLayout', value); window.dispatchEvent(new Event(event)) },
+    setFeedLayout(value: FeedLayout) { writeStorage('radar.feedLayout', value); window.dispatchEvent(new Event(event)) },
     /** True when either the OS or the in-app setting asks for less motion. */
     reducedMotion: motion === 'reduced' || systemReduced,
-    setPalette(value: Palette) { localStorage.setItem('radar.palette', value); window.dispatchEvent(new Event(event)) },
-    setMotion(value: Motion) { localStorage.setItem('radar.motion', value); window.dispatchEvent(new Event(event)) },
+    setPalette(value: Palette) { writeStorage('radar.palette', value); window.dispatchEvent(new Event(event)) },
+    setMotion(value: Motion) { writeStorage('radar.motion', value); window.dispatchEvent(new Event(event)) },
   }
 }

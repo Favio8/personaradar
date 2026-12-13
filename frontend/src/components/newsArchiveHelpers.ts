@@ -14,7 +14,7 @@ export function topicRuleFor(label: string, rules: TopicRule[]): 'followed' | 'b
   return found ? found.preference : null
 }
 
-function isoDateInTimezone(date: Date, timezone?: string): string {
+export function isoDateInTimezone(date: Date, timezone?: string): string {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: timezone || undefined,

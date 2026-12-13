@@ -3,6 +3,7 @@ import { Alert, Card, List, Space, Tag, Typography } from 'antd'
 import { Link, useParams } from 'react-router-dom'
 import { api } from '../api'
 import HotTrendChart from '../components/HotTrendChart'
+import { safeHttpUrl } from '../components/safeUrl'
 
 interface Report { news_item_id: number; title: string; url: string; original_url?: string | null; source_name: string; source_at: string; provider?: string }
 interface HotEventDetail {
@@ -39,14 +40,21 @@ export default function HotEventPage({ member = false }: { member?: boolean }) {
     <Typography.Title level={4}>可见事实与新进展</Typography.Title>
     {(data.facts ?? []).map(fact => <Card key={fact.fact_id} style={{ marginBottom: 12 }}>
       <Typography.Paragraph>{fact.summary}</Typography.Paragraph>
-      <List dataSource={fact.reports} renderItem={report => <List.Item>
-        <Space orientation="vertical">
-          <Typography.Text strong>{report.title}</Typography.Text>
-          <span>{report.source_name} · {time(report.source_at)}</span>
-          <span><a href={report.url} target="_blank" rel="noopener noreferrer">{report.provider === 'aihot' ? 'AIHOT 阅读页' : '阅读报道'}</a>
-            {report.original_url && <> · <a href={report.original_url} target="_blank" rel="noopener noreferrer">原文</a></>}</span>
-        </Space>
-      </List.Item>} />
+      <List dataSource={fact.reports} renderItem={report => {
+        const reportUrl = safeHttpUrl(report.url)
+        const origUrl = safeHttpUrl(report.original_url)
+        return <List.Item>
+          <Space orientation="vertical">
+            <Typography.Text strong>{report.title}</Typography.Text>
+            <span>{report.source_name} · {time(report.source_at)}</span>
+            {(reportUrl || origUrl) && <span>
+              {reportUrl && <a href={reportUrl} target="_blank" rel="noopener noreferrer">{report.provider === 'aihot' ? 'AIHOT 阅读页' : '阅读报道'}</a>}
+              {reportUrl && origUrl && ' · '}
+              {origUrl && <a href={origUrl} target="_blank" rel="noopener noreferrer">原文</a>}
+            </span>}
+          </Space>
+        </List.Item>
+      }} />
     </Card>)}
     <Card title="逐来源热度贡献">
       {data.contributions.map(row => <p key={row.publisher_key}>{row.publisher_key} · 最近报道 {time(row.source_at)} · 指数贡献 {row.contribution}</p>)}

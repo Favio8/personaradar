@@ -5,6 +5,7 @@ import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { api, queryString } from '../api'
 import { DangerConfirm, PageTitle, RefreshButton, StatusTag } from '../components/Common'
+import { safeHttpUrl } from '../components/safeUrl'
 import type { NewsFeed, PageResult } from '../types'
 
 type FeedForm = {
@@ -201,11 +202,16 @@ export default function NewsFeedsPage() {
             title: 'RSS',
             dataIndex: 'url',
             ellipsis: true,
-            render: (value, row) => (
-              <Typography.Link href={row.homepage || value} target="_blank" rel="noreferrer">
-                {value}
-              </Typography.Link>
-            ),
+            render: (value, row) => {
+              const safeUrl = safeHttpUrl(row.homepage) ?? safeHttpUrl(value)
+              return safeUrl ? (
+                <Typography.Link href={safeUrl} target="_blank" rel="noopener noreferrer">
+                  {value}
+                </Typography.Link>
+              ) : (
+                <Typography.Text>{value}</Typography.Text>
+              )
+            },
           },
           {
             title: '状态',

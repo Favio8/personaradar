@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom'
 import { api, queryString } from '../api'
 import { PageTitle } from '../components/Common'
 import HotTrendChart from '../components/HotTrendChart'
+import { safeHttpUrl } from '../components/safeUrl'
 
 interface ReportLink { news_item_id: number; title: string; url: string; original_url?: string | null; source_name: string; provider?: string }
 interface HotEntry {
@@ -122,8 +123,15 @@ export default function HotTopicsPage({ member = false }: { member?: boolean }) 
             <Typography.Paragraph type="secondary">首报 {time(item.first_report_at)} · 最新 {time(item.latest_at)}</Typography.Paragraph>
             <HotTrendChart points={item.spark ?? []} endTime={data?.computed_at} />
             <Collapse items={[{ key: 'sources', label: '查看可见报道与原文', children: <Space orientation="vertical">
-              {(item.links ?? []).map(link => <span key={link.news_item_id}><a href={link.url} target="_blank" rel="noopener noreferrer">{link.provider === 'aihot' ? 'AIHOT' : link.source_name}：{link.title}</a>
-                {link.original_url && <> · <a href={link.original_url} target="_blank" rel="noopener noreferrer">原文</a></>}</span>)}
+              {(item.links ?? []).map(link => {
+                const linkUrl = safeHttpUrl(link.url)
+                const origUrl = safeHttpUrl(link.original_url)
+                const label = `${link.provider === 'aihot' ? 'AIHOT' : link.source_name}：${link.title}`
+                return <span key={link.news_item_id}>
+                  {linkUrl ? <a href={linkUrl} target="_blank" rel="noopener noreferrer">{label}</a> : label}
+                  {origUrl && <> · <a href={origUrl} target="_blank" rel="noopener noreferrer">原文</a></>}
+                </span>
+              })}
             </Space> }]} />
           </div>
         </Space>

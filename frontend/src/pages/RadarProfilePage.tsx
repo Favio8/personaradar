@@ -44,8 +44,9 @@ function TopicListField({ profile, field }: { profile: EditableProfile; field: T
   const saved = profile[field] ?? []
   const [draft, setDraft] = useState<string[] | null>(null)
   const value = draft ?? saved
-  const dirty = draft !== null && !same(clean(draft), saved)
-  const tooMany = value.length > 100
+  const cleaned = clean(value)
+  const dirty = draft !== null && !same(cleaned, saved)
+  const tooMany = cleaned.length > 100
   const save = useMutation({
     mutationFn: (values: string[]) => api<PortalProfileBundle>('/api/member/profile', {
       method: 'PUT', body: JSON.stringify({ [field]: clean(values) }),
@@ -60,11 +61,19 @@ function TopicListField({ profile, field }: { profile: EditableProfile; field: T
   const { mutateAsync } = save
   useEffect(() => {
     const key = 'profile-' + field
-    setDirtySource(key, dirty && !tooMany ? {
-      label: meta.label, inPage: false, save: () => mutateAsync(value), discard: () => setDraft(null),
+    setDirtySource(key, dirty ? {
+      label: meta.label,
+      inPage: false,
+      save: () => {
+        if (clean(value).length > 100) {
+          return Promise.reject(new Error(`${meta.label}最多保留 100 项，请删减后再保存`))
+        }
+        return mutateAsync(value)
+      },
+      discard: () => setDraft(null),
     } : null)
     return () => setDirtySource(key, null)
-  }, [dirty, tooMany, field, meta.label, mutateAsync, value])
+  }, [dirty, field, meta.label, mutateAsync, value])
   const id = 'radar-' + field
   return <div className="ink-pref-row">
     <div className="ink-pref-head">
@@ -111,8 +120,9 @@ function LearningPanels({ data }: { data: ProfileEvents }) {
     {layers.length > 0 && <div className="radar-layers">
       {layers.map(({ key, title, rows }) => <Card key={key} title={title} size="small" className="ink-layer">
         <ul className="ink-weights">{rows.map(interest => {
-          const daysLeft = interest.expires_at
-            ? Math.max(0, Math.ceil((new Date(`${interest.expires_at.slice(0, 10)}T23:59:59`).getTime() - Date.now()) / 86_400_000))
+          const expiresAtMs = interest.expires_at ? Date.parse(interest.expires_at) : Number.NaN
+          const daysLeft = Number.isFinite(expiresAtMs)
+            ? Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 86_400_000))
             : null
           return <li key={`${interest.name}:${interest.negative}`}
             data-negative={interest.negative} title={interest.expires_at ? `到期于 ${interest.expires_at}` : undefined}>

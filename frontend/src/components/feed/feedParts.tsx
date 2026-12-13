@@ -27,7 +27,7 @@ export function ReceiptNote({ view }: { view: ReceiptView }) {
       : <span>{view.label}{receipt.item_key ? ` · 笔记 ${view.savedNotes}/${view.expectedNotes}` : ''}</span>}
     {receipt.collection_path && <span className="feed-muted">{receipt.collection_path}</span>}
     {receipt.item_key && <a href={resolveApiUrl(`/api/member/zotero/exports/${receipt.export_id}/open`)}
-      target="_blank" rel="noreferrer">打开 Zotero 条目</a>}
+      target="_blank" rel="noopener noreferrer">打开 Zotero 条目</a>}
     <span className="feed-muted">{receipt.mode === 'web' ? 'Zotero 在线库' : 'Zotero 本地库'}</span>
     {receipt.pdf_status === 'saved' && <span className="feed-muted">PDF 已附入</span>}
     {receipt.pdf_status === 'pending' && <span className="feed-muted">PDF 待处理</span>}

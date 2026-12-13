@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Card, Collapse, Empty, Input, Modal, Select, Space, Tag, Typography } from 'antd'
 import { ApiError, api, queryString } from '../api'
 import { newRequestKey } from '../requestKey'
+import { safeHttpUrl } from './safeUrl'
 import type { LabMaterialItem, LabMaterialListResponse } from '../types'
 
 type Claim = { text: string; evidence_ids: string[] }
@@ -48,9 +49,9 @@ const claimSections = [
 ] as const
 
 function SourceLink({ base, source }: { base: string; source: Evidence }) {
-  const url = source.has_file ? `${base}/materials/${source.material_id}/file` : source.source_url
+  const url = source.has_file ? `${base}/materials/${source.material_id}/file` : safeHttpUrl(source.source_url)
   return url
-    ? <a href={url} target="_blank" rel="noreferrer">{source.title}</a>
+    ? <a href={url} target="_blank" rel="noopener noreferrer">{source.title}</a>
     : <Typography.Text>{source.title}</Typography.Text>
 }
 

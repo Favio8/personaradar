@@ -6,6 +6,7 @@ import dayjs from 'dayjs'
 import { api, queryString } from '../api'
 import { DangerConfirm, PageTitle, RefreshButton, StatusTag } from '../components/Common'
 import { PaperReviewDrawer } from '../components/PaperInsight'
+import { safeHttpUrl } from '../components/safeUrl'
 import type { PageResult, Paper } from '../types'
 
 interface PaperForm extends Omit<Paper, 'id' | 'created_at' | 'published_at'> { published_at: dayjs.Dayjs }
@@ -57,6 +58,7 @@ export default function PapersPage() {
   }
 
   const current = detail.data
+  const currentUrl = safeHttpUrl(current?.url)
   return (
     <>
       <PageTitle title="论文库" description="检查论文原文、中文摘要和关联推荐" extra={<><RefreshButton onClick={() => query.refetch()} loading={query.isFetching} /><Button type="primary" icon={<PlusOutlined />} onClick={() => openEditor(null)}>人工录入</Button></>} />
@@ -93,7 +95,7 @@ export default function PapersPage() {
         ]}
       />
       {reviewId != null && <PaperReviewDrawer paperId={reviewId} member={false} onClose={() => setReviewId(null)} />}
-      <Drawer title="论文详情" open={Boolean(detailId)} onClose={() => setDetailId(undefined)} width={820} loading={detail.isPending} extra={current && <Space><Button onClick={() => setReviewId(current.id)}>质量与可复现性</Button><Button icon={<LinkOutlined />} href={current.url} target="_blank">打开原文</Button></Space>}>
+      <Drawer title="论文详情" open={Boolean(detailId)} onClose={() => setDetailId(undefined)} width={820} loading={detail.isPending} extra={current && <Space><Button onClick={() => setReviewId(current.id)}>质量与可复现性</Button>{currentUrl && <Button icon={<LinkOutlined />} href={currentUrl} target="_blank" rel="noopener noreferrer">打开原文</Button>}</Space>}>
         {current && <>
           <Typography.Title level={3} className="paper-detail-title">{current.title}</Typography.Title>
           <Space wrap className="paper-meta">

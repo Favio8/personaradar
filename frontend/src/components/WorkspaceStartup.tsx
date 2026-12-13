@@ -1,7 +1,7 @@
-import { useEffect, useState, type ReactNode } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, App, Button, Space, Typography } from 'antd'
-import { isTauriDesktop, readRuntimeStatus, openWorkspaceLogs } from '../desktopBridge'
+import { isTauriDesktop, openWorkspaceLogs, readRuntimeStatus, restartWorkspace, type RuntimeStatus } from '../desktopBridge'
 import InkSealMark from './BrandMark'
 import DesktopControls from './DesktopControls'
 import { WorkspaceRuntime } from './workspaceRuntime'
@@ -9,8 +9,10 @@ import { finishStartupPreview } from '../startupPreview'
 
 export default function WorkspaceStartup({ children }: { children: ReactNode }) {
   const desktop = isTauriDesktop()
+  const client = useQueryClient()
   const { message } = App.useApp()
   const [mountedOnce, setMountedOnce] = useState(false)
+  const prevRef = useRef<{ phase?: RuntimeStatus['phase']; base?: string }>({})
   const runtime = useQuery({
     queryKey: ['desktop-runtime'],
     queryFn: async () => {
@@ -24,15 +26,25 @@ export default function WorkspaceStartup({ children }: { children: ReactNode }) 
       : q.state.data?.phase === 'ready' && q.state.data.background_status !== 'starting' ? 5000 : 500,
   })
   const retry = useMutation({
-    mutationFn: () => {
-      const bridge = window.__TAURI_INTERNALS__
-      if (!bridge) throw new Error('桌面 IPC 未就绪')
-      return bridge.invoke('restart_workspace')
-    },
+    mutationFn: restartWorkspace,
     onSettled: () => runtime.refetch(),
   })
   const phase = runtime.data?.phase
+  const base = runtime.data?.base
   const failed = phase === 'failed' || runtime.isError
+  useEffect(() => {
+    const prev = prevRef.current
+    const baseChanged = Boolean(prev.base && base && prev.base !== base)
+    const recovered = (prev.phase === 'failed' || prev.phase === 'starting') && phase === 'ready'
+    if (baseChanged || recovered) {
+      void client.invalidateQueries({
+        predicate: query => query.queryKey[0] !== 'desktop-runtime',
+      })
+    }
+    if (phase !== undefined || base !== undefined) {
+      prevRef.current = { phase, base: base ?? prev.base }
+    }
+  }, [phase, base, client])
   useEffect(() => {
     if (failed || phase === 'external') finishStartupPreview()
     if (phase === 'ready') {
@@ -56,7 +68,7 @@ export default function WorkspaceStartup({ children }: { children: ReactNode }) 
             action={
               <Space wrap>
                 <Button size="small" type="primary" onClick={() => retry.mutate()} loading={retry.isPending}>重新连接</Button>
-                <Button size="small" onClick={() => void openWorkspaceLogs().catch(() => message.error('无法打开日志目录'))}>查看日志</Button>
+                <Button size="small" onClick={() => void openWorkspaceLogs().catch((error: unknown) => message.error(error instanceof Error && error.message ? error.message : '无法打开日志目录'))}>查看日志</Button>
               </Space>
             }
           />
@@ -77,7 +89,7 @@ export default function WorkspaceStartup({ children }: { children: ReactNode }) 
       {failed ? <Alert type="error" showIcon title="本地工作台未能启动"
         description={<>{retry.error?.message ?? runtime.data?.detail ?? runtime.error?.message}{runtime.data?.logs && <p>启动日志 · {runtime.data.logs}</p>}</>}
         action={<Space wrap><Button onClick={() => retry.mutate()} loading={retry.isPending}>重新启动</Button>
-          <Button onClick={() => void openWorkspaceLogs().catch(() => message.error('无法打开日志目录'))}>打开启动日志</Button>
+          <Button onClick={() => void openWorkspaceLogs().catch((error: unknown) => message.error(error instanceof Error && error.message ? error.message : '无法打开日志目录'))}>打开启动日志</Button>
         </Space>} /> :
         <div className="desktop-startup-status" role="status">
           <div className="desktop-startup-bar" aria-hidden="true"><span /></div>

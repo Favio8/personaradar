@@ -247,7 +247,7 @@ export default function MemberShell({ me }: { me: PortalMe }) {
             </div>
           </Space>
           <Space size={8}>
-          {support.data?.enabled && <Button type="text" icon={<CustomerServiceOutlined />} onClick={() => guardedProfileNavigation(() => navigate(supportCreateLink(location.pathname, location.search)))}>反馈</Button>}
+          {support.data?.enabled && <Button type="text" icon={<CustomerServiceOutlined />} onClick={() => guardedProfileNavigation(() => navigate(supportCreateLink(location.pathname, location.search)), { inPageOnly: false })}>反馈</Button>}
           {me.single_user_mode ? (
             <Space className="account-button">
               <Avatar size={28} icon={<UserOutlined />} />
@@ -262,7 +262,7 @@ export default function MemberShell({ me }: { me: PortalMe }) {
                 { key: 'logout', label: '退出登录', icon: <LogoutOutlined />, danger: true },
               ],
               onClick: ({ key }) => {
-                if (key === 'logout') guardedProfileNavigation(() => logout.mutate())
+                if (key === 'logout') guardedProfileNavigation(() => logout.mutate(), { inPageOnly: false })
                 if (key === 'password') setPasswordOpen(true)
               },
             }}

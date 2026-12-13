@@ -35,6 +35,7 @@ import MaterialAddModal from './MaterialAddModal'
 import MaterialEditModal from './MaterialEditModal'
 import { PaperReviewDrawer } from './PaperInsight'
 import MaterialCandidateControls from './MaterialCandidateControls'
+import { safeHttpUrl } from './safeUrl'
 
 const kindOptions: { value: LabMaterialKind; label: string }[] = [
   { value: 'paper', label: '论文' },
@@ -291,10 +292,12 @@ export default function LabMaterialPanel({
             title: '标题',
             dataIndex: 'title',
             width: 420,
-            render: (_, row) => (
+            render: (_, row) => {
+              const safeUrl = safeHttpUrl(row.url)
+              return (
               <div>
-                {row.url ? (
-                  <Typography.Link href={row.url} target="_blank" rel="noreferrer">
+                {safeUrl ? (
+                  <Typography.Link href={safeUrl} target="_blank" rel="noopener noreferrer">
                     {row.title}
                   </Typography.Link>
                 ) : (
@@ -306,7 +309,8 @@ export default function LabMaterialPanel({
                   </Typography.Text>
                 </div>
               </div>
-            ),
+              )
+            },
           },
           {
             title: '作者 / 年份',

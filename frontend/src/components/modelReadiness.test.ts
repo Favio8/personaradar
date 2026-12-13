@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { deriveModelReadiness, failureText, needsCustomCheck, type LocalModelStatus } from './modelReadiness'
+import { deriveModelReadiness, failureText, modelTestQueryKey, needsCustomCheck, type LocalModelStatus } from './modelReadiness'
 
 const models = [{ name: 'openbmb/minicpm5-2b:2b', installed: false }, { name: 'openbmb/minicpm-v4.7:1b', installed: false }]
 const base: LocalModelStatus = {
@@ -71,5 +71,21 @@ describe('deriveModelReadiness', () => {
   it('falls back to installed models for older status payloads', () => {
     const legacy: LocalModelStatus = { phase: 'complete', available: true, models: models.map(m => ({ ...m, installed: true })) }
     expect(deriveModelReadiness({ managed: true, status: legacy, settings: ollama }).canRunModel).toBe(true)
+  })
+
+  it('includes openai_base_url and openai_model in the model test query key', () => {
+    const a = modelTestQueryKey({
+      llm_provider: 'openai', ollama_base_url: '', openai_base_url: 'https://api.example.com/v1', openai_model: 'gpt-4o-mini',
+    })
+    const b = modelTestQueryKey({
+      llm_provider: 'openai', ollama_base_url: '', openai_base_url: 'https://api.other.com/v1', openai_model: 'gpt-4o-mini',
+    })
+    const c = modelTestQueryKey({
+      llm_provider: 'openai', ollama_base_url: '', openai_base_url: 'https://api.example.com/v1', openai_model: 'gpt-4.1',
+    })
+    expect(a).toContain('https://api.example.com/v1')
+    expect(a).toContain('gpt-4o-mini')
+    expect(a).not.toEqual(b)
+    expect(a).not.toEqual(c)
   })
 })

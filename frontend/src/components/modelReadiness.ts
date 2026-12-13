@@ -26,6 +26,7 @@ export interface WorkspaceModelSettings {
   ollama_base_url: string
   minicpm_text_model?: string
   minicpm_vision_model?: string
+  openai_base_url?: string
   openai_model?: string
 }
 
@@ -49,6 +50,18 @@ export interface CustomCheck { pending: boolean; ok?: boolean; detail?: string }
 export const LOCAL_MODELS_PATH = '/api/member/workspace-settings/local-models'
 export const LOCAL_MODELS_KEY = ['local-model-installation'] as const
 export const MODEL_TEST_KEY = ['configured-model-status'] as const
+
+export function modelTestQueryKey(settings?: WorkspaceModelSettings) {
+  return [
+    ...MODEL_TEST_KEY,
+    'text',
+    settings?.llm_provider,
+    settings?.ollama_base_url,
+    settings?.minicpm_text_model,
+    settings?.openai_base_url,
+    settings?.openai_model,
+  ] as const
+}
 
 export function failureText(code: string | null | undefined, engine: LocalModelStatus['engine'], detail?: string): string {
   switch (code) {
@@ -158,7 +171,7 @@ export function useModelReadiness() {
   const checkCustom = managed && (needsCustomCheck(status.data, settings.data)
     || (!status.data && status.isError && settings.data?.llm_provider === 'openai'))
   const custom = useQuery({
-    queryKey: [...MODEL_TEST_KEY, 'text', settings.data?.llm_provider, settings.data?.ollama_base_url, settings.data?.minicpm_text_model],
+    queryKey: modelTestQueryKey(settings.data),
     enabled: checkCustom, retry: false, staleTime: 60_000,
     queryFn: () => api<{ detail: string }>('/api/member/workspace-settings/model/test?text_only=true', { method: 'POST' }),
   })

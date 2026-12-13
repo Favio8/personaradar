@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Spin } from 'antd'
 import { createBrowserRouter, createRoutesFromElements, Navigate, Outlet, Route, RouterProvider, useLocation, useNavigate } from 'react-router-dom'
-import { api } from './api'
+import { api, isSessionLoginPath } from './api'
 import { isTauriDesktop } from './desktopBridge'
 import { finishStartupPreview } from './startupPreview'
 import DesktopControls from './components/DesktopControls'
@@ -62,7 +62,7 @@ function WorkspaceGate({ personal }: { personal: boolean }) {
   const mode = useQuery({
     queryKey: ['workspace-mode'],
     queryFn: () => api<{ single_user_mode: boolean; embedding_available?: boolean }>('/api/workspace'),
-    retry: false,
+    retry: isTauriDesktop() ? 2 : false,
   })
   useEffect(() => {
     if (mode.isError) finishStartupPreview()
@@ -111,14 +111,14 @@ function SessionListener() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   useEffect(() => {
-    const expireAdmin = () => {
-      queryClient.clear()
-      navigate('/login', { replace: true, state: { from: window.location.pathname + window.location.search } })
+    const handleExpire = (target: '/login' | '/portal/login') => {
+      const pathname = window.location.pathname
+      if (isSessionLoginPath(pathname)) return
+      queryClient.removeQueries({ predicate: query => query.queryKey[0] !== 'workspace-mode' })
+      navigate(target, { replace: true, state: { from: pathname + window.location.search } })
     }
-    const expireMember = () => {
-      queryClient.clear()
-      navigate('/portal/login', { replace: true, state: { from: window.location.pathname + window.location.search } })
-    }
+    const expireAdmin = () => handleExpire('/login')
+    const expireMember = () => handleExpire('/portal/login')
     window.addEventListener('admin-session-expired', expireAdmin)
     window.addEventListener('member-session-expired', expireMember)
     return () => {
@@ -129,9 +129,25 @@ function SessionListener() {
   return null
 }
 
+function DesktopNavigationListener() {
+  const navigate = useNavigate()
+  useEffect(() => {
+    const onNavigate = (event: Event) => {
+      const route = (event as CustomEvent<{ route?: unknown }>).detail?.route
+      if (typeof route === 'string' && route.startsWith('/') && !route.startsWith('//')) {
+        event.preventDefault()
+        navigate(route)
+      }
+    }
+    window.addEventListener('personaradar-navigate', onNavigate)
+    return () => window.removeEventListener('personaradar-navigate', onNavigate)
+  }, [navigate])
+  return null
+}
+
 function RootLayout() {
   return (
-    <><DesktopControls />
+    <><DesktopNavigationListener /><DesktopControls />
     <Suspense fallback={<div className="boot-screen"><Spin size="large" /></div>}>
       <Outlet />
     </Suspense></>
