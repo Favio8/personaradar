@@ -20,6 +20,10 @@ export type DeliveryPreferences = {
   audience: 'profile' | 'subscriptions' | 'followed_topics'
   paper_desktop: boolean
   news_desktop: boolean
+  paper_feishu: boolean
+  manual_scan_feishu: boolean
+  news_feishu: boolean
+  realtime_feishu: boolean
   reminder_style: 'system' | 'overlay'
   paper_directions: number[]
   paper_history_days: 0 | 3 | 7 | 14 | 30
@@ -47,6 +51,9 @@ export type DeliveryStatus = {
   timezone: string
   news_schedule: { next_run_at: string | null; status: string; last_error?: string | null }
   paper_enabled: boolean
+  feishu_connected?: boolean
+  feishu_mode?: 'off' | 'webhook' | 'app'
+  feishu_worker_online?: boolean
 }
 
 export type DeliveryNotice = {

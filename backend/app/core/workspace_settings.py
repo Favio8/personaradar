@@ -18,7 +18,7 @@ from app.core.config import Settings
 
 logger = logging.getLogger(__name__)
 
-Section = Literal["model", "zotero", "paper_sources"]
+Section = Literal["model", "zotero", "paper_sources", "feishu"]
 FIELDS: dict[Section, tuple[str, ...]] = {
     "model": (
         "llm_provider",
@@ -44,6 +44,15 @@ FIELDS: dict[Section, tuple[str, ...]] = {
         "pubmed_api_key",
         "crossref_mailto",
     ),
+    "feishu": (
+        "feishu_notification_mode",
+        "feishu_domain",
+        "feishu_app_id",
+        "feishu_app_secret",
+        "feishu_recipient_open_id",
+        "feishu_webhook_url",
+        "feishu_webhook_signing_secret",
+    ),
 }
 SECRETS = {
     "openai_api_key",
@@ -52,6 +61,8 @@ SECRETS = {
     "semantic_scholar_api_key",
     "openalex_api_key",
     "pubmed_api_key",
+    "feishu_app_secret",
+    "feishu_webhook_signing_secret",
 }
 
 _FIELD_ADAPTERS: dict[str, TypeAdapter[Any]] = {
@@ -61,7 +72,7 @@ _FIELD_ADAPTERS: dict[str, TypeAdapter[Any]] = {
 }
 
 _SECTION_CACHE_LOCK = threading.Lock()
-_SECTION_CACHE: dict[Path, tuple[int, int, dict[str, object]]] = {}
+_SECTION_CACHE: dict[Path, tuple[int, int, int, dict[str, object]]] = {}
 _WRITE_LOCK = threading.Lock()
 _FILE_LOCK_TIMEOUT_SECONDS = 10.0
 
@@ -120,11 +131,11 @@ def _read_section_cached(path: Path) -> dict[str, object] | None:
         logger.warning("Ignoring unreadable workspace preference %s: %s", path.name, exc)
         return None
 
-    mtime_ns, size = stat.st_mtime_ns, stat.st_size
+    mtime_ns, size, ino = stat.st_mtime_ns, stat.st_size, stat.st_ino
     with _SECTION_CACHE_LOCK:
         cached = _SECTION_CACHE.get(path)
-        if cached is not None and cached[0] == mtime_ns and cached[1] == size:
-            return cached[2]
+        if cached is not None and cached[0] == mtime_ns and cached[1] == size and cached[2] == ino:
+            return cached[3]
 
     try:
         values = json.loads(path.read_text(encoding="utf-8"))
@@ -139,7 +150,7 @@ def _read_section_cached(path: Path) -> dict[str, object] | None:
         logger.warning("Ignoring malformed workspace preference %s", path.name)
         return None
     with _SECTION_CACHE_LOCK:
-        _SECTION_CACHE[path] = (mtime_ns, size, values)
+        _SECTION_CACHE[path] = (mtime_ns, size, ino, values)
     return values
 
 

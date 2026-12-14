@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     celery_task_always_eager: bool = False
 
     feishu_app_id: str = ""
+    feishu_domain: Literal["feishu", "lark"] = "feishu"
     feishu_notification_mode: Literal["off", "webhook", "app"] = "off"
     feishu_webhook_url: str = ""
     feishu_webhook_signing_secret: SecretStr = SecretStr("")

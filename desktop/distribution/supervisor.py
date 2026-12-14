@@ -30,6 +30,8 @@ LOG = logging.getLogger("desktop")
 STOP_REQUEST_FILE = "stop.request"
 RESTART_WINDOW_SECONDS = 600.0
 RESTART_BACKOFF_SECONDS = (2.0, 5.0, 15.0, 30.0, 60.0)
+CORE_BACKGROUND_SERVICES = ("worker", "interactive", "news", "beat", "model")
+FEISHU_HEARTBEAT_KEY = "research-radar:heartbeat:feishu"
 
 
 def atomic_json(path, value, *, sync=False, fallback_overwrite=False):
@@ -546,6 +548,11 @@ def child(role):
 
         signal_ready_file(beat_init)
         run_beat(celery_app, Path.cwd() / "beat-schedule")
+    elif role == "feishu":
+        from app.workers.feishu_worker import main as feishu_main
+
+        feishu_main()
+        return
     else:
         from celery.signals import worker_ready
 
@@ -869,6 +876,183 @@ class ServiceRestartTracker:
 
     def consume_retry(self, service: str) -> None:
         self._next_retry.pop(service, None)
+
+    def reset(self, service: str) -> None:
+        self._history.pop(service, None)
+        self._next_retry.pop(service, None)
+        self._exhausted.discard(service)
+
+
+def desired_feishu_signature(settings_dir: Path) -> tuple[str, str, str] | None:
+    """Return ``(app_id, sha256(app_secret), domain)`` when Feishu app mode is configured."""
+    path = Path(settings_dir) / "feishu.json"
+    raw_text: str | None = None
+    for attempt in range(3):
+        try:
+            raw_text = path.read_text(encoding="utf-8")
+            break
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            if attempt == 2:
+                return None
+            time.sleep(0.02)
+        except (OSError, UnicodeError):
+            return None
+    if raw_text is None:
+        return None
+    try:
+        data = json.loads(raw_text)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("feishu_notification_mode") != "app":
+        return None
+    app_id = data.get("feishu_app_id")
+    app_secret = data.get("feishu_app_secret")
+    if not isinstance(app_id, str) or not isinstance(app_secret, str):
+        return None
+    app_id = app_id.strip()
+    app_secret = app_secret.strip()
+    if not app_id or not app_secret:
+        return None
+    domain_raw = data.get("feishu_domain")
+    domain = (
+        domain_raw.strip()
+        if isinstance(domain_raw, str) and domain_raw.strip() in {"feishu", "lark"}
+        else "feishu"
+    )
+    secret_hash = hashlib.sha256(app_secret.encode("utf-8")).hexdigest()
+    return (app_id, secret_hash, domain)
+
+
+def compute_background_status(
+    services: dict[str, str],
+    *,
+    core_services: tuple[str, ...] = CORE_BACKGROUND_SERVICES,
+) -> str:
+    """Compute workbench background_status from core local services only."""
+    core_values = [services[name] for name in core_services if name in services]
+    if "starting" in core_values:
+        return "starting"
+    if "failed" in core_values:
+        return "degraded"
+    return "ready"
+
+
+def _clear_feishu_heartbeat(redis_client) -> None:
+    if redis_client is None:
+        return
+    with contextlib.suppress(Exception):
+        redis_client.delete(FEISHU_HEARTBEAT_KEY)
+
+
+def reconcile_feishu_service(
+    settings_dir: Path,
+    *,
+    handles: dict,
+    services: dict[str, str],
+    service_markers: dict[str, Path],
+    service_deadlines: dict[str, float],
+    restart_tracker: ServiceRestartTracker,
+    active_sig: tuple[str, str, str] | None,
+    start_background,
+    now: float,
+    stopping,
+    stop_process=_terminate_process,
+    clear_heartbeat=None,
+    on_ready=None,
+) -> tuple[str, str, str] | None:
+    """Reconcile the optional on-demand Feishu worker against ``feishu.json``."""
+    desired = desired_feishu_signature(settings_dir)
+    proc = handles.get("feishu")
+
+    if desired is None:
+        if proc is not None:
+            handles.pop("feishu", None)
+            if proc.poll() is None:
+                LOG.info("Stopping Feishu worker because Feishu app mode is disabled")
+                stop_process(proc)
+            if clear_heartbeat is not None:
+                with contextlib.suppress(Exception):
+                    clear_heartbeat()
+        marker = service_markers.pop("feishu", None)
+        if marker is not None:
+            with contextlib.suppress(OSError):
+                marker.unlink(missing_ok=True)
+        service_deadlines.pop("feishu", None)
+        restart_tracker.reset("feishu")
+        services["feishu"] = "disabled"
+        return None
+
+    if desired != active_sig:
+        if proc is not None:
+            handles.pop("feishu", None)
+            if proc.poll() is None:
+                LOG.info("Restarting Feishu worker after credential or domain change")
+                stop_process(proc)
+            if clear_heartbeat is not None:
+                with contextlib.suppress(Exception):
+                    clear_heartbeat()
+        restart_tracker.reset("feishu")
+        if stopping():
+            services["feishu"] = "disabled"
+            return None
+        LOG.info("Starting Feishu long-connection worker (domain=%s)", desired[2])
+        services["feishu"] = "starting"
+        start_background("feishu")
+        return desired
+
+    if proc is not None and proc.poll() is not None:
+        code = proc.returncode
+        handles.pop("feishu", None)
+        if clear_heartbeat is not None:
+            with contextlib.suppress(Exception):
+                clear_heartbeat()
+        services["feishu"] = "failed"
+        delay = restart_tracker.record_crash("feishu", now)
+        if delay is not None:
+            LOG.warning(
+                "Feishu worker exited (code=%s); scheduling restart in %.1fs",
+                code,
+                delay,
+            )
+        else:
+            LOG.error(
+                "Feishu worker exited (code=%s) and exceeded max restarts (%d in %.0fs); "
+                "leaving Feishu worker failed until credentials change",
+                code,
+                len(RESTART_BACKOFF_SECONDS),
+                RESTART_WINDOW_SECONDS,
+            )
+        return active_sig
+
+    if proc is None:
+        if restart_tracker.due_for_restart("feishu", now) and not stopping():
+            restart_tracker.consume_retry("feishu")
+            LOG.info("Restarting Feishu long-connection worker")
+            services["feishu"] = "starting"
+            start_background("feishu")
+        elif (
+            not restart_tracker.is_scheduled("feishu")
+            and not restart_tracker.is_exhausted("feishu")
+            and not stopping()
+        ):
+            services["feishu"] = "failed"
+            restart_tracker.record_crash("feishu", now)
+        return active_sig
+
+    if services.get("feishu") in ("starting", "failed"):
+        marker = service_markers.get("feishu")
+        available = marker is not None and marker.is_file()
+        if available:
+            services["feishu"] = "ready"
+            if on_ready is not None:
+                on_ready()
+        elif now >= service_deadlines.get("feishu", 0):
+            services["feishu"] = "failed"
+    return active_sig
 
 
 def resolve_beat_launch(services, roles, restart_tracker, *, recovered, beat_launched):
@@ -1559,6 +1743,9 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
         roles = ("worker", "interactive", "news")
         services = dict.fromkeys((*roles, "beat"), "starting")
         services["model"] = initial_model_status
+        services["feishu"] = "disabled"
+        active_feishu_sig = None
+        settings_dir = (data / model_config.workspace_settings_dir).resolve()
         service_deadlines = {}
         restart_tracker = ServiceRestartTracker()
         beat_launched = False
@@ -1569,7 +1756,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                 marker.unlink(missing_ok=True)
                 service_markers[role] = marker
                 start(role, [*python, role], extra={"PERSONARADAR_SERVICE_READY": str(marker)})
-                service_deadlines[role] = time.monotonic() + 150
+                service_deadlines[role] = time.monotonic() + (60 if role == "feishu" else 150)
             except OSError:
                 LOG.exception("Could not start %s", role)
                 services[role] = "failed"
@@ -1587,9 +1774,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                 services["model"] = "failed"
 
         def publish():
-            background = "starting" if "starting" in services.values() else (
-                "degraded" if "failed" in services.values() else "ready"
-            )
+            background = compute_background_status(services)
             detail = {
                 "starting": "资料已可阅读，后台任务正在启动",
                 "degraded": "资料已可阅读，部分后台服务未就绪",
@@ -1687,8 +1872,28 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                 start_background("beat")
             elif beat_action == "fail":
                 services["beat"] = "failed"
+
+            active_feishu_sig = reconcile_feishu_service(
+                settings_dir,
+                handles=handles,
+                services=services,
+                service_markers=service_markers,
+                service_deadlines=service_deadlines,
+                restart_tracker=restart_tracker,
+                active_sig=active_feishu_sig,
+                start_background=start_background,
+                now=now,
+                stopping=stopping,
+                clear_heartbeat=lambda: _clear_feishu_heartbeat(r),
+                on_ready=lambda: (
+                    checkpoint("feishu_ready") if "feishu_ready" not in timings else None
+                ),
+            )
             if previous != services:
-                if "starting" not in services.values() and "background_settled" not in timings:
+                if (
+                    compute_background_status(services) != "starting"
+                    and "background_settled" not in timings
+                ):
                     checkpoint("background_settled")
                 publish()
             if time.monotonic() >= next_preview_refresh:
@@ -1706,7 +1911,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
 
         to_stop = [
             handles[name]
-            for name in ("beat", "api", "worker", "interactive", "news", "ollama")
+            for name in ("feishu", "beat", "api", "worker", "interactive", "news", "ollama")
             if name in handles and handles[name].poll() is None
         ]
         for proc in to_stop:
@@ -1720,6 +1925,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                 with contextlib.suppress(Exception):
                     proc.kill()
                     proc.wait(timeout=3)
+        _clear_feishu_heartbeat(r)
 
         try:
             if "postgres" in handles and handles["postgres"].poll() is None:
@@ -1738,7 +1944,15 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 2 and sys.argv[1] in {"migrate", "api", "worker", "interactive", "news", "beat"}:
+    if len(sys.argv) == 2 and sys.argv[1] in {
+        "migrate",
+        "api",
+        "worker",
+        "interactive",
+        "news",
+        "beat",
+        "feishu",
+    }:
         child(sys.argv[1])
     else:
         parser = argparse.ArgumentParser()

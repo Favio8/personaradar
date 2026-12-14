@@ -24,6 +24,11 @@ from tests.test_member_portal import make_paper, make_profile, make_recommendati
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def _isolate_workspace_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("WORKSPACE_SETTINGS_DIR", str(tmp_path))
+
+
 @pytest.fixture
 def store():
     engine = create_engine("sqlite://")
@@ -416,3 +421,278 @@ def test_app_unknown_retries_with_same_request_id_while_webhook_unknown_does_not
         )
     assert wh1["unknown"] == 1 and wh2["unknown"] == 1
     assert attempts == 1
+
+
+def test_webhook_bounded_read_rejects_oversized_body_and_content_length(store):
+    oversized = b'{"code":0,"pad":"' + (b"x" * (65 * 1024)) + b'"}'
+
+    def oversized_stream(_req):
+        return httpx.Response(200, content=oversized)
+
+    settings = config("webhook", feishu_webhook_url="https://robot.example.invalid/demo")
+    with (
+        httpx.Client(transport=httpx.MockTransport(oversized_stream)) as client,
+        patch.object(notify, "delivery_allowed", return_value=True),
+    ):
+        res = notify.notify_single_user_scan_results(
+            store, settings, job_id="demo", http_client=client
+        )
+    assert res["unknown"] == 1 and res["sent"] == 0
+    log = store.scalar(select(PushLog).where(PushLog.channel == "webhook"))
+    assert log.status == "unknown" and log.error == "FeishuTransportError"
+
+    # Also verify early rejection on oversized Content-Length header.
+    def huge_header(_req):
+        return httpx.Response(200, headers={"content-length": str(100 * 1024)}, content=b"{}")
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(huge_header)) as client,
+        pytest.raises(FeishuTransportError, match="size limit"),
+    ):
+        notify._post_webhook(settings, client, {"header": {}, "elements": []})
+
+
+def test_webhook_closed_connection_peer_error_marked_unknown_and_not_resent(store, monkeypatch):
+    from app.services.safe_http import ClosedConnectionPeerError
+
+    settings = config(
+        "webhook",
+        feishu_webhook_url="https://open.feishu.cn/open-apis/bot/v2/hook/demo-token",
+    )
+    calls = 0
+
+    def fake_post(_settings, _client, _card):
+        nonlocal calls
+        calls += 1
+        raise ClosedConnectionPeerError("socket already closed")
+
+    monkeypatch.setattr(notify, "_validate_webhook_url", lambda url, **_kw: url)
+    monkeypatch.setattr(notify, "_post_webhook", fake_post)
+    with patch.object(notify, "delivery_allowed", return_value=True):
+        first = notify.notify_single_user_scan_results(store, settings, job_id="demo")
+        second = notify.notify_single_user_scan_results(store, settings, job_id="demo")
+
+    assert first["unknown"] == 1 and first["failed"] == 0 and first["sent"] == 0
+    assert second["unknown"] == 1 and calls == 1
+    log = store.scalar(select(PushLog).where(PushLog.channel == "webhook"))
+    assert log.status == "unknown" and log.error == "ClosedConnectionPeerError"
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://evil.example.com/hook",
+        "https://evil.example.com/open-apis/bot/v2/hook/abc",
+        "https://open.feishu.cn/open-apis/other/abc",
+        "https://open.feishu.cn/open-apis/bot/v2/hook/",
+        "https://open.feishu.cn/open-apis/bot/v2/hook/a/b",
+        "https://open.feishu.cn:8443/open-apis/bot/v2/hook/abc",
+    ],
+)
+def test_webhook_resolve_enforces_official_feishu_or_lark_host(bad_url):
+    from app.services.safe_http import UnsafeUrlError
+
+    with pytest.raises(UnsafeUrlError):
+        notify._validate_webhook_url(bad_url, resolve=True)
+
+
+@pytest.mark.parametrize(
+    "good_url",
+    [
+        "https://open.feishu.cn/open-apis/bot/v2/hook/abc-123",
+        "https://open.larksuite.com/open-apis/bot/v2/hook/xyz_789",
+    ],
+)
+def test_webhook_resolve_accepts_official_feishu_and_lark_hosts(good_url, monkeypatch):
+    monkeypatch.setattr(
+        "app.services.safe_http.socket.getaddrinfo",
+        lambda *_a, **_kw: [(2, 1, 6, "", ("93.184.216.34", 443))],
+    )
+    assert notify._validate_webhook_url(good_url, resolve=True) == good_url
+
+
+@pytest.mark.parametrize(
+    "bad_open_id",
+    ["oc_group_chat", "ou_with space", "ou_" + "a" * 130, "not_an_open_id", "ou_"],
+)
+def test_app_mode_rejects_malformed_recipient_open_id(bad_open_id):
+    client = Mock()
+    stats = notify.notify_single_user_scan_results(
+        Mock(),
+        config("app", feishu_recipient_open_id=bad_open_id),
+        job_id="demo",
+        feishu_client=client,
+    )
+    assert stats["failed"] == 1 and "FEISHU_RECIPIENT_OPEN_ID" in stats["error"]
+    client.send_card_to_user.assert_not_called()
+
+
+def test_decision_card_resilience_mobile_links_and_templates():
+    paper = make_paper(7, "Robust Memory Systems")
+    rec = make_recommendation(1, 7, LOCAL_CHAT, 1, job_id="job-1", status="pushed")
+    snapshot = {
+        "text_model": "minicpm",
+        "decision": {
+            "tier": "must_read",
+            "critic_passed": True,
+            "summary_zh": "核心摘要",
+            "topic_fit": None,
+            "evidence": [
+                {"source_id": "doc-1", "locator": "Table 1"},  # missing observed -> skipped
+                {"source_id": "doc-1", "page": 3, "locator": "Fig 2", "observed": "92.1%"},
+                "malformed-entry",
+            ],
+        },
+    }
+
+    interactive_card = notify.build_decision_feishu_card(
+        paper,
+        rec,
+        snapshot,
+        workbench_url="http://127.0.0.1:3000",
+        interactive=True,
+        delivery_id="del-1",
+        desktop_managed=True,
+    )
+    assert interactive_card["config"] == {"wide_screen_mode": True}
+    assert interactive_card["header"]["template"] == "orange"
+    md = interactive_card["elements"][0]["content"]
+    assert "92.1%" in md and "Table 1" not in md
+    # Put "查看原文" BEFORE the feedback action element so elements[-1] stays feedback.
+    assert interactive_card["elements"][-2]["actions"][0]["text"]["content"] == "查看原文"
+    assert interactive_card["elements"][-2]["actions"][0]["url"] == paper.url
+    assert [a["value"]["type"] for a in interactive_card["elements"][-1]["actions"]] == [
+        "interested",
+        "not_relevant",
+        "read_later",
+    ]
+
+    # Non-interactive desktop_managed replaces loopback workbench URL with paper URL.
+    digest_snapshot = {
+        "decision": {"tier": "daily_digest", "critic_passed": True, "topic_fit": None}
+    }
+    for loopback in ("http://localhost:3000", "http://127.0.0.1:8000", "http://[::1]:3000"):
+        desktop_card = notify.build_decision_feishu_card(
+            paper,
+            rec,
+            digest_snapshot,
+            workbench_url=loopback,
+            interactive=False,
+            desktop_managed=True,
+        )
+        assert desktop_card["header"]["template"] == "turquoise"
+        actions = desktop_card["elements"][-1]["actions"]
+        assert len(actions) == 1
+        assert actions[0]["text"]["content"] == "查看原文"
+        assert actions[0]["url"] == paper.url
+
+    # Unsafe javascript: URL is always stripped even when desktop_managed=False.
+    unsafe_card = notify.build_decision_feishu_card(
+        paper,
+        rec,
+        digest_snapshot,
+        workbench_url="javascript:alert(1)",
+        interactive=False,
+        desktop_managed=False,
+    )
+    assert unsafe_card["elements"][-1]["actions"][0]["url"] == paper.url
+
+
+@pytest.mark.parametrize("worker_online", [True, False])
+def test_desktop_managed_interactive_buttons_gated_by_worker_online(
+    store, monkeypatch, worker_online
+):
+    monkeypatch.setattr(notify, "is_feishu_worker_online", lambda: worker_online)
+    settings = config(
+        "app",
+        desktop_managed=True,
+        feishu_recipient_open_id="ou_desktop_user",
+        admin_frontend_url="http://127.0.0.1:3000",
+    )
+    client = Mock(spec=FeishuService)
+    client.send_card_to_user.return_value = "om_desktop_1"
+    with patch.object(notify, "delivery_allowed", return_value=True):
+        stats = notify.notify_single_user_scan_results(
+            store, settings, job_id="demo", feishu_client=client
+        )
+    assert stats["sent"] == 1
+    card = client.send_card_to_user.call_args.args[1]
+    last_actions = card["elements"][-1]["actions"]
+    if worker_online:
+        assert {a["value"]["type"] for a in last_actions} == {
+            "interested",
+            "not_relevant",
+            "read_later",
+        }
+    else:
+        assert len(last_actions) == 1
+        assert "value" not in last_actions[0]
+        assert last_actions[0]["text"]["content"] == "查看原文"
+        assert "127.0.0.1" not in last_actions[0]["url"]
+
+
+def test_feishu_service_applies_lark_domain(monkeypatch):
+    import lark_oapi as lark
+
+    builder = Mock()
+    builder.app_id.return_value = builder
+    builder.app_secret.return_value = builder
+    builder.log_level.return_value = builder
+    builder.timeout.return_value = builder
+    builder.domain.return_value = builder
+    builder.build.return_value = Mock()
+    monkeypatch.setattr(lark.Client, "builder", lambda: builder)
+
+    FeishuService(
+        Settings(
+            _env_file=None,
+            single_user_mode=True,
+            feishu_notification_mode="app",
+            feishu_domain="lark",
+            feishu_app_id="cli_lark",
+            feishu_app_secret=SecretStr("sec_lark"),
+        )
+    )
+    builder.domain.assert_called_once_with(lark.LARK_DOMAIN)
+
+    builder.domain.reset_mock()
+    FeishuService(
+        Settings(
+            _env_file=None,
+            single_user_mode=True,
+            feishu_notification_mode="app",
+            feishu_domain="feishu",
+            feishu_app_id="cli_cn",
+            feishu_app_secret=SecretStr("sec_cn"),
+        )
+    )
+    builder.domain.assert_not_called()
+
+
+def test_structured_feishu_api_error_code_without_leaking_upstream_text(store, tmp_path):
+    from app.services.desktop_delivery import read_feishu_meta
+
+    settings = config(
+        "app",
+        workspace_settings_dir=tmp_path,
+        feishu_recipient_open_id="ou_error_user",
+    )
+    client = Mock(spec=FeishuService)
+    client.send_card_to_user.side_effect = FeishuApiError(
+        "sensitive upstream payload token=xyz", error_code="230001"
+    )
+    with patch.object(notify, "delivery_allowed", return_value=True):
+        stats = notify.notify_single_user_scan_results(
+            store, settings, job_id="demo", feishu_client=client
+        )
+    assert stats["failed"] == 1
+    assert stats["error_code"] == "230001"
+    log = store.scalar(select(PushLog).where(PushLog.channel == "app"))
+    assert log.status == "failed"
+    assert log.error == "FeishuApiError:230001"
+    assert "sensitive" not in log.error and "xyz" not in log.error
+
+    meta = read_feishu_meta(settings)
+    assert meta.last_delivery_kind == "papers"
+    assert meta.last_delivery_status == "failed"
+    assert meta.last_delivery_error_code == "230001"

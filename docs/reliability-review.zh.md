@@ -53,3 +53,14 @@
 - 本机 CPU 推理使用 MiniCPM5-2B 和 MiniCPM-V 4.7 1B。在公开论文 arXiv:1706.03762v7 第 8 页表 2 中，两次指定列核查分别读出基础模型的 EN-DE 27.3 和 EN-FR 38.1。遮挡数据行后两次均降为速览。使用论文标准摘要和 15 页 PDF 时，精读笔记生成与重生成通过。摘要混入作者脚注时出现过降级。仅用 1B 模型时，两列都在初筛环节被丢弃，未通过该对照。
 - 在 32 GB Windows 主机上，使用 Windows Job Object 将后台进程组合计提交内存限制在 8 GiB 和 16 GiB。两轮均启动数据库、队列、工作进程、API 和内置 Ollama，验证资料保留、文本应答与合成表格读数。进程组峰值分别为 3,347 和 3,367 MiB。两轮使用不同的冷启动条件，未计入 Tauri 界面与操作系统，不能推断相同容量物理设备上的全量扫描性能。
 - Zotero 10.0.10 在临时资料库上先通过了本地连接、读取与未授权写入拦截检查；在 0.2.51 发布后补测的真实桌面写入验收中，用户对临时资料库授予「始终允许」后，依次通过了直接客户端写入（父条目、2 份子笔记与 431 字节 PDF 精确字节及 SHA-256 回读、重复提交去重）、PostgreSQL 16 完整导出链路（`enqueue_paper_export` / `execute_zotero_export`、`zotero_saved` 画像事件、跨会话回读与幂等去重）、FastAPI 路由实测（`/status`、`/collections`、`/settings`、`POST /papers/{id}/zotero`、`GET /exports/{id}`、`GET /exports/{id}/open` 307 跳转、同幂等键改投其他目录返回 409）以及 `trigger="auto"` 自动归档不写入兴趣事件检查。验收结束后临时数据库与临时资料库已全部清理。飞书应用真实鉴权和机器人查询通过；通知关闭时仅用模拟接收端检查发送和去重。
+
+## 0.2.52 飞书扫码连接与移动端双向闭环验收
+
+- **自动化回归**：后端默认套件 1,295 项通过（含新增 [扫码建绑与轮询状态机](../backend/tests/test_feishu_qr_connect.py) 27 项、[长连接生命周期与回调修复](../backend/tests/test_feishu_worker_lifecycle.py) 7 项及 [单人资讯卡片投递与跨进程去重](../backend/tests/test_single_user_feishu_news.py)），`ruff` 与 `mypy` 零报错；桌面管理进程 [test_supervisor.py](../desktop/distribution/test_supervisor.py) 34 项通过（含 3 项真实 PostgreSQL 16 用例与按需启停/热重载 `feishu_worker` 检查）；前端 `vitest` 128 项通过（含 [FeishuConnectionCard.test.tsx](../frontend/src/components/FeishuConnectionCard.test.tsx) 14 项），`eslint --max-warnings=0` 与生产构建通过。
+- **真机移动端飞书端到端实测**：在隔离的临时工作区（独立 PostgreSQL 16、Redis、同源 FastAPI + 前端构建产物及按需拉起的 `feishu_worker`，完全隔离个人资料与 `backend/.env`）完成真机验收：
+  1. 手机飞书扫描工作台内联 SVG 二维码，完成官方 `/oauth/v1/app/registration` 建绑并自动拉取机器人信息、投递欢迎卡片。
+  2. `feishu_worker` 按需自动启动并连上真实飞书 WebSocket（在线心跳为真）。
+  3. 向手机真实投递 1 张每日研究资讯卡片与 1 张通过完整资格门校验的精读论文交互卡片。
+  4. 用户在手机飞书点击卡片上的「感兴趣」，`feishu_worker` 实时接收回调并更新隔离 PostgreSQL：`MemberRecommendation.feedback = "interested"`、写入 `ProfileEvent(feedback_interested, weight_delta=0.3)` 并更新 `MemberProfile.profile_data["inferred"]["directions"]`。
+  5. 验收结束后临时进程全部优雅停止，临时工作区及测试凭据已彻底删除。
+- **范围说明**：飞书中国版（`feishu`）已完成上述真机全链路实测；国际版 Lark（`accounts.larksuite.com`）跨区切换、`slow_down` 退避及异常边界由模拟 HTTP 单元测试覆盖，未使用真实海外 Lark 租户实测。

@@ -114,13 +114,21 @@ $env:MINICPM_VISION_MODEL = 'openbmb/minicpm-v4.7:1b'
 
 ## 单人飞书通知
 
+桌面版与单人工作台支持直接在 **「设置 → 连接 → 飞书手机通知」** 点击生成二维码，使用手机飞书（支持国际版 Lark 自动切换）扫码一键创建并绑定个人机器人，无需手动在开放平台建应用或复制密钥。扫码完成后：
+
+- 工作台会自动写入应用凭据、向手机发送欢迎卡片，并初始化资讯投递水位线（避免首次绑定刷屏历史资讯）。
+- 默认开启 **定时论文推送** 与 **每日资讯汇总**，默认关闭 **手动扫描推送** 与 **实时资讯推送**；四项通道开关均可在「设置 → 推送与资讯源」独立调整。
+- Windows 桌面版由 `supervisor.py` 按需自动拉起、配置热重载及断开回收 `feishu_worker` 长连接进程；移动端点击论文卡片上的「感兴趣 / 不相关 / 稍后阅读」会直接弹出 Toast 并将反馈回写本地科研画像。未配置飞书时不启动该进程。
+
+如需手动配置或通过环境变量覆盖，可参考下表：
+
 | 模式 | 配置与验收 |
 | --- | --- |
-| `off`（默认） | Web 发布和反馈照常运行，扫描跳过外发。 |
-| `webhook` | 设置群机器人的 `FEISHU_WEBHOOK_URL`。机器人开启签名校验时填写 `FEISHU_WEBHOOK_SIGNING_SECRET`。用 `ADMIN_FRONTEND_URL` 配置接收端可访问的工作台地址，默认回环地址仅在运行工作台的电脑可用。免登录工作台应保留本机访问或使用带鉴权的入口。 |
-| `app` | 填写 `FEISHU_APP_ID`、`FEISHU_APP_SECRET` 和该应用内接收人的 `FEISHU_RECIPIENT_OPEN_ID`，授予机器人发消息权限并将接收人加入应用可见范围。订阅长连接事件 `card.action.trigger`。在 `backend/` 另开终端运行 `.venv/Scripts/python.exe -m app.workers.feishu_worker`，点击卡片反馈后刷新工作台。 |
+| `off`（默认） | Web 发布和反馈照常运行，扫描与资讯跳过外发。 |
+| `webhook` | 在「设置 → 连接 → 手动配置」或环境变量设置群机器人的 `FEISHU_WEBHOOK_URL`（仅允许官方飞书 / Lark Webhook 地址）。机器人开启签名校验时填写 `FEISHU_WEBHOOK_SIGNING_SECRET`。用 `ADMIN_FRONTEND_URL` 配置接收端可访问的工作台地址，默认回环地址在桌面版外发时自动省略。 |
+| `app` | 推荐使用界面扫码绑定；也可手动填写 `FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`FEISHU_DOMAIN`（`feishu` / `lark`）及接收人 `FEISHU_RECIPIENT_OPEN_ID`，授予发消息权限并将接收人加入应用可见范围，订阅长连接事件 `card.action.trigger`。开发模式下另开终端运行 `.venv/Scripts/python.exe -m app.workers.feishu_worker`（桌面版自动托管），点击卡片反馈后刷新工作台即可看到画像更新。 |
 
-修改配置后重启 API、Celery 和已启用的飞书监听进程。扫描的论文阶段显示发送、跳过、失败和未知数。网络中断时保留稳定请求标识供核对，重复运行跳过成功投递及待核对的未知投递。
+通过界面保存或断开飞书配置时，桌面版会自动热重载 `feishu_worker`；直接修改 `backend/.env` 时需重启 API、Celery 和飞书监听进程。扫描的论文阶段显示发送、跳过、失败和未知数，资讯推送通过本地文件锁去重并保留稳定请求标识，重复运行跳过成功投递及待核对的未知投递。
 
 ## 参赛材料许可
 

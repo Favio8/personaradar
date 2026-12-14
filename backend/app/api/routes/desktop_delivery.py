@@ -58,6 +58,7 @@ from app.services.desktop_reading import (
     visible_news,
 )
 from app.services.desktop_reading import save_reading_state as _default_save_reading_state
+from app.services.feishu_service import is_feishu_worker_online
 from app.services.jobs import create_job, mark_job_failed
 from app.services.member_chats import profile_for_open_id
 from app.services.news_feeds import (
@@ -151,6 +152,11 @@ def get_delivery(principal: Local, session: Db) -> dict[str, object]:
             session, settings, prefs, datetime.now(ZoneInfo(settings.schedule_timezone))
         ),
         "paper_enabled": read_preferences(settings).enabled,
+        "feishu_connected": settings.feishu_notification_mode != "off",
+        "feishu_mode": settings.feishu_notification_mode,
+        "feishu_worker_online": (
+            is_feishu_worker_online() if settings.feishu_notification_mode == "app" else False
+        ),
     }
 
 
@@ -193,10 +199,18 @@ def update_delivery(values: DeliveryInput, principal: Local, session: Db) -> dic
     realtime_since = previous.realtime_since
     if values.realtime and not previous.realtime:
         realtime_since = now
+    feishu_news_since = previous.feishu_news_since
+    if values.news_feishu and not previous.news_feishu:
+        feishu_news_since = now
+    feishu_realtime_since = previous.feishu_realtime_since
+    if values.realtime_feishu and not previous.realtime_feishu:
+        feishu_realtime_since = now
     prefs = DeliveryPreferences(
         **values.model_dump(),
         news_enabled_since=news_since,
         realtime_since=realtime_since,
+        feishu_news_since=feishu_news_since,
+        feishu_realtime_since=feishu_realtime_since,
     )
     suppress = []
     if not prefs.paper_desktop:

@@ -26,7 +26,7 @@ export function resolveApiUrl(path: string): string {
 }
 
 let managedApiBase = ''
-export type DesktopService = 'worker' | 'interactive' | 'news' | 'model' | 'beat'
+export type DesktopService = 'worker' | 'interactive' | 'news' | 'model' | 'beat' | 'feishu'
 export type ServiceStartup = 'starting' | 'ready' | 'failed'
 export interface RuntimeStatus {
   phase: 'starting' | 'ready' | 'failed' | 'external'

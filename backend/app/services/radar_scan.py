@@ -400,6 +400,7 @@ def _scan_papers(
     prepared_before: bool = False,
 ) -> dict[str, object]:
     from app.services.desktop_delivery import read_delivery
+    from app.services.feishu_service import feishu_error_hint
     from app.services.pipeline import PipelineService
     from app.services.single_user_feishu import notify_single_user_scan_results
     from app.services.zotero_export import enqueue_auto_must_read_exports, mark_export_queue_failed
@@ -659,14 +660,46 @@ def _scan_papers(
                 followup_failures.append(label)
                 return None
 
-        notification = (
-            follow_up(
-                "飞书通知",
-                lambda: notify_single_user_scan_results(session, settings, job_id=job.id),
+        is_scheduled = bool(scan and scan.scheduled_for is not None)
+        should_notify_feishu = settings.feishu_notification_mode != "off"
+        if should_notify_feishu and settings.desktop_managed:
+            delivery_prefs = read_delivery(settings)
+            should_notify_feishu = bool(
+                getattr(delivery_prefs, "paper_feishu", True)
+                if is_scheduled
+                else getattr(delivery_prefs, "manual_scan_feishu", False)
             )
-            if settings.feishu_notification_mode != "off"
-            else None
-        )
+        notification: dict[str, Any] | None = None
+        feishu_failed = False
+        if should_notify_feishu:
+            try:
+                notification = notify_single_user_scan_results(session, settings, job_id=job.id)
+                if notification and (notification.get("failed") or notification.get("unknown")):
+                    feishu_failed = True
+                    if "hint" not in notification:
+                        notification = {
+                            **notification,
+                            "hint": feishu_error_hint(
+                                notification.get("error_code"),
+                                fallback="部分论文未能推送到飞书，请检查飞书连接状态或稍后重试。",
+                            ),
+                        }
+            except Exception:
+                session.rollback()
+                logger.exception("Paper follow-up step failed after publishing: 飞书通知")
+                feishu_failed = True
+                notification = {
+                    "mode": settings.feishu_notification_mode,
+                    "sent": 0,
+                    "skipped": 0,
+                    "failed": 1,
+                    "unknown": 0,
+                    "error": "FeishuNotificationError",
+                    "hint": feishu_error_hint(
+                        None,
+                        fallback="飞书推送失败，但论文已同步到工作台，请检查飞书连接状态。",
+                    ),
+                }
     finally:
         with suppress(LockError):
             lock.release()
@@ -696,6 +729,8 @@ def _scan_papers(
     notes = []
     if followup_failures:
         notes.append(f"论文已推送，{'、'.join(followup_failures)}未完成")
+    if feishu_failed:
+        notes.append("论文已推送，飞书通知未全部送达，可在「推送设置」检查飞书连接")
     if prepared.get("fallback_reason"):
         notes.append(str(prepared["fallback_reason"]))
     if prepared.get("analysis_failures"):
@@ -749,7 +784,6 @@ def _scan_papers(
         or result.get("errors") or prepared.get("vision_unavailable")
         or prepared.get("failed_sources") or prepared.get("analysis_failures")
         or followup_failures
-        or (notification and (notification["failed"] or notification["unknown"]))
         else "completed",
     }
 

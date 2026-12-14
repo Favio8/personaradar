@@ -76,7 +76,7 @@ flowchart LR
 - **今日推送、全量历史与双语摘要**。设置定时推送时间，扫描中可实时查看候选与核查进度。「今日推送」聚焦当日新论文（当日暂无时自动回退最近一次推送并提示），「推送历史」按推送日期框归档全部历史，均支持固定「全部 / 感兴趣 / 已归档」分类与未读筛选；支持保留公式与代码链接的双语摘要对照，并可在「设置 → 外观」切换澄明（默认，列表与阅读 + 快捷键）、研究晨报或经典卡片布局。
 - **独立资讯订阅**。从 AIHOT、AI 日报和自定义 RSS 获取最新资讯，可按主题关注或屏蔽，选择即时或定时提醒。本地模型关闭时，资讯仍可刷新和阅读。
 - **Zotero 归档与纯净精读笔记**。选择分类或子分类后保存论文，随条目附上纯净 5 段式结构化精读笔记（含 1B 核验主角 vs 基线对照表）、推荐理由与可取得的 PDF；已入库条目支持补存缺失 PDF，历史精读笔记支持按需一键重新生成。
-- **可选飞书通知**。个人工作台免登录，可按需配置飞书汇总或论文推荐卡片。
+- **可选飞书扫码直连与移动端双向反馈**。个人工作台免登录，在「设置 → 连接」用手机飞书 / Lark 扫码即可自动创建并绑定个人机器人，无需手动配置开放平台；可在移动端接收定时论文推荐卡片与研究资讯摘要，桌面端按需托管飞书长连接，手机端点击卡片反馈（「感兴趣 / 不相关 / 稍后阅读」）实时回写本地科研画像。
 
 ## 🚀 5 分钟上手
 
@@ -127,7 +127,7 @@ LLM_ENDPOINT_MAX_CONCURRENCY=1
 | `LLM_JSON_MODE`、`LLM_DISABLE_THINKING` | 前者控制 `response_format`，端点拒绝 JSON 模式时可关闭。后者控制服务商特定的思考参数，Ollama 示例设为 `false`。 |
 | `LLM_ENDPOINT_MAX_CONCURRENCY` | 笔记本建议从 `1` 起步，仓库模板为 `6`。 |
 | `TOPIC_EMBEDDING_BASE_URL`、`TOPIC_EMBEDDING_MODEL` | 轻量关键词检索可保持为空。深度检索另有来源服务要求。 |
-| 飞书通知，可选 | 单用户模式支持 `FEISHU_NOTIFICATION_MODE=off\|webhook\|app`（详见 [`docs/demo-guide.zh.md`](docs/demo-guide.zh.md)）；多用户模式使用 `FEISHU_APP_ID`、`FEISHU_APP_SECRET` 与可选服务 `feishu_worker`（见 [飞书配置说明](docs/self-deploy.zh.md)）。 |
+| 飞书通知，可选 | 桌面端与单用户模式支持在「设置 → 连接」扫码直连飞书 / Lark（自动创建个人机器人并按需托管 `feishu_worker`），也支持手动配置 `FEISHU_NOTIFICATION_MODE=off\|webhook\|app`（详见 [`docs/demo-guide.zh.md`](docs/demo-guide.zh.md)）；多用户模式使用 `FEISHU_APP_ID`、`FEISHU_APP_SECRET` 与可选服务 `feishu_worker`（见 [飞书配置说明](docs/self-deploy.zh.md)）。 |
 | Zotero | 本地读取或已授权写入、Web API 密钥与目标目录可在「设置」配置。 |
 
 凭据写入受忽略规则保护的 `backend/.env`。本地端点将推理输入留在所配置的本机。文献和资讯发现仍访问来源网站，启用远端交付后会发送选定的内容。

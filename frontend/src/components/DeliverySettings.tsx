@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { DisclosureChevron } from './DisclosureChevron'
 import { Alert, App, Button, Card, Checkbox, Input, Select, Space, Spin, Switch, Tag, Typography } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -19,6 +20,7 @@ type RuleEdit = { enabled: boolean; direction?: number; collection?: string }
 
 export default function DeliverySettings() {
   const client = useQueryClient()
+  const navigate = useNavigate()
   const { message } = App.useApp()
   const settings = useQuery({ queryKey: deliveryKey, queryFn: () => api<DeliveryStatus>(endpoint), retry: false, refetchInterval: 20_000 })
   const data = settings.data
@@ -107,6 +109,19 @@ export default function DeliverySettings() {
   const change = (next: Partial<Preferences>) => { resetMutationErrors(); setDraft({ ...selected, ...next }) }
   const updateRule = (next: RuleEdit) => { resetMutationErrors(); setRuleEdit(next) }
   const dirs = data.directions.map(item => ({ value: item.direction_id, label: item.name }))
+  const feishuConnected = Boolean(data.feishu_connected)
+  const feishuStatusHint = feishuConnected
+    ? <Space wrap size={6}>
+      <Tag color="success">{data.feishu_mode === 'webhook' ? '飞书群 Webhook 已连接' : '飞书私聊已连接'}</Tag>
+      {data.feishu_mode === 'app' && data.feishu_worker_online && <Tag color="processing">卡片反馈在线</Tag>}
+    </Space>
+    : <Space wrap size={6}>
+      <Tag>未连接飞书</Tag>
+      <Button type="link" size="small" style={{ paddingInline: 0 }}
+        onClick={() => navigate('/settings?tab=connections#feishu-connection')}>
+        前往连接飞书
+      </Button>
+    </Space>
   const canSave = desiredRule !== undefined && (draft || ruleEdit) &&
     (!selected.news_enabled || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(selected.news_time))
 
@@ -119,6 +134,11 @@ export default function DeliverySettings() {
           placeholder="全部已确认方向" options={dirs} value={selected.paper_directions}
           onChange={paper_directions => change({ paper_directions })} allowClear />
         <Checkbox checked={selected.paper_desktop} onChange={e => change({ paper_desktop: e.target.checked })}>论文桌面提醒</Checkbox>
+        <Checkbox checked={Boolean(selected.paper_feishu)} disabled={!feishuConnected}
+          onChange={e => change({ paper_feishu: e.target.checked })}>定时论文推送同步到飞书</Checkbox>
+        <Checkbox checked={Boolean(selected.manual_scan_feishu)} disabled={!feishuConnected}
+          onChange={e => change({ manual_scan_feishu: e.target.checked })}>手动扫描论文也同步到飞书</Checkbox>
+        {feishuStatusHint}
       </Space>
     </Card>
     <Card title="资讯推送" className="ink-card">
@@ -135,6 +155,11 @@ export default function DeliverySettings() {
         ]} value={selected.audience === 'profile' ? 'subscriptions' : selected.audience} disabled={!selected.realtime && !selected.news_enabled}
         onChange={audience => change({ audience })} />
         <Checkbox checked={selected.news_desktop} onChange={e => change({ news_desktop: e.target.checked })}>资讯桌面提醒</Checkbox>
+        <Checkbox checked={Boolean(selected.news_feishu)} disabled={!feishuConnected}
+          onChange={e => change({ news_feishu: e.target.checked })}>每日资讯汇总同步到飞书</Checkbox>
+        <Checkbox checked={Boolean(selected.realtime_feishu)} disabled={!feishuConnected}
+          onChange={e => change({ realtime_feishu: e.target.checked })}>发现新资讯聚合推送到飞书</Checkbox>
+        {!feishuConnected && feishuStatusHint}
         <Typography.Text type="secondary">
           {data.news_schedule.next_run_at
             ? '下次汇总 · ' + deliveryTime(data.news_schedule.next_run_at, data.timezone)
@@ -164,7 +189,16 @@ export default function DeliverySettings() {
     </Card>
     <Space wrap>
       <Button type="primary" loading={save.isPending} disabled={!canSave} onClick={() => {
-        if (desiredRule !== undefined) save.mutate({ ...selected, archive_rule: desiredRule })
+        if (desiredRule !== undefined) {
+          save.mutate({
+            ...selected,
+            paper_feishu: Boolean(selected.paper_feishu),
+            manual_scan_feishu: Boolean(selected.manual_scan_feishu),
+            news_feishu: Boolean(selected.news_feishu),
+            realtime_feishu: Boolean(selected.realtime_feishu),
+            archive_rule: desiredRule,
+          })
+        }
       }}>保存推送设置</Button>
       {isTauriDesktop() && <>
         <Select aria-label="桌面提醒样式" value={selected.reminder_style ?? 'overlay'} style={{ width: 188 }}

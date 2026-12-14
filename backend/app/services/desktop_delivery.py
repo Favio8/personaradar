@@ -15,6 +15,7 @@ from app.db.models import DesktopNotice, NewsFeed
 
 logger = logging.getLogger(__name__)
 SECTION = "desktop_delivery"
+FEISHU_META_SECTION = "feishu_meta"
 DAILY_FEED = "https://aidaily.fyi/zh/feed.xml"
 PRESET_FEEDS = {"https://aihot.news/feed.xml", DAILY_FEED}
 
@@ -33,6 +34,10 @@ class DeliveryInput(BaseModel):
     audience: Literal["profile", "subscriptions", "followed_topics"] = "subscriptions"
     paper_desktop: bool = False
     news_desktop: bool = False
+    paper_feishu: bool = True
+    manual_scan_feishu: bool = False
+    news_feishu: bool = True
+    realtime_feishu: bool = False
     reminder_style: Literal["system", "overlay"] = "overlay"
     paper_directions: list[int] = Field(default_factory=list, max_length=20)
     paper_history_days: Literal[0, 3, 7, 14, 30] = 7
@@ -42,6 +47,71 @@ class DeliveryInput(BaseModel):
 class DeliveryPreferences(DeliveryInput):
     news_enabled_since: AwareDatetime | None = None
     realtime_since: AwareDatetime | None = None
+    feishu_news_since: AwareDatetime | None = None
+    feishu_realtime_since: AwareDatetime | None = None
+
+
+class FeishuConnectionMeta(BaseModel):
+    """Non-secret display and delivery observability metadata for personal Feishu."""
+
+    auth_source: Literal["none", "qr", "manual_app", "webhook"] = "none"
+    bot_name: str = ""
+    connected_at: AwareDatetime | None = None
+    last_test_at: AwareDatetime | None = None
+    last_test_ok: bool | None = None
+    last_test_detail: str = ""
+    last_delivery_at: AwareDatetime | None = None
+    last_delivery_kind: str = ""
+    last_delivery_status: str = ""
+    last_delivery_error_code: str = ""
+    last_delivery_message_id: str = ""
+
+
+def read_feishu_meta(settings: Settings) -> FeishuConnectionMeta:
+    try:
+        saved = (settings.workspace_settings_dir / f"{FEISHU_META_SECTION}.json").read_text(
+            encoding="utf-8"
+        )
+        return FeishuConnectionMeta.model_validate_json(saved)
+    except FileNotFoundError:
+        return FeishuConnectionMeta()
+    except (OSError, UnicodeError, ValidationError):
+        logger.warning("Feishu connection metadata could not be read")
+        return FeishuConnectionMeta()
+
+
+def write_feishu_meta(settings: Settings, meta: FeishuConnectionMeta) -> FeishuConnectionMeta:
+    from app.core.workspace_settings import write_workspace_preferences
+
+    write_workspace_preferences(settings, FEISHU_META_SECTION, meta.model_dump(mode="json"))
+    return meta
+
+
+def record_feishu_delivery_status(
+    settings: Settings,
+    *,
+    kind: str,
+    status: str,
+    error_code: str = "",
+    message_id: str = "",
+    at: datetime | None = None,
+) -> None:
+    if not settings.single_user_mode:
+        return
+    try:
+        current = read_feishu_meta(settings)
+        updated = current.model_copy(
+            update={
+                "last_delivery_at": at or datetime.now(UTC),
+                "last_delivery_kind": kind[:32],
+                "last_delivery_status": status[:32],
+                "last_delivery_error_code": error_code[:64],
+                "last_delivery_message_id": message_id[:128],
+            }
+        )
+        write_feishu_meta(settings, updated)
+    except Exception:
+        logger.warning("Could not persist Feishu delivery receipt metadata", exc_info=True)
 
 
 def read_delivery(settings: Settings) -> DeliveryPreferences:

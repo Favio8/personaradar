@@ -1169,3 +1169,394 @@ def test_resolve_beat_launch_survives_transient_worker_crash_and_late_recovery()
         )
         == "noop"
     )
+
+
+def test_desired_feishu_signature_validates_mode_credentials_and_hashing(tmp_path: Path) -> None:
+    import hashlib
+    import json
+
+    settings_dir = tmp_path / "workspace_settings"
+    settings_dir.mkdir()
+    feishu_json = settings_dir / "feishu.json"
+
+    # Missing file -> None
+    assert supervisor.desired_feishu_signature(settings_dir) is None
+
+    # Malformed JSON or non-dict -> None
+    feishu_json.write_text("{not-json", encoding="utf-8")
+    assert supervisor.desired_feishu_signature(settings_dir) is None
+    feishu_json.write_text("[]", encoding="utf-8")
+    assert supervisor.desired_feishu_signature(settings_dir) is None
+
+    # Disabled or webhook mode -> None
+    for mode in ("off", "webhook"):
+        feishu_json.write_text(
+            json.dumps(
+                {
+                    "feishu_notification_mode": mode,
+                    "feishu_app_id": "cli_demo",
+                    "feishu_app_secret": "sec_demo",
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert supervisor.desired_feishu_signature(settings_dir) is None
+
+    # App mode with missing or blank credentials -> None
+    for bad_creds in (
+        {"feishu_notification_mode": "app", "feishu_app_id": "", "feishu_app_secret": "sec"},
+        {"feishu_notification_mode": "app", "feishu_app_id": "cli", "feishu_app_secret": "   "},
+        {"feishu_notification_mode": "app", "feishu_app_id": "cli"},
+    ):
+        feishu_json.write_text(json.dumps(bad_creds), encoding="utf-8")
+        assert supervisor.desired_feishu_signature(settings_dir) is None
+
+    # Valid app mode -> stable (app_id, sha256(secret), domain), never exposes raw secret
+    feishu_json.write_text(
+        json.dumps(
+            {
+                "feishu_notification_mode": "app",
+                "feishu_app_id": "cli_demo",
+                "feishu_app_secret": "super_secret_1",
+                "feishu_recipient_open_id": "ou_1",
+            }
+        ),
+        encoding="utf-8",
+    )
+    sig1 = supervisor.desired_feishu_signature(settings_dir)
+    expected_hash_1 = hashlib.sha256(b"super_secret_1").hexdigest()
+    assert sig1 == ("cli_demo", expected_hash_1, "feishu")
+    assert "super_secret_1" not in str(sig1)
+
+    # Updating only recipient open_id preserves signature (no unnecessary restart)
+    feishu_json.write_text(
+        json.dumps(
+            {
+                "feishu_notification_mode": "app",
+                "feishu_app_id": "cli_demo",
+                "feishu_app_secret": "super_secret_1",
+                "feishu_recipient_open_id": "ou_2",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert supervisor.desired_feishu_signature(settings_dir) == sig1
+
+    # Changing secret changes signature
+    feishu_json.write_text(
+        json.dumps(
+            {
+                "feishu_notification_mode": "app",
+                "feishu_app_id": "cli_demo",
+                "feishu_app_secret": "super_secret_2",
+                "feishu_domain": "feishu",
+            }
+        ),
+        encoding="utf-8",
+    )
+    sig2 = supervisor.desired_feishu_signature(settings_dir)
+    assert sig2 is not None and sig2 != sig1
+    assert sig2[0] == "cli_demo" and sig2[2] == "feishu"
+
+    # Changing domain to lark changes signature
+    feishu_json.write_text(
+        json.dumps(
+            {
+                "feishu_notification_mode": "app",
+                "feishu_app_id": "cli_demo",
+                "feishu_app_secret": "super_secret_2",
+                "feishu_domain": "lark",
+            }
+        ),
+        encoding="utf-8",
+    )
+    sig3 = supervisor.desired_feishu_signature(settings_dir)
+    assert sig3 == ("cli_demo", sig2[1], "lark")
+    assert sig3 != sig2
+
+
+def test_supervisor_feishu_on_demand_lifecycle_and_core_readiness_isolation(tmp_path: Path) -> None:
+    import json
+
+    settings_dir = tmp_path / "workspace_settings"
+    settings_dir.mkdir()
+    feishu_json = settings_dir / "feishu.json"
+    markers_dir = tmp_path / "logs"
+    markers_dir.mkdir()
+
+    class _FakeProc:
+        def __init__(self, idx: int) -> None:
+            self.idx = idx
+            self.returncode: int | None = None
+            self.stopped = False
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def terminate(self) -> None:
+            self.stopped = True
+            self.returncode = 0
+
+        def kill(self) -> None:
+            self.stopped = True
+            self.returncode = 9
+
+        def wait(self, timeout: float | None = None) -> int:
+            return self.returncode or 0
+
+    handles: dict[str, _FakeProc] = {}
+    services: dict[str, str] = {
+        "worker": "ready",
+        "interactive": "ready",
+        "news": "ready",
+        "beat": "ready",
+        "model": "ready",
+        "feishu": "disabled",
+    }
+    service_markers: dict[str, Path] = {}
+    service_deadlines: dict[str, float] = {}
+    tracker = supervisor.ServiceRestartTracker(backoff=(2.0, 5.0), window_seconds=600.0)
+    spawned: list[_FakeProc] = []
+    heartbeat_clears = 0
+    ready_events = 0
+
+    def start_background(role: str) -> None:
+        assert role == "feishu"
+        marker = markers_dir / f"ready-{len(spawned) + 1}-feishu.tmp"
+        marker.unlink(missing_ok=True)
+        service_markers[role] = marker
+        proc = _FakeProc(len(spawned) + 1)
+        spawned.append(proc)
+        handles[role] = proc
+        service_deadlines[role] = now + 60.0
+
+    def clear_hb() -> None:
+        nonlocal heartbeat_clears
+        heartbeat_clears += 1
+
+    def on_ready() -> None:
+        nonlocal ready_events
+        ready_events += 1
+
+    def write_feishu(payload: dict[str, str]) -> None:
+        feishu_json.write_text(json.dumps(payload), encoding="utf-8")
+
+    now = 100.0
+    active_sig: tuple[str, str, str] | None = None
+
+    # 1. Absent feishu.json -> disabled, zero process spawned, workbench stays ready.
+    active_sig = supervisor.reconcile_feishu_service(
+        settings_dir,
+        handles=handles,
+        services=services,
+        service_markers=service_markers,
+        service_deadlines=service_deadlines,
+        restart_tracker=tracker,
+        active_sig=active_sig,
+        start_background=start_background,
+        now=now,
+        stopping=lambda: False,
+        clear_heartbeat=clear_hb,
+        on_ready=on_ready,
+    )
+    assert active_sig is None
+    assert services["feishu"] == "disabled"
+    assert spawned == []
+    assert supervisor.compute_background_status(services) == "ready"
+
+    # 2. User enables Feishu app mode -> starts feishu worker without degrading workbench.
+    write_feishu(
+        {
+            "feishu_notification_mode": "app",
+            "feishu_domain": "feishu",
+            "feishu_app_id": "cli_1",
+            "feishu_app_secret": "sec_1",
+            "feishu_recipient_open_id": "ou_1",
+        }
+    )
+    now += 1.0
+    active_sig = supervisor.reconcile_feishu_service(
+        settings_dir,
+        handles=handles,
+        services=services,
+        service_markers=service_markers,
+        service_deadlines=service_deadlines,
+        restart_tracker=tracker,
+        active_sig=active_sig,
+        start_background=start_background,
+        now=now,
+        stopping=lambda: False,
+        clear_heartbeat=clear_hb,
+        on_ready=on_ready,
+    )
+    assert active_sig is not None
+    assert len(spawned) == 1
+    assert services["feishu"] == "starting"
+    assert supervisor.compute_background_status(services) == "ready"
+
+    # 3. Ready marker appears -> transitions to ready.
+    service_markers["feishu"].write_text("ready", encoding="utf-8")
+    now += 1.0
+    active_sig = supervisor.reconcile_feishu_service(
+        settings_dir,
+        handles=handles,
+        services=services,
+        service_markers=service_markers,
+        service_deadlines=service_deadlines,
+        restart_tracker=tracker,
+        active_sig=active_sig,
+        start_background=start_background,
+        now=now,
+        stopping=lambda: False,
+        clear_heartbeat=clear_hb,
+        on_ready=on_ready,
+    )
+    assert services["feishu"] == "ready"
+    assert ready_events == 1
+
+    # 4. Credential or domain change -> stops old process and starts a new one.
+    first_proc = spawned[0]
+    write_feishu(
+        {
+            "feishu_notification_mode": "app",
+            "feishu_domain": "lark",
+            "feishu_app_id": "cli_1",
+            "feishu_app_secret": "sec_2",
+            "feishu_recipient_open_id": "ou_1",
+        }
+    )
+    now += 1.0
+    active_sig = supervisor.reconcile_feishu_service(
+        settings_dir,
+        handles=handles,
+        services=services,
+        service_markers=service_markers,
+        service_deadlines=service_deadlines,
+        restart_tracker=tracker,
+        active_sig=active_sig,
+        start_background=start_background,
+        now=now,
+        stopping=lambda: False,
+        clear_heartbeat=clear_hb,
+        on_ready=on_ready,
+    )
+    assert first_proc.stopped is True
+    assert len(spawned) == 2
+    assert services["feishu"] == "starting"
+    assert heartbeat_clears == 1
+
+    # 5. Repeated crashes exhaust backoff -> services["feishu"] == "failed", workbench stays ready.
+    for crash_step, delay in enumerate((2.0, 5.0)):
+        handles["feishu"].returncode = 1
+        now += 0.5
+        active_sig = supervisor.reconcile_feishu_service(
+            settings_dir,
+            handles=handles,
+            services=services,
+            service_markers=service_markers,
+            service_deadlines=service_deadlines,
+            restart_tracker=tracker,
+            active_sig=active_sig,
+            start_background=start_background,
+            now=now,
+            stopping=lambda: False,
+            clear_heartbeat=clear_hb,
+            on_ready=on_ready,
+        )
+        assert services["feishu"] == "failed"
+        assert supervisor.compute_background_status(services) == "ready"
+        now += delay
+        active_sig = supervisor.reconcile_feishu_service(
+            settings_dir,
+            handles=handles,
+            services=services,
+            service_markers=service_markers,
+            service_deadlines=service_deadlines,
+            restart_tracker=tracker,
+            active_sig=active_sig,
+            start_background=start_background,
+            now=now,
+            stopping=lambda: False,
+            clear_heartbeat=clear_hb,
+            on_ready=on_ready,
+        )
+        assert len(spawned) == 3 + crash_step
+        assert services["feishu"] == "starting"
+
+    # 3rd crash exhausts 2-slot backoff.
+    handles["feishu"].returncode = 1
+    now += 0.5
+    active_sig = supervisor.reconcile_feishu_service(
+        settings_dir,
+        handles=handles,
+        services=services,
+        service_markers=service_markers,
+        service_deadlines=service_deadlines,
+        restart_tracker=tracker,
+        active_sig=active_sig,
+        start_background=start_background,
+        now=now,
+        stopping=lambda: False,
+        clear_heartbeat=clear_hb,
+        on_ready=on_ready,
+    )
+    assert services["feishu"] == "failed"
+    assert tracker.is_exhausted("feishu")
+    assert supervisor.compute_background_status(services) == "ready"
+
+    # 6. Fixing credentials resets backoff exhaustion and restarts immediately.
+    write_feishu(
+        {
+            "feishu_notification_mode": "app",
+            "feishu_domain": "lark",
+            "feishu_app_id": "cli_fixed",
+            "feishu_app_secret": "sec_fixed",
+        }
+    )
+    now += 1.0
+    active_sig = supervisor.reconcile_feishu_service(
+        settings_dir,
+        handles=handles,
+        services=services,
+        service_markers=service_markers,
+        service_deadlines=service_deadlines,
+        restart_tracker=tracker,
+        active_sig=active_sig,
+        start_background=start_background,
+        now=now,
+        stopping=lambda: False,
+        clear_heartbeat=clear_hb,
+        on_ready=on_ready,
+    )
+    assert not tracker.is_exhausted("feishu")
+    assert len(spawned) == 5
+    assert services["feishu"] == "starting"
+    live_proc = spawned[-1]
+
+    # 7. Switching back to "off" stops the running worker and marks disabled.
+    write_feishu({"feishu_notification_mode": "off"})
+    now += 1.0
+    active_sig = supervisor.reconcile_feishu_service(
+        settings_dir,
+        handles=handles,
+        services=services,
+        service_markers=service_markers,
+        service_deadlines=service_deadlines,
+        restart_tracker=tracker,
+        active_sig=active_sig,
+        start_background=start_background,
+        now=now,
+        stopping=lambda: False,
+        clear_heartbeat=clear_hb,
+        on_ready=on_ready,
+    )
+    assert active_sig is None
+    assert live_proc.stopped is True
+    assert "feishu" not in handles
+    assert services["feishu"] == "disabled"
+    assert supervisor.compute_background_status(services) == "ready"
+
+    # Verify CLI dispatch includes "feishu".
+    sup_src = Path(__file__).with_name("supervisor.py").read_text(encoding="utf-8")
+    assert 'elif role == "feishu":' in sup_src
+    assert '"feishu",' in sup_src

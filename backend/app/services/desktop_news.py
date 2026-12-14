@@ -1,5 +1,8 @@
 """Refresh subscribed sources and deliver desktop reminders without model ranking."""
 
+import hashlib
+import json
+import logging
 from collections.abc import Generator
 from contextlib import closing
 from datetime import UTC, datetime, time, timedelta
@@ -24,7 +27,12 @@ from app.services.jobs import create_job, mark_job_completed
 from app.services.news_pipeline import NewsPipelineService
 from app.services.safe_http import safe_article_url
 from app.services.single_user import LOCAL_CHAT, LOCAL_SCHOLAR
+from app.services.single_user_feishu import (
+    filter_unsent_realtime_feishu_items,
+    notify_single_user_news_items,
+)
 
+logger = logging.getLogger(__name__)
 DAILY_KIND = "desktop_news_digest"
 
 
@@ -103,7 +111,38 @@ def _eligible(
                 "url": safe_article_url(item.original_url or item.url),
                 "already_alerted": identity in sent or str(item.id) in sent,
                 "read": bool(state and state.read_at),
+                "created_at": item.created_at.isoformat() if item.created_at else None,
             }
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def _filter_items_since(
+    items: list[dict[str, object]], watermark: datetime | None, *, now: datetime
+) -> list[dict[str, object]]:
+    if watermark is None:
+        return list(items)
+    cutoff = _as_utc(watermark)
+    now_utc = _as_utc(now)
+    filtered: list[dict[str, object]] = []
+    for item in items:
+        raw_ts = item.get("created_at")
+        parsed_ts: datetime | None = None
+        if isinstance(raw_ts, datetime):
+            parsed_ts = _as_utc(raw_ts)
+        elif isinstance(raw_ts, str) and raw_ts.strip():
+            try:
+                parsed_ts = _as_utc(datetime.fromisoformat(raw_ts))
+            except ValueError:
+                parsed_ts = None
+        if parsed_ts is not None:
+            if parsed_ts >= cutoff:
+                filtered.append(item)
+        elif now_utc >= cutoff:
+            filtered.append(item)
+    return filtered
 
 
 def _daily(
@@ -160,9 +199,29 @@ def _daily(
         },
     )
     session.commit()
+    if (
+        items
+        and current.news_feishu
+        and settings.feishu_notification_mode != "off"
+        and (current.feishu_news_since is None or slot >= current.feishu_news_since)
+    ):
+        try:
+            notify_single_user_news_items(
+                session,
+                settings,
+                dedupe_key=key,
+                kind="news",
+                title="科研雷达 · 每日资讯汇总",
+                subtitle=f"今日汇总 {len(items)} 条订阅资讯",
+                items=items,
+            )
+        except Exception:
+            logger.exception("Feishu daily news delivery failed for %s", key)
 
 
-def _realtime(session: Session, prefs: DeliveryPreferences, now: datetime) -> None:
+def _realtime(
+    session: Session, settings: Settings, prefs: DeliveryPreferences, now: datetime
+) -> None:
     if not prefs.realtime:
         return
     since = max(now - timedelta(days=1), prefs.realtime_since or now)
@@ -182,6 +241,30 @@ def _realtime(session: Session, prefs: DeliveryPreferences, now: datetime) -> No
             desktop=prefs.news_desktop,
         )
     session.commit()
+    if not items or not prefs.realtime_feishu or settings.feishu_notification_mode == "off":
+        return
+    feishu_items = _filter_items_since(items, prefs.feishu_realtime_since, now=now)
+    feishu_items = filter_unsent_realtime_feishu_items(settings, feishu_items)
+    if not feishu_items:
+        return
+    identities = sorted(str(item.get("identity") or item.get("id") or "") for item in feishu_items)
+    batch_digest = hashlib.sha256(
+        json.dumps(identities, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:24]
+    dedupe_key = f"desktop-realtime:{batch_digest}"
+    try:
+        notify_single_user_news_items(
+            session,
+            settings,
+            dedupe_key=dedupe_key,
+            kind="realtime",
+            title="科研雷达 · 实时资讯快讯",
+            subtitle=f"新发现 {len(feishu_items)} 条订阅资讯",
+            items=feishu_items,
+            max_items=8,
+        )
+    except Exception:
+        logger.exception("Feishu realtime news delivery failed for %s", dedupe_key)
 
 
 def refresh_news(session: Session, settings: Settings, *, force: bool = False) -> None:
@@ -201,7 +284,7 @@ def refresh_news(session: Session, settings: Settings, *, force: bool = False) -
             and isinstance(feeds, int)
             and (feeds == 0 or len(failed) < feeds)
         )
-        _realtime(session, prefs, now)
+        _realtime(session, settings, prefs, now)
         _daily(session, settings, prefs, now, usable)
     finally:
         try:

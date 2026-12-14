@@ -10,6 +10,11 @@ import LocalModelSetup from '../components/LocalModelSetup'
 import { LOCAL_MODELS_KEY } from '../components/modelReadiness'
 import DesktopUpdateDetails from '../components/DesktopUpdateDetails'
 import DeliverySettings from '../components/DeliverySettings'
+import FeishuConnectionCard, {
+  type FeishuDomain,
+  type FeishuMeta,
+  type FeishuNotificationMode,
+} from '../components/FeishuConnectionCard'
 import { isManagedWorkspace, isTauriDesktop, probeLocalServices } from '../desktopBridge'
 import {
   buildPaperSourcesPayload,
@@ -45,6 +50,15 @@ interface Connections {
   zotero_webdav_url?: string
   zotero_webdav_username?: string
   zotero_webdav_password_set?: boolean
+  feishu_notification_mode: FeishuNotificationMode
+  feishu_domain: FeishuDomain
+  feishu_app_id: string
+  feishu_app_secret_set: boolean
+  feishu_recipient_open_id: string
+  feishu_webhook_url: string
+  feishu_webhook_signing_secret_set: boolean
+  feishu_worker_online?: boolean
+  feishu_meta?: FeishuMeta
 }
 interface PaperSourcePrefsResponse {
   customized?: boolean
@@ -722,7 +736,7 @@ export default function RadarSettingsPage() {
       </div> },
       ...(isManagedWorkspace() ? [{ key: 'delivery', label: '推送与资讯源', children: <DeliverySettings /> }] : []),
       { key: 'appearance', label: '外观', children: <AppearanceSettings /> },
-      { key: 'connections', label: '连接', children: <div className="radar-panel"><LocalModelSetup /><ModelSettings data={data} /><PaperSourceSettings data={data} /><ZoteroConnection data={data} /><ServiceStatus provider={data.llm_provider} /></div> },
+      { key: 'connections', label: '连接', children: <div className="radar-panel"><LocalModelSetup /><ModelSettings data={data} /><PaperSourceSettings data={data} /><ZoteroConnection data={data} /><FeishuConnectionCard data={data} /><ServiceStatus provider={data.llm_provider} /></div> },
     ]} />}
   </div>
 }

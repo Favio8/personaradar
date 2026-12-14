@@ -512,3 +512,31 @@ def test_workspace_overrides_validate_pydantic_fields_and_cache_by_mtime(
     assert final_model.startswith("model-")
     clear_workspace_settings_cache()
 
+
+def test_public_settings_exposes_feishu_status_and_redacts_secrets(workspace, monkeypatch):
+    monkeypatch.setenv("FEISHU_APP_SECRET", "env-feishu-app-secret")
+    monkeypatch.setenv("FEISHU_WEBHOOK_SIGNING_SECRET", "env-feishu-hook-secret")
+    monkeypatch.setattr("app.api.routes.workspace_settings.is_feishu_worker_online", lambda: True)
+    get_settings.cache_clear()
+
+    res = workspace.get(BASE)
+    assert res.status_code == 200
+    assert "env-feishu-app-secret" not in res.text
+    assert "env-feishu-hook-secret" not in res.text
+    body = res.json()
+    assert body["feishu_notification_mode"] == "off"
+    assert body["feishu_domain"] == "feishu"
+    assert body["feishu_app_secret_set"] is True
+    assert body["feishu_webhook_signing_secret_set"] is True
+    assert body["feishu_worker_online"] is False
+    assert body["feishu_meta"]["auth_source"] == "none"
+    assert "feishu_app_secret" not in body
+    assert "feishu_webhook_signing_secret" not in body
+
+    monkeypatch.setenv("FEISHU_NOTIFICATION_MODE", "app")
+    get_settings.cache_clear()
+    app_res = workspace.get(BASE)
+    assert app_res.status_code == 200
+    assert app_res.json()["feishu_worker_online"] is True
+
+
