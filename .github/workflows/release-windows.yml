@@ -115,16 +115,35 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist/windows | Format-Table Name, Length -AutoSize
 
-      - name: Smoke-test installed Windows payload
+      - name: Seed an isolated workspace with the verified 0.2.50 installer
+        shell: pwsh
+        run: |
+          $baseline = "PersonaRadar-0.2.50-Windows-x64-Setup.exe"
+          $exe = Join-Path $env:RUNNER_TEMP $baseline
+          $uri = "https://github.com/Favio8/personaradar/releases/download/v0.2.50/$baseline"
+          Invoke-WebRequest -Uri $uri -OutFile $exe -MaximumRetryCount 3 -RetryIntervalSec 5
+          if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne "220855113f5ade60fd5086cca2f1f4a724b74b5a9e28bb34d19f2d70be00d9b6") {
+            throw "Baseline installer checksum mismatch"
+          }
+          $dir = Join-Path $env:RUNNER_TEMP "pr-smoke"
+          $workspace = Join-Path $env:RUNNER_TEMP "pr-upgrade-workspace"
+          if ((Test-Path $dir) -or (Test-Path $workspace)) { throw "Expected unused test paths" }
+          $install = Start-Process -FilePath $exe -ArgumentList "/S", "/D=$dir" -WindowStyle Hidden -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Baseline installer failed: $($install.ExitCode)" }
+          python -X utf8 desktop/distribution/verify_install.py "$dir\app\runtime" --workspace $workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify Windows upgrade, preserved profile and fresh workspace
         shell: pwsh
         run: |
           $version = (Get-Content desktop/distribution/tauri.release.json -Raw | ConvertFrom-Json).version
           $exe = (Resolve-Path "dist/windows/PersonaRadar-$version-Windows-x64-Setup.exe").Path
           $smokeDir = Join-Path $env:RUNNER_TEMP "pr-smoke"
           $smokeWorkspace = Join-Path $env:RUNNER_TEMP "pr-smoke-workspace"
-          if (Test-Path $smokeDir) { Remove-Item -Recurse -Force $smokeDir }
-          if (Test-Path $smokeWorkspace) { Remove-Item -Recurse -Force $smokeWorkspace }
-          $install = Start-Process -FilePath $exe -ArgumentList "/S", "/D=$smokeDir" -Wait -PassThru
+          if (Test-Path $smokeWorkspace) { throw "Expected an unused smoke workspace" }
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Host "Runner visible RAM (KiB): $($os.TotalVisibleMemorySize)"
+          $install = Start-Process -FilePath $exe -ArgumentList "/S", "/D=$smokeDir" -WindowStyle Hidden -Wait -PassThru
           if ($install.ExitCode -ne 0) {
             throw "Silent installer smoke test failed with exit code $($install.ExitCode)"
           }
@@ -132,14 +151,14 @@ jobs:
           if (-not (Test-Path (Join-Path $runtimeDir "supervisor.py"))) {
             throw "Installed runtime missing supervisor.py under $runtimeDir"
           }
-          python -X utf8 desktop/distribution/verify_install.py $runtimeDir --workspace $smokeWorkspace
-          if ($LASTEXITCODE -ne 0) {
-            Get-ChildItem (Join-Path $smokeWorkspace "logs") -ErrorAction SilentlyContinue | ForEach-Object {
-              Write-Host "=== $($_.Name) ==="
-              Get-Content $_.FullName -Tail 80 -Encoding utf8 -ErrorAction SilentlyContinue
-            }
-            exit $LASTEXITCODE
+          if (-not (Test-Path "$smokeDir\app.previous\standalone-v1.tag")) {
+            throw "Upgrade did not retain the previous installation"
           }
+          $workspace = Join-Path $env:RUNNER_TEMP "pr-upgrade-workspace"
+          python -X utf8 desktop/distribution/verify_install.py $runtimeDir --workspace $workspace --require-existing-profile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -X utf8 desktop/distribution/verify_install.py $runtimeDir --workspace $smokeWorkspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Sign checksum manifest
         shell: pwsh

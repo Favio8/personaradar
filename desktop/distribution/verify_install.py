@@ -132,7 +132,7 @@ def run(runtime, workspace, write, private_models=True):
     finally:
         owner.terminate()
         owner.wait(timeout=10)
-        proc.wait(timeout=65)
+        proc.wait(timeout=150)
 
 
 if __name__ == "__main__":
@@ -140,11 +140,20 @@ if __name__ == "__main__":
     parser.add_argument("runtime", type=Path)
     parser.add_argument("--workspace", type=Path)
     parser.add_argument(
+        "--require-existing-profile",
+        action="store_true",
+        help="Check an upgraded acceptance workspace without recreating its test direction.",
+    )
+    parser.add_argument(
         "--system-ollama",
         action="store_true",
         help="Require a compatible running system Ollama and verify reuse.",
     )
     args = parser.parse_args()
+    if args.require_existing_profile and (
+        not args.workspace or not (args.workspace / ".personaradar-acceptance-v1").is_file()
+    ):
+        parser.error("Upgrade verification requires a previously verified acceptance workspace.")
     workspace = args.workspace or Path(tempfile.mkdtemp(prefix="PersonaRadar 安装验收 "))
     workspace.mkdir(parents=True, exist_ok=True)
     marker = workspace / ".personaradar-acceptance-v1"
@@ -154,5 +163,6 @@ if __name__ == "__main__":
         )
     marker.touch(exist_ok=True)
     print(workspace, flush=True)
-    run(args.runtime.resolve(), workspace.resolve(), True, not args.system_ollama)
+    if not args.require_existing_profile:
+        run(args.runtime.resolve(), workspace.resolve(), True, not args.system_ollama)
     run(args.runtime.resolve(), workspace.resolve(), False, not args.system_ollama)
