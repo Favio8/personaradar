@@ -16,7 +16,7 @@
   <a href="desktop/distribution/DISTRIBUTION.zh.md">Windows 安装包使用条款</a>
 </p>
 
-<p align="center"><a href="#-界面展示">界面展示</a> · <a href="#-5-分钟上手">快速启动</a> · <a href="#-智能体工作流">闭环架构</a> · <a href="docs/spark-s2-acceptance.zh.md">火种计划验收记录</a> · <a href="docs/PRD.md">工程 PRD</a></p>
+<p align="center"><a href="https://favio8.github.io/personaradar/">官方网站</a> · <a href="#-界面展示">界面展示</a> · <a href="#-5-分钟上手">快速启动</a> · <a href="#-智能体工作流">闭环架构</a> · <a href="docs/spark-s2-acceptance.zh.md">火种计划验收记录</a> · <a href="docs/PRD.md">工程 PRD</a></p>
 
 PersonaRadar 主动追踪你关注方向的新论文和科研资讯。
 相关性、推荐理由和中文速读帮你把有限的阅读时间留给更有价值的材料。
@@ -53,8 +53,8 @@ flowchart LR
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/assets/workbench-feed.png" alt="PersonaRadar 论文推送与 MiniCPM 自主取证卡片" />
-      <p align="center"><b>论文推送与首屏 MiniCPM 自主取证条</b>：一目了然展示模型决策链、Table 2 原文交叉校验读数、PDF 表格特写缩略图与 Zotero 归档回执。</p>
+      <img src="docs/assets/workbench-feed.png" alt="PersonaRadar 澄明分栏今日推送工作台" />
+      <p align="center"><b>澄明分栏「今日推送」工作台</b>：左侧展示匹配分环、固定「全部 / 感兴趣 / 已归档」与未读筛选；右侧首屏呈现推荐理由、Table 2 裁剪与原文核验读数、模型决策链及底部快捷操作栏（阅读笔记 / 存入 Zotero）。</p>
     </td>
     <td width="50%">
       <img src="docs/assets/multimodal-evidence-audit.png" alt="MiniCPM 多模态取证核验抽屉" />

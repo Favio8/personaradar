@@ -85,3 +85,5 @@
 3. **实机静默安装烟测**：发布 `--latest` 前，在 Runner 上实际静默安装 `Setup.exe /S` 并跑 `verify_install.py`，暴露打包、解压与首次冷启动问题。
 4. **容器最小权限与隔离**：非 root 运行（Backend `appuser` / Frontend `nginx-unprivileged`），Dockerfile 显式创建并 `chown` 全部挂载卷目录；`docker-compose.yml` 中 DB/Redis 独立绑定回环地址且启用认证。
 5. **版本一致性**：`CHANGELOG.md`、`CITATION.cff`、`desktop/distribution/tauri.release.json` 与 Git Tag `vX.Y.Z` 严格一致。
+6. **GitHub Pages 双段式部署**：`actions/upload-pages-artifact` 与 `actions/deploy-pages` 必须拆分为独立的 `build` 与 `deploy`（`needs: build`）两个 job，切勿放在同一 job 内紧邻执行，否则会因 Actions artifact 元数据约 300ms 索引延迟偶发报 `Found 0 artifact(s)`。
+7. **桌面更新器代理、多源校验与安全边界**：Windows 端 `reqwest` 必须显式启用 `system-proxy` 与 `http2` 才能复用系统代理；多源（魔搭镜像 + 官网清单 + GitHub Releases）均须独立执行内置 Ed25519 公钥验签、按源隔离的 HTTPS 重定向白名单与 HTTP `Range` 断点续传校验。

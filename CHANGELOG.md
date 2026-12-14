@@ -2,6 +2,13 @@
 
 All notable changes to **PersonaRadar** are documented in this file.
 
+## [Unreleased]
+
+### 官方网站、界面展示与发布流水线
+- 升级 [PersonaRadar 官方网站](https://favio8.github.io/personaradar/)为暖色宣纸白视觉体系，主叙事聚焦「本地动态科研画像 × 每日追踪最新文献」，精简首页并去除原始哈希/命令等工程杂项；完善中英文文案与词组断行防孤字，修复尾屏大标题居中并移除中文大标题末尾标点以保持严格对称。
+- 基于当前 v0.2.53 澄明（Clarity）默认桌面界面重新截取 `docs/assets/` 下 3 张 2× Retina 产品展示图（今日推送分栏工作台、多模态取证核验抽屉、自主规划与按编号补查轨迹），同步呈现 `MiniCPM5-2B` + `MiniCPM-V 4.7 1B` 双模型链路。
+- 将 `.github/workflows/pages.yml` 拆分为 `build` → `deploy` 两段式作业，消除同一 job 内 `upload-pages-artifact` 与 `deploy-pages` 之间的 GitHub Actions artifact 索引竞态。
+
 ## [0.2.53] - 2026-12-14
 
 ### 官方网站与国内加速更新

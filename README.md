@@ -16,7 +16,7 @@
   <a href="desktop/distribution/DISTRIBUTION.zh.md">Windows distribution terms</a>
 </p>
 
-<p align="center"><a href="#-interface-showcase">Showcase</a> · <a href="#-5-minute-quickstart">Quickstart</a> · <a href="#-agent-workflow">Architecture</a> · <a href="docs/spark-s2-acceptance.zh.md">Acceptance Report</a> · <a href="docs/PRD.md">Engineering PRD</a></p>
+<p align="center"><a href="https://favio8.github.io/personaradar/">Official Website</a> · <a href="#-interface-showcase">Showcase</a> · <a href="#-5-minute-quickstart">Quickstart</a> · <a href="#-agent-workflow">Architecture</a> · <a href="docs/spark-s2-acceptance.zh.md">Acceptance Report</a> · <a href="docs/PRD.md">Engineering PRD</a></p>
 
 PersonaRadar tracks recent papers and research news across the topics you follow.
 It surfaces relevance scores, reasons, and Chinese summaries so you can decide where to spend your reading time.
@@ -53,8 +53,8 @@ The workspace records which sources it searched and why it recommended each pape
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/assets/workbench-feed.png" alt="PersonaRadar Desktop Feed with MiniCPM Grounding Strip" />
-      <p align="center"><b>Must-Read feed & above-the-fold MiniCPM grounding strip</b> — shows model trail, corroborated Table 2 reading, visual crop thumbnail, and Zotero archive status.</p>
+      <img src="docs/assets/workbench-feed.png" alt="PersonaRadar Clarity Split-Pane Today's Feed" />
+      <p align="center"><b>Clarity split-pane Today's Feed</b> — left list with match score rings and fixed All/Interested/Archived &amp; unread filters; right deep reader with profile reasons, cropped Table 2 verified reading, MiniCPM decision trail, and keyboard-shortcut Zotero/note dock.</p>
     </td>
     <td width="50%">
       <img src="docs/assets/multimodal-evidence-audit.png" alt="MiniCPM Multimodal Evidence Audit Workbench" />
