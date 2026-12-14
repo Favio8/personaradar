@@ -39,6 +39,7 @@ def test_scan_reuses_active_request_and_reports_partial_result(
 ) -> None:
     with monkeypatch.context() as patch:
         patch.setenv("SINGLE_USER_MODE", "true")
+        patch.setenv("LLM_PROVIDER", "openai")
         patch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:8001/v1")
         patch.setenv("OPENAI_MODEL", "test")
         patch.setenv("OPENAI_API_KEY", "test")

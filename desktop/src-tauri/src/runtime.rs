@@ -18,7 +18,9 @@ use tauri::Manager;
 
 const MAX_LAUNCHER_LOG_BYTES: u64 = 5_000_000;
 const STOP_REQUEST_FILE: &str = "stop.request";
-const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(30);
+// Restart waits for worker drain, both pg_ctl attempts and Redis shutdown.
+// The fast PostgreSQL stop alone can take 35 seconds on a busy disk.
+const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(150);
 
 pub(crate) fn rotate_launcher_log(logs_dir: &Path) {
     let path = logs_dir.join("launcher.log");

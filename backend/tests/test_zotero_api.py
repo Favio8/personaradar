@@ -272,6 +272,8 @@ def test_manual_and_visibility(api, db, monkeypatch, bookmarked):
     assert receipt["trigger"] == "manual" and receipt["status"] == "queued"
     export_id = receipt["export_id"]
     assert api.post(EXPORT, headers=headers).json()["export_id"] == export_id
+    conflict = api.post(EXPORT, headers=headers, json={"collection_key": "B"})
+    assert conflict.status_code == 409
     assert api.post("/api/member/papers/2/zotero").status_code == 404
     dispatch.assert_called_once_with(args=[export_id], task_id=export_id, retry=False)
     assert api.get(BASE + "/exports/" + export_id).json() == receipt
@@ -511,6 +513,29 @@ def test_auto_eligibility(db, settings, library):
     row = db.get(ZoteroExport, eid)
     assert (row.paper_id, row.member_profile_id, row.trigger) == (1, 1, "auto")
     assert enqueue(db, settings, job_id="scan") == []
+
+
+def test_auto_batch_checks_all_destinations_before_locking(db, settings, library, monkeypatch):
+    db.add(ZoteroSetting(member_profile_id=1, auto_export_must_read=True))
+    db.add_all([recommendation(), recommendation(paper=2)])
+    db.commit()
+    events = []
+    execute, destination = db.execute, zotero_export._destination
+
+    def track_query(statement, *args, **kwargs):
+        if getattr(statement, "_for_update_arg", None) is not None:
+            events.append("lock")
+        return execute(statement, *args, **kwargs)
+
+    def track_remote(client, key):
+        events.append("http")
+        return destination(client, key)
+
+    monkeypatch.setattr(db, "execute", track_query)
+    monkeypatch.setattr(zotero_export, "_destination", track_remote)
+    ids = zotero_export.enqueue_auto_must_read_exports(db, settings, job_id="scan")
+    assert len(ids) == 2
+    assert events[:3] == ["http", "http", "lock"]
 
 
 def test_scan_dispatch_continues_after_broker_failure(db, settings, library, monkeypatch, caplog):

@@ -20,6 +20,60 @@ from app.services.hot_projection import build_hot_ranking
 pytestmark = pytest.mark.integration
 
 
+def test_batch_receipts_are_private_ordered_and_read_only(aihot_db):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import event
+
+    from app.api.routes.hot import build_router
+    from app.api.security import require_admin, require_member
+    from app.db.session import get_db
+
+    app = FastAPI()
+    app.include_router(build_router(member=True))
+    app.include_router(build_router(member=False))
+    app.dependency_overrides[require_member] = lambda: MemberPrincipal(1, "student", "reader")
+    app.dependency_overrides[require_admin] = lambda: AdminPrincipal(None, "teacher")
+    ordered = [str(uuid4()) for _ in range(10)]
+    other = str(uuid4())
+    with aihot_db() as db:
+        for key in [*ordered, other]:
+            db.add(HotDelivery(
+                id=key, owner_key="admin:teacher" if key == other else "member:reader",
+                client_request_id=str(uuid4()), preview_token_hash=uuid4().hex,
+                target_type="user", target_id="reader",
+            ))
+        db.commit()
+
+    statements = []
+
+    def database():
+        with aihot_db() as session:
+            event.listen(
+                session, "do_orm_execute",
+                lambda state: statements.append(str(state.statement)),
+            )
+            yield session
+
+    app.dependency_overrides[get_db] = database
+    path = "/api/member/hot/deliveries"
+    with TestClient(app) as client:
+        response = client.get(path, params={"ids": ordered[::-1]})
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "private, no-store"
+        assert [row["id"] for row in response.json()["deliveries"]] == ordered[::-1]
+        assert len(statements) == 1 and "FOR UPDATE" not in statements[0]
+        assert client.get(f"{path}/{ordered[0]}").status_code == 200
+        assert "FOR UPDATE" not in statements[-1]
+        assert client.get(path, params={"ids": [ordered[0], other]}).status_code == 404
+        assert client.get(path, params={"ids": [*ordered, other]}).status_code == 422
+        assert client.get(path, params={"ids": ["bad"]}).status_code == 422
+        assert client.get(path).status_code == 422
+        admin = "/api/admin/hot/deliveries"
+        assert client.get(admin, params={"ids": [ordered[0]]}).status_code == 404
+        assert client.get(admin, params={"ids": [other]}).status_code == 200
+
+
 def prepare(f: dict[str, Any], redis: Any) -> tuple[str, str]:
     with f["factory"]() as session:
         snapshot = build_hot_ranking(session, f["feeds"][:2], f["settings"], now=f["now"])

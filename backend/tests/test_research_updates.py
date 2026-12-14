@@ -402,14 +402,12 @@ def test_manual_paper_scope_and_identity(
         analysis_job = session.scalar(
             select(JobRun).where(JobRun.kind == "material_paper_analysis")
         )
-        service = PipelineService.__new__(PipelineService)
-        service._session, service._settings = session, updates.config
-        service._cancel_check = lambda: False
-        service._llm = Mock()
-        service._llm.analyze_paper.return_value = PaperAnalysis(summary_zh="Synthetic", matches=[])
+        llm = Mock()
+        llm.analyze_paper.return_value = PaperAnalysis(summary_zh="Synthetic", matches=[])
+        service = PipelineService(session, settings=updates.config, llm_service=llm)
         monkeypatch.setattr("app.services.pipeline.lexical_score", lambda *args: 0)
         assert service.analyze_personalized_paper(analysis_job, paper.id)["status"] == "completed"
-        service._llm.analyze_paper.assert_called_once()
+        llm.analyze_paper.assert_called_once()
 
 
 @pytest.mark.parametrize("score,expected", [(59, False), (60, True)])

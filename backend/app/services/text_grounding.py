@@ -299,8 +299,10 @@ def _ascii_token_pattern(token: str) -> re.Pattern[str]:
         return _EN_SYNONYM_PATTERNS[low]
     if len(low) <= 4:
         escaped = re.escape(token if token.isupper() else low).replace(r"\-", r"[- ]?")
-        flags = 0 if token.isupper() else re.I
-        return re.compile(rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])", flags)
+        if token.isupper():
+            plural = "s?" if len(low) >= 3 else ""
+            return re.compile(rf"(?<![A-Za-z0-9]){escaped}{plural}(?![A-Za-z0-9])")
+        return re.compile(rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])", re.I)
     escaped = re.escape(_english_stem(low)).replace(r"\-", r"[- ]?")
     return re.compile(rf"(?<![a-z0-9]){escaped}[a-z]*", re.I)
 
@@ -436,7 +438,8 @@ def _extract_cjk_lexicon_facets(
     for word in _ASCII_WORD_RE.findall(clean):
         low = word.casefold()
         if len(low) >= 2 and low not in _EN_STOPWORDS:
-            facets.append(((_ascii_token_pattern(low),),))
+            token = word if (word.isupper() and len(word) <= 4) else low
+            facets.append(((_ascii_token_pattern(token),),))
     return facets, needs_proximity
 
 
@@ -656,10 +659,19 @@ def verify_grounded_hits(
         if not raw_term:
             continue
         folded = normalize_grounding_text(raw_term).casefold()
-        canonical = term_lookup.get(folded) or next(
-            (lbl for key, lbl in term_lookup.items() if len(folded) <= 24 and key in folded),
-            None,
-        )
+        canonical = term_lookup.get(folded)
+        if canonical is None and len(folded) <= 24:
+            candidates = [
+                (key, lbl)
+                for key, lbl in term_lookup.items()
+                if (
+                    key in folded
+                    if _CJK_RE.search(key)
+                    else _literal_term_in_text(key, folded)
+                )
+            ]
+            if candidates:
+                canonical = max(candidates, key=lambda item: len(item[0]))[1]
         if canonical is None or canonical in verified:
             continue
         if is_term_grounded_in_paper(
@@ -803,9 +815,15 @@ def find_shared_overlap_concepts(
     ]
     if term_aliases:
         sentences = _source_sentences(title, abstract)
+        folded_dir = dir_text.casefold()
         for zh_term, aliases in term_aliases.items():
             clean_zh = normalize_grounding_text(zh_term)
             if not clean_zh or clean_zh in overlaps:
+                continue
+            in_dir = clean_zh.casefold() in folded_dir or any(
+                isinstance(a, str) and _literal_term_in_text(a, dir_text) for a in aliases
+            )
+            if not in_dir:
                 continue
             for alias in aliases:
                 if not is_valid_english_alias(alias, source_cjk_term=clean_zh):

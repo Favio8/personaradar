@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import pypdfium2 as pdfium  # type: ignore[import-untyped]
@@ -13,7 +14,9 @@ from app.schemas.llm import EvidenceItem
 from app.services.paper_documents import PDFIUM_LOCK
 from app.services.pdf_text import extracted_text
 
-_LABEL_PATTERN = r"(?:\d+[a-z]?|(?=[IVX]+(?:\W|$))(?:X|IX|IV|V?I{1,3}))"
+_LABEL_PATTERN = (
+    r"(?:\d+[a-z]?|(?=[IVX]+(?:\W|$))(?:X(?:IX|IV|VI{0,3}|I{0,3})|IX|IV|VI{0,3}|I{1,3}))"
+)
 TABLE_LABEL_RE = re.compile(
     rf"^\s*(?:[Tt][Aa][Bb][Ll][Ee]|TABLE|表)\s*({_LABEL_PATTERN})(?=\W|$)"
 )
@@ -67,7 +70,7 @@ _PROSE_REF_VERBS = frozenset(
     }
 )
 _VALUE = re.compile(
-    r"[+\-−–]?\d(?:[\d,]*\d)?(?:\.\d+)?(?:\s*(?:%|ms|s|×|x|±\s*\d+(?:\.\d+)?))?",
+    r"[+\-−–]?\d(?:[\d,]*\d)?(?:\.\d+)?(?:\s*(?:%|ms|s|×|x|±\s*\d+(?:\.\d+)?(?:\s*%)?))?",
     re.I,
 )
 _ROW_MARKER_RE = re.compile(r"(?:\s*\[\d+(?:\s*,\s*\d+)*\]|\s*[*†‡§★]+)+\s*$")
@@ -353,7 +356,6 @@ def _find_caption_occurrences(rows: list[list[Cell]]) -> list[tuple[int, Cell, s
         for cell in row:
             if (label := caption_table_label(cell.text)) is not None:
                 found.append((index, cell, label))
-                break
     return found
 
 
@@ -528,10 +530,14 @@ def _table_block(
     if row_name:
         wanted = _tokens(_ROW_MARKER_RE.sub("", row_name))
         in_below = any(
-            wanted in (_tokens(_row_name(c)) for c in row[:2]) for row in below_rows
+            wanted in (_tokens(lbl) for lbl in _row_label_candidates(row, len(row) - 1))
+            for row in below_rows
+            if row
         )
         in_above = any(
-            wanted in (_tokens(_row_name(c)) for c in row[:2]) for row in above_rows
+            wanted in (_tokens(lbl) for lbl in _row_label_candidates(row, len(row) - 1))
+            for row in above_rows
+            if row
         )
         if in_above and not in_below and above_count > 0:
             return above_rows, scoped_rows[start]
@@ -635,7 +641,8 @@ def _primary_row_label(row: list[Cell], cell_index: int) -> str:
 
 
 def _normalize_numeric(text: str) -> str:
-    return re.sub(r"\s", "", text).replace("−", "-").replace("–", "-").casefold()
+    norm = unicodedata.normalize("NFKC", text)
+    return re.sub(r"\s", "", norm).replace("−", "-").replace("–", "-").replace("×", "x").casefold()
 
 
 def bind_cell(
@@ -647,6 +654,9 @@ def bind_cell(
     locator = _TABLE.match(item.locator)
     row_name, separator, reading = item.observed.partition(" · ")
     metric, equals, value = reading.rpartition(" = ")
+    row_name = row_name.strip()
+    metric = metric.strip()
+    value = unicodedata.normalize("NFKC", value.strip())
     if not locator or not separator or not equals or not _VALUE.fullmatch(value):
         return None
     block = _table_block(rows, locator[1], bbox=bbox, row_name=row_name)
@@ -722,7 +732,12 @@ def matches_table_target(item: EvidenceItem, table: str, focus: str) -> bool:
     metric, _, _ = reading.rpartition(" = ")
     row_tokens = _tokens(row)
     parts = [_tokens(part) for part in metric.split(" / ")]
-    metrics = parts if len(parts) == 1 else [*parts, parts[0] + parts[1], parts[1] + parts[0]]
+    if len(parts) == 1:
+        metrics = parts
+    else:
+        group_part = parts[0]
+        sub_part = [tok for part in parts[1:] for tok in part]
+        metrics = [*parts, sub_part, group_part + sub_part, sub_part + group_part]
     return wanted == row_tokens or any(
         wanted in (column, row_tokens + column, column + row_tokens) for column in metrics
     )
@@ -849,10 +864,14 @@ def _extract_paper_method_tokens(paper_title: str, paper_abstract: str = "") -> 
     """Extract likely proposed-method acronyms/names from title and abstract."""
     found: set[str] = set()
     head, sep, _ = (paper_title or "").partition(":")
-    if sep and 2 <= len(head.strip()) <= 24:
-        for tok in _tokens(head):
-            if len(tok) >= 3 and tok not in _GENERIC_TITLE_TOKENS:
-                found.add(tok)
+    head_clean = head.strip()
+    if sep and 2 <= len(head_clean) <= 24:
+        if "-" in head_clean and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{2,20}", head_clean):
+            found.add(head_clean.casefold())
+        else:
+            for tok in _tokens(head_clean):
+                if len(tok) >= 3 and tok not in _GENERIC_TITLE_TOKENS:
+                    found.add(tok)
     skip_acronyms = {"llm", "llms", "rag", "vlm", "vla", "mas", "ai"}
     for match in re.finditer(r"\b([A-Z]{2,}[A-Za-z0-9-]{1,12})\b", paper_title or ""):
         tok = match.group(1).casefold()
@@ -871,15 +890,56 @@ def _extract_paper_method_tokens(paper_title: str, paper_abstract: str = "") -> 
     return found
 
 
-def _parse_numeric_float(value: str) -> float | None:
-    cleaned = value.strip().replace(",", "").replace("−", "-").replace("–", "-")
-    match = re.match(r"^[+\-]?\d+(?:\.\d+)?", cleaned)
+def _row_matches_method_tokens(row: str, method_tokens: set[str]) -> bool:
+    if not method_tokens:
+        return False
+    row_seq = _tokens(row)
+    if not row_seq:
+        return False
+    row_toks = set(row_seq)
+    for tok in method_tokens:
+        if "-" not in tok:
+            if tok in row_toks:
+                return True
+            continue
+        parts = _tokens(tok)
+        n = len(parts)
+        if n and any(row_seq[i : i + n] == parts for i in range(len(row_seq) - n + 1)):
+            return True
+    return False
+
+
+def _parse_numeric_value(value: str) -> tuple[Decimal | None, str]:
+    cleaned = (
+        unicodedata.normalize("NFKC", value.strip())
+        .replace(",", "")
+        .replace("−", "-")
+        .replace("–", "-")
+    )
+    match = re.match(r"^([+\-]?\d+(?:\.\d+)?)\s*(.*)$", cleaned)
     if not match:
-        return None
+        return None, ""
     try:
-        return float(match.group(0))
-    except ValueError:
-        return None
+        num = Decimal(match.group(1))
+    except InvalidOperation:
+        return None, ""
+    tail = match.group(2).strip().casefold()
+    # Strip trailing ± uncertainty while preserving unit suffix like "%", "ms", "s", "x".
+    tail = re.sub(r"±\s*\d+(?:\.\d+)?", "", tail).strip()
+    unit = tail.replace("×", "x")
+    return num, unit
+
+
+def _format_decimal_delta(delta: Decimal) -> str:
+    if delta == 0:
+        return "0"
+    sign = "+" if delta > 0 else ""
+    if delta == delta.to_integral_value():
+        return f"{sign}{int(delta)}"
+    rendered = format(delta.normalize(), "f")
+    if "." in rendered:
+        rendered = rendered.rstrip("0").rstrip(".")
+    return f"{sign}{rendered}"
 
 
 def format_table_comparisons(
@@ -890,7 +950,12 @@ def format_table_comparisons(
 ) -> list[dict[str, Any]]:
     """Pair verified table readings on the same (page, locator, metric) into comparisons."""
     method_tokens = _extract_paper_method_tokens(paper_title, paper_abstract)
-    grouped: dict[tuple[int | None, str, str], list[tuple[str, str, float | None, bool]]] = {}
+    # Entry: (row, value, parsed_num, unit, is_ours, is_ablation)
+    grouped: dict[
+        tuple[int | None, str, str],
+        list[tuple[str, str, Decimal | None, str, bool, bool]],
+    ] = {}
+    seen_entries: set[tuple[int | None, str, str, str, str]] = set()
     for item in items:
         if item.source_id == "abstract":
             continue
@@ -898,31 +963,39 @@ def format_table_comparisons(
         metric, eq, value = rest.rpartition(" = ")
         if not sep or not eq:
             continue
-        row_toks = set(_tokens(row))
+        row_clean = row.strip()
+        val_clean = value.strip()
+        dedupe_key = (item.page, item.locator, metric, row_clean.casefold(), val_clean)
+        if dedupe_key in seen_entries:
+            continue
+        seen_entries.add(dedupe_key)
+        row_toks = set(_tokens(row_clean))
+        is_ablation = bool(_ABLATION_ROW_RE.search(row_clean))
         has_ours = (
             "ours" in row_toks
             or "proposed" in row_toks
-            or bool(method_tokens and (row_toks & method_tokens))
+            or _row_matches_method_tokens(row_clean, method_tokens)
         )
-        is_ours = has_ours and not bool(_ABLATION_ROW_RE.search(row))
+        is_ours = has_ours and not is_ablation
+        num, unit = _parse_numeric_value(val_clean)
         grouped.setdefault((item.page, item.locator, metric), []).append(
-            (row.strip(), value.strip(), _parse_numeric_float(value), is_ours)
+            (row_clean, val_clean, num, unit, is_ours, is_ablation)
         )
     comparisons: list[dict[str, Any]] = []
     for (page, locator, metric), entries in grouped.items():
         if len(entries) < 2:
             continue
-        ours_list = [e for e in entries if e[3]]
-        base_list = [e for e in entries if not e[3]]
+        ours_list = [e for e in entries if e[4]]
+        base_list = [e for e in entries if not e[4]]
         if not ours_list or not base_list:
             continue
-        ours_row, ours_val, ours_num, _ = ours_list[0]
-        base_row, base_val, base_num, _ = base_list[0]
+        non_ablation_bases = [e for e in base_list if not e[5]]
+        chosen_base = non_ablation_bases[0] if non_ablation_bases else base_list[0]
+        ours_row, ours_val, ours_num, ours_unit, _, _ = ours_list[0]
+        base_row, base_val, base_num, base_unit, _, _ = chosen_base
         delta_str = ""
-        if ours_num is not None and base_num is not None:
-            delta = ours_num - base_num
-            sign = "+" if delta > 0 else ""
-            delta_str = f"{sign}{delta:.1f}" if (abs(delta) % 1 != 0) else f"{sign}{int(delta)}"
+        if ours_num is not None and base_num is not None and ours_unit == base_unit:
+            delta_str = _format_decimal_delta(ours_num - base_num)
         page_label = f"P.{page} " if page else ""
         summary = (
             f"{page_label}{locator} · {metric}：{ours_row} = {ours_val} vs {base_row} = {base_val}"
@@ -1016,17 +1089,18 @@ def salient_table_cell_targets(
                 row_toks = set(_tokens(row_name))
                 metric_toks = set(_tokens(metric))
                 is_ablation = bool(_ABLATION_ROW_RE.search(row_name))
+                method_hit = _row_matches_method_tokens(row_name, method_tokens)
                 is_ours = (
                     not is_ablation
                     and (
                         "ours" in row_toks
                         or "proposed" in row_toks
-                        or bool(method_tokens and (row_toks & method_tokens))
+                        or method_hit
                     )
                 )
                 score = 0
                 if is_ours:
-                    score += 55 if (method_tokens and (row_toks & method_tokens)) else 50
+                    score += 55 if method_hit else 50
                     if "ours" in row_toks or "proposed" in row_toks:
                         score += 15
                 elif is_ablation:

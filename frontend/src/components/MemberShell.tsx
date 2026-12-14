@@ -25,6 +25,7 @@ import {
 } from '@ant-design/icons'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api'
+import { clearSessionCache } from '../sessionCache'
 import { isManagedWorkspace } from '../desktopBridge'
 import { useAppearance } from './appearance'
 import InkSealMark from './BrandMark'
@@ -170,7 +171,7 @@ export default function MemberShell({ me }: { me: PortalMe }) {
   const logout = useMutation({
     mutationFn: () => api<void>('/api/member/auth/logout', { method: 'POST' }),
     onSettled: () => {
-      queryClient.clear()
+      void clearSessionCache(queryClient)
       navigate('/portal/login', { replace: true })
     },
   })

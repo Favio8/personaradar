@@ -8,10 +8,18 @@ from collections.abc import Mapping, Sequence
 
 _CJK_RE = re.compile(r"[\u3400-\u9fff]")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？；;])\s*|(?<=[.!?])\s+(?=[A-Z\u4e00-\u9fff])")
-_EN_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。！？;；])\s+")
-# Concrete decimals, percentages, and 3+ digit counts (avoids small counts like "3种").
+_EN_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<!\bvs\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\bal\.)"
+    r"(?<!\bfig\.)(?<!\beq\.)(?<!\bno\.)(?<!\btab\.)"
+    r"(?<=[.!?。！？;；])\s+",
+    re.I,
+)
+# Concrete decimals, percentages, and 3+ digit counts (avoids small counts like "3种"),
+# including thousands-separated numbers like "1,200" without matching "200" inside "1,200".
 _CONCRETE_NUMBER_RE = re.compile(
-    r"(?<![A-Za-z0-9.])(?:\d+(?:\.\d+)?%|\d+\.\d+|\d{3,})(?![A-Za-z0-9.])"
+    r"(?<![A-Za-z0-9.])(?<!\d,)"
+    r"(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?%?|\d+(?:\.\d+)?%|\d+\.\d+|\d{3,})"
+    r"(?![A-Za-z0-9]|\.\d)(?!,\d{3}(?!\d))"
 )
 
 _EN_MISMATCH_METRIC_RE = re.compile(r"\b(?:cross[- ]context\s+)?mismatch(?:es)?\b", re.I)
@@ -21,6 +29,14 @@ _EN_NEG_METRIC_RE = re.compile(
     re.I,
 )
 _EN_DEGRADE_RE = re.compile(r"\b(?:degrad\w*|drop\w*|fell|falls|decreas\w*|reduc\w*)\b", re.I)
+_EN_IMPROVE_RE = re.compile(
+    r"\b(?:improv\w*|increas\w*|boost\w*|rais\w*|gain\w*|achiev\w*)\b", re.I
+)
+_EN_POS_METRIC_RE = re.compile(
+    r"\b(?:accurac\w*|precision|recall|f1(?:-score)?|evacuation\s+rate|success\s+rate|"
+    r"match\s+rate|bleu|rouge|auc|dice|iou|mrr|psnr|ssim|pass@\d+)\b",
+    re.I,
+)
 _EN_DELTA_BEFORE_NUM_RE = re.compile(
     r"\b(?:by|gain(?:s|ed)?\s+of|improv\w*\s+(?:over\s+[\w -]+\s+)?by|reduc\w*\s+(?:by|of))\b",
     re.I,
@@ -39,7 +55,10 @@ _EN_RESPECTIVELY_RE = re.compile(
 )
 _ZH_NEG_MISMATCH_RE = re.compile(r"(?:不匹配|错配|误匹配|失配|mismatch)", re.I)
 _ZH_POS_MATCH_RE = re.compile(r"匹配率")
-_ZH_NEG_ERROR_RE = re.compile(r"(?:错误|失败|误判|幻觉|误差|漏检|误检|超时|error|failure)", re.I)
+_ZH_NEG_ERROR_RE = re.compile(
+    r"(?:不匹配|错配|误匹配|失配|mismatch|错误|失败|误判|幻觉|误差|漏检|误检|超时|error|failure)",
+    re.I,
+)
 _ZH_POS_ACCURACY_RE = re.compile(r"(?:准确率|正确率|成功率|精确率)")
 _ZH_GAIN_VERB_RE = re.compile(r"(?:提升|提高|增长|增加|改善|增益)")
 _ZH_REDUCE_VERB_RE = re.compile(r"(?:降低|减少|下降|降至|最低|低至|减少至|缩减)")
@@ -140,19 +159,49 @@ def _norm(value: str | None) -> str:
     return " ".join(text.split())
 
 
+def _split_source_sentences(source_text: str | None) -> list[str]:
+    units: list[str] = []
+    for raw_line in (source_text or "").splitlines():
+        line = _norm(raw_line)
+        if not line:
+            continue
+        units.extend(p.strip() for p in _EN_SENTENCE_SPLIT_RE.split(line) if p.strip())
+    return units
+
+
 def _split_en(title: str, abstract: str) -> list[str]:
     units: list[str] = []
     t = _norm(title)
     if t:
         units.append(t)
-    a = _norm(abstract)
-    if a:
-        units.extend(p.strip() for p in _EN_SENTENCE_SPLIT_RE.split(a) if p.strip())
+    units.extend(_split_source_sentences(abstract))
     return units
 
 
+def _canonical_bare(num: str) -> str:
+    return num.rstrip("%").replace(",", "")
+
+
 def _number_token_re(bare: str) -> re.Pattern[str]:
-    return re.compile(rf"(?<![A-Za-z0-9.]){re.escape(bare)}%?(?![A-Za-z0-9.])")
+    clean = bare.replace(",", "")
+    if "." in clean:
+        int_part, frac_part = clean.split(".", 1)
+    else:
+        int_part, frac_part = clean, ""
+    if int_part.isdigit() and len(int_part) >= 4:
+        # Allow both "1200" and "1,200" (or "1000000" and "1,000,000") to match each other.
+        rem = len(int_part) % 3
+        groups = ([int_part[:rem]] if rem else []) + [
+            int_part[i : i + 3] for i in range(rem, len(int_part), 3)
+        ]
+        num_pat = rf"(?:{int_part}|{','.join(groups)})"
+        if frac_part:
+            num_pat = rf"{num_pat}\.{re.escape(frac_part)}"
+    else:
+        num_pat = re.escape(clean)
+    return re.compile(
+        rf"(?<![A-Za-z0-9.])(?<!\d,){num_pat}%?(?![A-Za-z0-9]|\.\d)(?!,\d{{3}}(?!\d))"
+    )
 
 
 def ungrounded_numbers(claim_text: str | None, source_text: str | None) -> list[str]:
@@ -162,10 +211,10 @@ def ungrounded_numbers(claim_text: str | None, source_text: str | None) -> list[
     if not norm_claim or not norm_source:
         return []
     source_nums = set(_CONCRETE_NUMBER_RE.findall(norm_source))
-    source_bare = {n.rstrip("%") for n in source_nums}
+    source_bare = {_canonical_bare(n) for n in source_nums}
     missing: list[str] = []
     for num in _CONCRETE_NUMBER_RE.findall(norm_claim):
-        bare = num.rstrip("%")
+        bare = _canonical_bare(num)
         if (
             num not in source_nums
             and bare not in source_bare
@@ -177,75 +226,136 @@ def ungrounded_numbers(claim_text: str | None, source_text: str | None) -> list[
 
 
 def _source_sentences_containing_number(num: str, source_sentences: Sequence[str]) -> list[str]:
-    pat = _number_token_re(num.rstrip("%"))
+    pat = _number_token_re(_canonical_bare(num))
     return [s for s in source_sentences if pat.search(s)]
 
 
-def _extract_respectively_bindings(source_sentences: Sequence[str]) -> dict[str, str]:
-    bindings: dict[str, str] = {}
+def _extract_respectively_bindings(source_sentences: Sequence[str]) -> dict[str, set[str]]:
+    bindings: dict[str, set[str]] = {}
     for sent in source_sentences:
         for match in _EN_RESPECTIVELY_RE.finditer(sent):
             m1, m2, n1, n2 = match.group(1), match.group(2), match.group(3), match.group(4)
             for fam, en_pat, _ in _METRIC_FAMILIES:
                 if en_pat.search(m1):
-                    bindings[n1.rstrip("%")] = fam
+                    bindings.setdefault(_canonical_bare(n1), set()).add(fam)
                 if en_pat.search(m2):
-                    bindings[n2.rstrip("%")] = fam
+                    bindings.setdefault(_canonical_bare(n2), set()).add(fam)
     return bindings
+
+
+def _match_has_local_pattern(
+    sent: str,
+    match: re.Match[str],
+    neg_pat: re.Pattern[str],
+    *,
+    pos_pat: re.Pattern[str] | None = None,
+    before_chars: int = 55,
+    after_chars: int = 35,
+) -> bool:
+    win_start = max(0, match.start() - before_chars)
+    win_end = min(len(sent), match.end() + after_chars)
+    window = sent[win_start:win_end]
+    rel_start = match.start() - win_start
+    rel_end = match.end() - win_start
+
+    def _min_dist(pat: re.Pattern[str]) -> int | None:
+        dists: list[int] = []
+        for hit in pat.finditer(window):
+            if hit.end() <= rel_start:
+                dists.append(rel_start - hit.end())
+            elif hit.start() >= rel_end:
+                dists.append(hit.start() - rel_end)
+            else:
+                dists.append(0)
+        return min(dists) if dists else None
+
+    neg_dist = _min_dist(neg_pat)
+    if neg_dist is None:
+        return False
+    if pos_pat is not None:
+        pos_dist = _min_dist(pos_pat)
+        if pos_dist is not None and pos_dist < neg_dist:
+            return False
+    return True
+
+
+def _match_preceded_by_degrade(sent: str, match: re.Match[str], *, before_chars: int = 55) -> bool:
+    prefix = sent[max(0, match.start() - before_chars) : match.start()]
+    degrade_matches = list(_EN_DEGRADE_RE.finditer(prefix))
+    if not degrade_matches:
+        return False
+    last_degrade = degrade_matches[-1].end()
+    improve_matches = list(_EN_IMPROVE_RE.finditer(prefix))
+    return not (improve_matches and improve_matches[-1].start() > last_degrade)
 
 
 def _check_numeric_sentence_binding(
     sentence: str,
     source_sentences: Sequence[str],
     norm_source: str,
-    respectively_bindings: Mapping[str, str],
+    respectively_bindings: Mapping[str, set[str]],
 ) -> list[str]:
-    if sentence.startswith(("原文定量结果", "摘要原文摘录")):
-        return []
     nums = _CONCRETE_NUMBER_RE.findall(sentence)
     if not nums:
         return []
     missing = ungrounded_numbers(sentence, norm_source)
     if missing:
         return [f"包含原文未出现的数值：{'、'.join(missing[:4])}"]
+    # A generated label alone cannot turn a claim into a verified quotation.
+    if sentence.startswith(("原文定量结果", "摘要原文摘录")):
+        _, _, quote = sentence.partition(":")
+        if quote.strip() and quote.strip().rstrip("。") in norm_source:
+            return []
 
     issues: list[str] = []
+    sent_bare_nums = {_canonical_bare(x) for x in nums}
     for clause in re.findall(r"分别[^，,。！？；;]+", sentence):
         clause_nums = _CONCRETE_NUMBER_RE.findall(clause)
         if len(clause_nums) >= 2 and not any(
-            all(
-                re.search(rf"(?<![A-Za-z0-9.]){re.escape(n.rstrip('%'))}%?(?![A-Za-z0-9.])", s)
-                for n in clause_nums
-            )
+            all(_number_token_re(_canonical_bare(n)).search(s) for n in clause_nums)
             for s in source_sentences
         ):
             issues.append(f"『分别』并列结构混排了原文不同句子的数值：{'、'.join(clause_nums)}")
         for n in clause_nums:
-            bare = n.rstrip("%")
+            bare = _canonical_bare(n)
             for src in _source_sentences_containing_number(n, source_sentences):
                 for m in _EN_PAIRED_DELTA_RE.finditer(src):
-                    a, b = m.group(1).rstrip("%"), m.group(2).rstrip("%")
+                    a, b = _canonical_bare(m.group(1)), _canonical_bare(m.group(2))
                     if bare in (a, b):
                         other = b if bare == a else a
-                        if other not in {x.rstrip("%") for x in nums}:
+                        if other not in sent_bare_nums:
                             issues.append(f"成对增量（{a} 与 {b}）遗漏了 {other}，导致数值错配")
 
     for match in _CONCRETE_NUMBER_RE.finditer(sentence):
         num = match.group(0)
-        bare = num.rstrip("%")
+        bare = _canonical_bare(num)
         claim_win = sentence[max(0, match.start() - 28) : min(len(sentence), match.end() + 28)]
         before_claim = sentence[max(0, match.start() - 24) : match.start()]
         src_sents = _source_sentences_containing_number(num, source_sentences)
         if not src_sents:
             continue
+        num_pat = _number_token_re(bare)
         if (
-            all(_EN_MISMATCH_METRIC_RE.search(s) for s in src_sents)
+            all(
+                any(
+                    _match_has_local_pattern(
+                        s, m, _EN_MISMATCH_METRIC_RE, pos_pat=_EN_POS_METRIC_RE
+                    )
+                    for m in num_pat.finditer(s)
+                )
+                for s in src_sents
+            )
             and _ZH_POS_MATCH_RE.search(claim_win)
             and not _ZH_NEG_MISMATCH_RE.search(claim_win)
         ):
             issues.append(f"数值 {num} 对应原文不匹配率，摘要误写为正向匹配率")
-        num_pat = _number_token_re(bare)
-        if all(_EN_NEG_METRIC_RE.search(s) for s in src_sents):
+        if all(
+            any(
+                _match_has_local_pattern(s, m, _EN_NEG_METRIC_RE, pos_pat=_EN_POS_METRIC_RE)
+                for m in num_pat.finditer(s)
+            )
+            for s in src_sents
+        ):
             if _ZH_POS_ACCURACY_RE.search(claim_win) and not _ZH_NEG_ERROR_RE.search(claim_win):
                 issues.append(f"数值 {num} 对应原文错误/失败类负向指标，摘要反转了指标极性")
             is_src_delta = any(
@@ -260,10 +370,7 @@ def _check_numeric_sentence_binding(
             ):
                 issues.append(f"数值 {num} 在原文中为负向绝对指标，摘要误写为提升幅度")
         degrade_hits = [
-            any(
-                _EN_DEGRADE_RE.search(s[max(0, m.start() - 40) : m.start()])
-                for m in num_pat.finditer(s)
-            )
+            any(_match_preceded_by_degrade(s, m) for m in num_pat.finditer(s))
             for s in src_sents
         ]
         if (
@@ -273,8 +380,8 @@ def _check_numeric_sentence_binding(
         ):
             issues.append(f"数值 {num} 在原文中表示性能下降，摘要误写为提升")
 
-        expected_fam = respectively_bindings.get(bare)
-        if expected_fam:
+        expected_fams = respectively_bindings.get(bare)
+        if expected_fams:
             c_start = max(
                 (
                     sentence.rfind(sep, 0, match.start()) + len(sep)
@@ -293,9 +400,10 @@ def _check_numeric_sentence_binding(
             matched_fams = [
                 fam for fam, _, zh_pat in _METRIC_FAMILIES if zh_pat.search(local_ctx)
             ]
-            if matched_fams and expected_fam not in matched_fams:
+            if matched_fams and not (expected_fams & set(matched_fams)):
                 got = "/".join(matched_fams)
-                issues.append(f"数值 {num} 原文对应 {expected_fam}，摘要错配给 {got}")
+                exp = "/".join(sorted(expected_fams))
+                issues.append(f"数值 {num} 原文对应 {exp}，摘要错配给 {got}")
     return list(dict.fromkeys(issues))
 
 
@@ -334,7 +442,7 @@ def find_numeric_binding_issues(claim_text: str | None, source_text: str | None)
     norm_source = _norm(source_text)
     if not norm_claim or not norm_source:
         return []
-    src_sents = [s.strip() for s in _EN_SENTENCE_SPLIT_RE.split(norm_source) if s.strip()]
+    src_sents = _split_source_sentences(source_text)
     bindings = _extract_respectively_bindings(src_sents)
     issues = list(find_polarity_flips(norm_claim, norm_source))
     for sent in _SENTENCE_SPLIT_RE.split(norm_claim):
@@ -354,7 +462,7 @@ def sanitize_numeric_sentences(
 ) -> str:
     """Drop sentences with misbound/polarity-flipped numbers or replace with verbatim quote."""
     norm_text = _norm(text)
-    norm_source = _norm(f"{title}. {abstract}")
+    norm_source = _norm(f"{title}\n{abstract}")
     if not norm_text or not norm_source:
         return norm_text
     src_sents = _split_en(title, abstract)
@@ -489,12 +597,18 @@ def strip_unsupported_assertions(text: str | None, title: str = "", abstract: st
             "",
             cleaned,
         )
+        cleaned = re.sub(
+            r"[，,]?\s*(?:取得了?|实现了?|进行了?|做出了?)?(?:一次|一项)?(?:重要探索|有益探索|重要突破|重大突破)",
+            "",
+            cleaned,
+        )
         cleaned = re.sub(r"[，,]?\s*(?:为[^，。；;]{0,45}?)?奠定了?(?:坚实的?)?基础", "", cleaned)
         cleaned = re.sub(
             r"[，,]?\s*具有(?:重要的?|深远的?|极高的?)(?:学术|应用|研究)?(?:意义|价值|影响)",
             "",
             cleaned,
         )
+        cleaned = re.sub(r"[，,]?\s*(?:产生了?|带来了?|造成了?|有着)?深远(?:的)?影响", "", cleaned)
         cleaned = re.sub(r"(?:里程碑式的?|革命性的?|颠覆性的?)", "", cleaned)
     cleaned = re.sub(r"[，,]{2,}", "，", cleaned)
     cleaned = re.sub(r"[，,]\s*([。！？；;])", r"\1", cleaned)

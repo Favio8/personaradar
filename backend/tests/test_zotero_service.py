@@ -327,6 +327,25 @@ def session():
         yield db
 
 
+def test_idempotency_key_cannot_change_collection(session, paper):
+    settings = config("web")
+    member = MemberProfile(open_id="reader")
+    session.add_all([paper, member])
+    session.flush()
+    options = dict(
+        member_profile_id=member.id, paper=paper, decision_snapshot=None,
+        idempotency_key="same-request", client=ZoteroClient(
+            settings, http_client=http_client(Library("web"))
+        ),
+    )
+    row, _ = enqueue_paper_export(session, settings, collection_key="AI", **options)
+    session.commit()
+    with pytest.raises(ZoteroClientError) as conflict:
+        enqueue_paper_export(session, settings, collection_key="B", **options)
+    assert conflict.value.code == "version_conflict"
+    assert row.collection_key == "AI" and row.status == "queued"
+
+
 @pytest.mark.parametrize("trigger", ["auto", "manual"])
 def test_partial_resume_and_feedback(session, paper, trigger, record_property):
     settings = config("web")
@@ -358,7 +377,9 @@ def test_partial_resume_and_feedback(session, paper, trigger, record_property):
     assert "secret" not in str(export_payload(row))
     assert not session.scalars(select(ProfileEvent)).all()
     library.fail_note = False
-    assert enqueue_paper_export(session, settings, **options) == (row, True)
+    assert enqueue_paper_export(session, settings, **options, idempotency_key="first") == (
+        row, True
+    )
     assert row.status == "queued" and row.error_code is None
     execute_zotero_export(session, settings, row.id, client=client)
     execute_zotero_export(session, settings, row.id, client=client)
@@ -806,12 +827,14 @@ def test_direction_rule_only_archives_the_matching_confirmed_version(paper, monk
     db.get.return_value = SimpleNamespace(archived_at=None, active_version_id=11)
     db.execute.return_value = [(matching, paper), (outdated, paper)]
     client = ZoteroClient(settings, http_client=http_client(Library("web")))
-    queue = Mock(return_value=(SimpleNamespace(id="selected"), True))
-    monkeypatch.setattr(zotero_export, "enqueue_paper_export", queue)
+    persist = Mock(return_value=(SimpleNamespace(id="selected"), True))
+    queue = Mock(return_value=persist)
+    monkeypatch.setattr(zotero_export, "_prepare_paper_export", queue)
     assert zotero_export.enqueue_auto_must_read_exports(
         db, settings, job_id="scan", client=client,
     ) == ["selected"]
     assert queue.call_count == 1
+    persist.assert_called_once_with()
     assert queue.call_args.kwargs["collection_key"] == "B"
     assert queue.call_args.kwargs["recommendation"] is matching
 

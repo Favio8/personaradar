@@ -3,6 +3,7 @@
 import argparse
 import io
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -20,7 +21,11 @@ from app.services.paper_decision import evaluate_paper_decision, uses_visual_fol
 def table_input(path: Path, *, with_rows: bool) -> tuple[str, bytes]:
     reader = PdfReader(path)
     abstract = (reader.pages[0].extract_text() or "").split("Abstract", 1)[1]
-    abstract = abstract.split("31st Conference", 1)[0].split("1 Introduction", 1)[0].strip()
+    # The v7 title page puts the author-contribution footnote before the venue.
+    abstract = re.split(
+        r"\n\s*[∗*]\s*Equal contribution\b|31st Conference|1 Introduction", abstract, maxsplit=1
+    )[0]
+    abstract = " ".join(abstract.replace("-\n", "-").split())
     page = reader.pages[7]
     if "Table 2:" not in (page.extract_text() or ""):
         raise ValueError("Expected the published Table 2 on PDF page 8")

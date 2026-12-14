@@ -16,10 +16,12 @@ from app.services import paper_documents
 from app.services.llm_service import LlmConfigurationError, LlmService, LlmUnavailableError
 from app.services.pdf_sections import extract_pdf_sections
 from app.services.pdf_table_evidence import (
+    caption_table_label,
     corroborate_table_cells,
     focused_table_crop,
     format_table_comparisons,
     matches_table_target,
+    page_has_table_caption,
     page_table_crops,
     salient_table_cell_targets,
     table_crop,
@@ -195,8 +197,16 @@ def inspect_visual_evidence(
                 ]
                 if page_items and raw_reply.sufficient:
                     verified = corroborate_table_cells(pdf_bytes, page_items)
-                    if verified:
-                        confirmed_cells.extend(verified)
+                    seen_keys = {
+                        (ev.source_id, ev.page, ev.locator, ev.observed) for ev in confirmed_cells
+                    }
+                    fresh = [
+                        ev
+                        for ev in verified
+                        if (ev.source_id, ev.page, ev.locator, ev.observed) not in seen_keys
+                    ]
+                    if fresh:
+                        confirmed_cells.extend(fresh)
                         confirmed_by_page.setdefault(page, []).append(
                             (cell_target[0], cell_target[2])
                         )
@@ -364,22 +374,20 @@ def _clean_abstract_evidence(items: list[EvidenceItem], abstract: str) -> list[E
 def _strip_invalid_page_refs(text: str, page_count: int) -> str:
     """Remove hallucinated page references like [P.99] or 第 99 页 beyond the PDF length."""
 
-    def _check_bracket(match: re.Match[str]) -> str:
+    def _check_range(match: re.Match[str]) -> str:
         start = int(match.group(1))
         end = int(match.group(2)) if match.group(2) else start
         if page_count <= 0 or start < 1 or end < start or end > page_count:
             return ""
         return match.group(0)
 
-    def _check_zh(match: re.Match[str]) -> str:
-        page_num = int(match.group(1))
-        if page_count <= 0 or page_num < 1 or page_num > page_count:
-            return ""
-        return match.group(0)
-
-    cleaned = re.sub(r"\[P\.(\d+)(?:-(\d+))?\]", _check_bracket, text)
-    cleaned = re.sub(r"[（(]\s*第\s*(\d+)\s*页\s*[）)]", _check_zh, cleaned)
-    cleaned = re.sub(r"第\s*(\d+)\s*页", _check_zh, cleaned)
+    cleaned = re.sub(
+        r"\[P\.\s*(\d+)(?:\s*[-–—]\s*(?:P\.\s*)?(\d+))?\]", _check_range, text, flags=re.I
+    )
+    cleaned = re.sub(
+        r"[（(]\s*第\s*(\d+)(?:\s*[-–—至到]\s*(\d+))?\s*页\s*[）)]", _check_range, cleaned
+    )
+    cleaned = re.sub(r"第\s*(\d+)(?:\s*[-–—至到]\s*(\d+))?\s*页", _check_range, cleaned)
     return re.sub(r"\s{2,}", " ", cleaned).strip()
 
 
@@ -430,6 +438,8 @@ def _sanitize_deep_note(
             )
         s = re.sub(r"[;；,，]\s*([。！？])", r"\1", s)
         s = re.sub(r"[;；,，]+$", "。", s)
+        if len(re.findall(r"[\u3400-\u9fff]", s)) < 4:
+            return ""
         return truncate_at_sentence_boundary(s, max_chars) if s else ""
 
     def _clean_list(values: Any, *, max_items: int, max_chars: int) -> list[str]:
@@ -580,17 +590,25 @@ def _deterministic_text_critic(
         ("摘要", decision.summary_zh),
         ("关键方法", decision.core_method),
         ("精读理由", decision.must_read_reason),
-        ("关键结果", " ".join(decision.key_results)),
     ):
         if not text:
             continue
         num_issues = find_numeric_binding_issues(text, evidence_corpus)
         if num_issues:
             issues.append(f"{label}{'；'.join(num_issues[:2])}")
-        if label != "关键结果":
-            claim_issues = find_unsupported_assertions(text, title=title, abstract=abstract)
-            if claim_issues:
-                issues.append(f"{label}包含{'、'.join(claim_issues[:2])}")
+        claim_issues = find_unsupported_assertions(text, title=title, abstract=abstract)
+        if claim_issues:
+            issues.append(f"{label}包含{'、'.join(claim_issues[:2])}")
+    if decision.key_results:
+        kr_issues: list[str] = []
+        for item in decision.key_results:
+            if not item:
+                continue
+            for issue in find_numeric_binding_issues(item, evidence_corpus):
+                if issue not in kr_issues:
+                    kr_issues.append(issue)
+        if kr_issues:
+            issues.append(f"关键结果{'；'.join(kr_issues[:2])}")
     return issues
 
 
@@ -872,19 +890,22 @@ def evaluate_paper_decision(
             limit=6,
             term_aliases=all_term_aliases,
         )
-        base.key_results = [
-            item
-            for item in base.key_results
-            if item.strip()
-            and not find_ungrounded_terms_in_text(
+    base.key_results = [
+        item
+        for item in base.key_results
+        if item.strip()
+        and not (
+            all_direction_terms
+            and find_ungrounded_terms_in_text(
                 item,
                 title=paper.title,
                 abstract=paper.abstract,
                 direction_terms=all_direction_terms,
                 term_aliases=all_term_aliases,
             )
-            and not find_numeric_binding_issues(item, corpus)
-        ][:8]
+        )
+        and not find_numeric_binding_issues(item, corpus)
+    ][:8]
     if base.must_read_reason and clean_reason_in:
         base.must_read_reason = truncate_at_sentence_boundary(clean_reason_in, 420)
     elif base.must_read_reason:
@@ -945,14 +966,26 @@ def evaluate_paper_decision(
                 visual_pages = document.coverage.get("visual_pages", [])
                 max_pdf_pages = document.coverage.get("pages")
                 if requested_table:
-                    caption = re.compile(
-                        rf"(?:table\s*|表\s*){re.escape(requested_table)}(?:\s*[:.：]|\b)",
+                    wanted_label = requested_table.strip().casefold()
+                    caption_pages = [
+                        segment["page"]
+                        for segment in document.segments
+                        if any(
+                            (lbl := caption_table_label(line)) is not None
+                            and lbl.casefold() == wanted_label
+                            for line in str(segment.get("text") or "").splitlines()
+                        )
+                    ]
+                    mention = re.compile(
+                        rf"(?:table\s*|表\s*){re.escape(requested_table)}(?![A-Za-z0-9])",
                         re.I,
                     )
-                    matched_pages = [
-                        segment["page"] for segment in document.segments
-                        if caption.search(segment["text"])
+                    mention_pages = [
+                        segment["page"]
+                        for segment in document.segments
+                        if mention.search(str(segment.get("text") or ""))
                     ]
+                    matched_pages = list(dict.fromkeys([*caption_pages, *mention_pages]))
                     if matched_pages:
                         visual_pages = matched_pages
             except paper_documents.FulltextUnavailable as exc:
@@ -996,6 +1029,19 @@ def evaluate_paper_decision(
                 visual_review[-1].update(outcome="failed", reason=note)
         note = failure or note
         if items:
+            seen_ev = {
+                (ev.source_id, ev.page, ev.locator, ev.observed) for ev in base.evidence
+            }
+            deduped_items: list[EvidenceItem] = []
+            for item in items:
+                ev_key = (item.source_id, item.page, item.locator, item.observed)
+                if ev_key in seen_ev:
+                    continue
+                seen_ev.add(ev_key)
+                deduped_items.append(item)
+            capacity = max(0, 16 - len(base.evidence))
+            items = deduped_items[:capacity]
+        if items:
             allowed["document-1"] = max_pdf_pages if max_pdf_pages is not None else max(pages)
             base.evidence.extend(items)
             checked_visual_items = list(items)
@@ -1016,7 +1062,7 @@ def evaluate_paper_decision(
             if abstract_evidence else "请查看已核对的原文图表。"
         )
         base.core_method = ""
-        base.key_results = checked_results
+        base.key_results = checked_results[:8]
         if tier != "must_read":
             base.must_read_reason = ""
     if tier != "must_read" and not abstract_evidence:
@@ -1153,17 +1199,25 @@ def evaluate_paper_decision(
         prior_results = list(base.key_results)
         merged_results: list[str] = [c["summary"] for c in table_comparisons]
         paired_keys = {
-            (c["locator"], c["metric"]) for c in table_comparisons
+            (c["page"], c["locator"], c["metric"]) for c in table_comparisons
         }
+        paired_observed: set[str] = set()
         for item in checked_visual_items:
             _, _, rest = item.observed.partition(" · ")
             metric, _, _ = rest.rpartition(" = ")
-            if (item.locator, metric) not in paired_keys and item.observed not in merged_results:
+            if (item.page, item.locator, metric) in paired_keys:
+                paired_observed.add(item.observed)
+            elif item.observed not in merged_results:
                 merged_results.append(item.observed)
         for existing in prior_results:
-            if existing and existing not in merged_results and len(merged_results) < 6:
+            if (
+                existing
+                and existing not in paired_observed
+                and existing not in merged_results
+                and len(merged_results) < 6
+            ):
                 merged_results.append(existing)
-        base.key_results = merged_results or checked_results
+        base.key_results = (merged_results or checked_results)[:8]
         if (
             loaded_segments
             and not followup_enabled
@@ -1291,14 +1345,22 @@ def regenerate_deep_reading_note(
             )
         )[:2]
         if not candidate_pages and segments:
+            caption_pages = [
+                int(seg["page"])
+                for seg in segments
+                if isinstance(seg.get("page"), int)
+                and seg["page"] >= 1
+                and page_has_table_caption(str(seg.get("text") or ""))
+            ]
             table_re = re.compile(r"\bTable\s+\d+\b", re.I)
-            candidate_pages = [
+            mention_pages = [
                 int(seg["page"])
                 for seg in segments
                 if isinstance(seg.get("page"), int)
                 and seg["page"] >= 1
                 and table_re.search(str(seg.get("text") or ""))
-            ][:2]
+            ]
+            candidate_pages = list(dict.fromkeys([*caption_pages, *mention_pages]))[:2]
         if candidate_pages:
             try:
                 refreshed_items, _, _ = inspect_visual_evidence(

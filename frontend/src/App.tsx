@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Spin } from 'antd'
 import { createBrowserRouter, createRoutesFromElements, Navigate, Outlet, Route, RouterProvider, useLocation, useNavigate } from 'react-router-dom'
 import { api, isSessionLoginPath } from './api'
+import { clearSessionCache } from './sessionCache'
 import { isTauriDesktop } from './desktopBridge'
 import { finishStartupPreview } from './startupPreview'
 import DesktopControls from './components/DesktopControls'
@@ -89,7 +90,7 @@ function WorkspaceGate({ personal }: { personal: boolean }) {
 
 function ProtectedShell() {
   const location = useLocation()
-  const query = useQuery({ queryKey: ['me'], queryFn: () => api<Me>('/api/admin/auth/me'), retry: false })
+  const query = useQuery({ queryKey: ['me'], queryFn: ({ signal }) => api<Me>('/api/admin/auth/me', { signal }), retry: false })
   if (query.isPending) return <div className="boot-screen"><Spin size="large" /></div>
   if (query.isError) return <Navigate to="/login" state={{ from: location.pathname + location.search }} replace />
   return <Shell username={query.data.username} />
@@ -99,7 +100,7 @@ function ProtectedMemberShell() {
   const location = useLocation()
   const query = useQuery({
     queryKey: ['portal-me'],
-    queryFn: () => api<PortalMe>('/api/member/auth/me'),
+    queryFn: ({ signal }) => api<PortalMe>('/api/member/auth/me', { signal }),
     retry: false,
   })
   if (query.isPending) return <div className="boot-screen"><Spin size="large" /></div>
@@ -114,7 +115,7 @@ function SessionListener() {
     const handleExpire = (target: '/login' | '/portal/login') => {
       const pathname = window.location.pathname
       if (isSessionLoginPath(pathname)) return
-      queryClient.removeQueries({ predicate: query => query.queryKey[0] !== 'workspace-mode' })
+      void clearSessionCache(queryClient)
       navigate(target, { replace: true, state: { from: pathname + window.location.search } })
     }
     const expireAdmin = () => handleExpire('/login')

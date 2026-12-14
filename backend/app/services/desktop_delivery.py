@@ -53,7 +53,7 @@ def read_delivery(settings: Settings) -> DeliveryPreferences:
 
         legacy = read_preferences(settings)
         return DeliveryPreferences(news_enabled=legacy.enabled and legacy.include_news)
-    except (OSError, ValidationError):
+    except (OSError, UnicodeError, ValidationError):
         logger.warning("Desktop delivery preferences could not be read")
         return DeliveryPreferences()
 

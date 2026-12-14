@@ -237,18 +237,59 @@ def test_chord_error_handlers_release_lock_and_fail_job_and_member_runs(monkeypa
         engine.dispose()
 
 
+def test_feedback_corrections_survive_worker_reordering_and_redelivery(monkeypatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import select
+
+    from app.db.models import MemberFeedback, MemberProfile, Paper, ProfileEvent
+    from app.workers import tasks
+
+    engine, factory = _sqlite_session_factory(MemberProfile, Paper, MemberFeedback, ProfileEvent)
+    monkeypatch.setattr(tasks, "SessionLocal", factory)
+    monkeypatch.setattr("app.services.feedback.topics_for_paper", lambda _s, _p: ["cs.AI"])
+    now = datetime.now(UTC)
+    try:
+        with factory() as db:
+            db.add(MemberProfile(id=1, open_id="reader", enabled=True))
+            db.add(Paper(id=10, source="arxiv", external_id="10", title="T", abstract="A",
+                         url="https://example.org", published_at=now, raw={}))
+            positive = MemberFeedback(member_profile_id=1, paper_id=10, action="interested",
+                                      created_at=now - timedelta(seconds=2))
+            db.add(positive)
+            db.commit()
+            tasks.process_feedback(1, 10, "interested")
+            db.add(MemberFeedback(member_profile_id=1, paper_id=10, action="not_relevant",
+                                  created_at=now - timedelta(seconds=1)))
+            db.commit()
+            tasks.process_feedback(1, 10, "not_relevant")
+            positive.created_at = now
+            db.commit()
+            tasks.process_feedback(1, 10, "interested")
+            tasks.process_feedback(1, 10, "not_relevant")
+            tasks.process_feedback(1, 10, "interested")
+            assert list(db.scalars(select(ProfileEvent.event_type).order_by(ProfileEvent.id))) == [
+                "feedback_interested", "feedback_not_relevant", "feedback_interested",
+            ]
+            learned = db.get(MemberProfile, 1).profile_data["inferred"]
+            assert learned["negative_topics"] == []
+            assert learned["directions"] == [{"name": "cs.AI", "weight": 0.3}]
+    finally:
+        engine.dispose()
+
+
 def test_process_feedback_and_process_comment_are_idempotent(monkeypatch) -> None:
     from datetime import UTC, datetime
     from unittest.mock import patch
 
     from sqlalchemy import select
 
-    from app.db.models import MemberProfile, Paper, PaperComment, ProfileEvent
+    from app.db.models import MemberFeedback, MemberProfile, Paper, PaperComment, ProfileEvent
     from app.schemas.llm import CommentAnalysis
     from app.workers import tasks
 
     engine, factory = _sqlite_session_factory(
-        MemberProfile, Paper, PaperComment, ProfileEvent
+        MemberProfile, Paper, PaperComment, ProfileEvent, MemberFeedback
     )
     try:
         with factory() as session:
@@ -282,6 +323,7 @@ def test_process_feedback_and_process_comment_are_idempotent(monkeypatch) -> Non
                 analysis_status="pending",
             )
             session.add_all([profile, paper, comment])
+            session.add(MemberFeedback(member_profile_id=1, paper_id=10, action="interested"))
             session.commit()
 
         monkeypatch.setattr(tasks, "SessionLocal", factory)

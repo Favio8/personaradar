@@ -7,7 +7,6 @@ from typing import Any
 
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -59,6 +58,19 @@ def resolve_member_for_feedback(
     )
 
 
+def latest_interest_action(session: Session, member_id: int, paper_id: int) -> str | None:
+    return session.scalar(
+        select(MemberFeedback.action)
+        .where(
+            MemberFeedback.member_profile_id == member_id,
+            MemberFeedback.paper_id == paper_id,
+            MemberFeedback.action.in_(INTEREST_ACTIONS),
+        )
+        .order_by(MemberFeedback.created_at.desc(), MemberFeedback.id.desc())
+        .limit(1)
+    )
+
+
 def handle_feedback(
     open_id: str,
     action_type: str,
@@ -103,20 +115,11 @@ def handle_feedback(
         )
         correcting = False
         if existing is not None and action_type in INTEREST_ACTIONS:
-            latest = active_session.scalar(
-                select(MemberFeedback)
-                .where(
-                    MemberFeedback.member_profile_id == member.id,
-                    MemberFeedback.paper_id == paper.id,
-                    MemberFeedback.action.in_(INTEREST_ACTIONS),
-                )
-                .order_by(MemberFeedback.created_at.desc(), MemberFeedback.id.desc())
-                .limit(1)
-            )
-            correcting = latest is not None and latest.action != action_type
+            latest = latest_interest_action(active_session, member.id, paper.id)
+            correcting = latest is not None and latest != action_type
         if existing is not None and not correcting:
-            if action_type == "read_later":
-                active_session.commit()
+            # Release the member lock before replying to Feishu, also on redelivery.
+            active_session.commit()
             _maybe_reply(card_message_id, action_type)
             return {
                 "ok": True,
@@ -144,8 +147,8 @@ def handle_feedback(
             payload={"open_id": open_id},
         )
         assert feedback is not None
-        if correcting:
-            feedback.created_at = datetime.now(UTC)
+        # PostgreSQL now() is the transaction start, which may predate the lock wait.
+        feedback.created_at = datetime.now(UTC)
         active_session.add(feedback)
         active_session.execute(
             update(MemberRecommendation)
@@ -155,24 +158,15 @@ def handle_feedback(
             )
             .values(feedback=action_type)
         )
-        try:
-            if learn_locally and action_type in PROFILE_LEARNING_ACTIONS:
-                topics = topics_for_paper(active_session, paper)
-                record_feedback_event(
-                    active_session, member.id, paper.id, action_type, topics=topics
-                )
-                active_session.flush()
-                update_inferred_profile(active_session, member.id)
-            active_session.commit()
-        except IntegrityError:
-            active_session.rollback()
-            _maybe_reply(card_message_id, action_type)
-            return {
-                "ok": True,
-                "duplicate": True,
-                "member_profile_id": member.id,
-                "paper_id": paper.id,
-            }
+        if learn_locally and action_type in PROFILE_LEARNING_ACTIONS:
+            topics = topics_for_paper(active_session, paper)
+            record_feedback_event(
+                active_session, member.id, paper.id, action_type, topics=topics
+            )
+            active_session.flush()
+            update_inferred_profile(active_session, member.id)
+        # The member lock serializes duplicates. A constraint failure here is a real failure.
+        active_session.commit()
 
         member_id = member.id
         paper_pk = paper.id

@@ -25,6 +25,7 @@ def desktop_settings(tmp_path):
 def test_schedule_same_day_catchup_and_no_retroactive_first_enable(tmp_path):
     settings = desktop_settings(tmp_path)
     db = Mock()
+    db.scalars.return_value = []
     db.scalar.return_value = None
     assert not daily_scan.preferences_payload(db, settings, 1, NOW)["enabled"]
 
@@ -36,6 +37,30 @@ def test_schedule_same_day_catchup_and_no_retroactive_first_enable(tmp_path):
     status = daily_scan.preferences_payload(db, settings, 1, NOW)
     assert status["due"]
     assert status["next_run_at"].astimezone(UTC).hour == 1
+
+
+def test_early_slot_retry_before_midnight_matches_claim_time(tmp_path):
+    settings = desktop_settings(tmp_path)
+    db = Mock()
+    daily_scan.save_preferences(
+        db, settings, daily_scan.DailyScanInput(enabled=True, time_of_day="00:05"), NOW
+    )
+    failed = NOW.replace(hour=15, minute=37)
+    db.scalar.return_value = JobRun(status=JobStatus.FAILED, finished_at=failed, parameters={})
+    retry = failed + daily_scan.RETRY_DELAY
+    waiting = daily_scan.preferences_payload(db, settings, 2, failed)
+    assert waiting["next_run_at"] == retry and not waiting["due"]
+    assert daily_scan.preferences_payload(db, settings, 2, retry)["due"]
+
+
+def test_invalid_utf8_preferences_do_not_activate_delivery(tmp_path):
+    from app.services.desktop_delivery import read_delivery
+
+    settings = desktop_settings(tmp_path)
+    for section in ("daily_scan", "desktop_delivery"):
+        (tmp_path / f"{section}.json").write_bytes(b"\xff")
+    assert not daily_scan.read_preferences(settings).enabled
+    assert not read_delivery(settings).news_enabled
 
 
 def test_scheduled_scan_runs_once_and_waits_for_active_manual(tmp_path, monkeypatch):

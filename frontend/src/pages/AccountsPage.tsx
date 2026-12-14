@@ -17,6 +17,7 @@ import {
 import { DeleteOutlined, EditOutlined, FileAddOutlined, KeyOutlined, PlusOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { PageTitle, RefreshButton } from '../components/Common'
+import { buildAccountEditInitialValues, isSameSelectedId } from '../components/memberEditorGuard'
 import type { MemberAccount, MemberAccountBulkResult, MemberAccountPerson } from '../types'
 
 interface CreateValues {
@@ -80,11 +81,11 @@ export default function AccountsPage() {
 
   const accountsQuery = useQuery({
     queryKey: ['member-accounts'],
-    queryFn: () => api<{ items: MemberAccount[]; total: number }>('/api/admin/member-accounts'),
+    queryFn: ({ signal }) => api<{ items: MemberAccount[]; total: number }>('/api/admin/member-accounts', { signal }),
   })
   const peopleQuery = useQuery({
     queryKey: ['member-account-people'],
-    queryFn: () => api<{ items: MemberAccountPerson[]; total: number }>('/api/admin/member-accounts/people'),
+    queryFn: ({ signal }) => api<{ items: MemberAccountPerson[]; total: number }>('/api/admin/member-accounts/people', { signal }),
     enabled: createOpen || editTarget !== null || bulkOpen,
   })
 
@@ -121,10 +122,9 @@ export default function AccountsPage() {
   const update = useMutation({
     mutationFn: ({ id, values }: { id: number; values: EditValues }) =>
       api(`/api/admin/member-accounts/${id}`, { method: 'PATCH', body: JSON.stringify(values) }),
-    onSuccess: () => {
+    onSuccess: (_data, { id }) => {
       message.success('账号信息已更新')
-      setEditTarget(null)
-      editForm.resetFields()
+      setEditTarget((current) => isSameSelectedId(current, id) ? null : current)
       invalidate()
     },
     onError: (error: Error) => message.error(error.message),
@@ -135,6 +135,8 @@ export default function AccountsPage() {
       api(`/api/admin/member-accounts/${account.id}`, { method: 'DELETE' }),
     onSuccess: (_data, account) => {
       message.success(`账号 ${account.username} 已删除`)
+      setEditTarget((current) => isSameSelectedId(current, account.id) ? null : current)
+      setResetTarget((current) => isSameSelectedId(current, account.id) ? null : current)
       invalidate()
     },
     onError: (error: Error) => message.error(error.message),
@@ -146,13 +148,45 @@ export default function AccountsPage() {
         method: 'POST',
         body: JSON.stringify({ new_password }),
       }),
-    onSuccess: () => {
+    onSuccess: (_data, { id }) => {
       message.success('密码已重置，旧会话已失效')
-      setResetTarget(null)
       resetForm.resetFields()
+      setResetTarget((current) => isSameSelectedId(current, id) ? null : current)
     },
     onError: (error: Error) => message.error(error.message),
   })
+
+  const openCreateModal = () => {
+    if (create.isPending) return
+    createForm.resetFields()
+    setCreateOpen(true)
+  }
+  const closeCreateModal = () => {
+    if (create.isPending) return
+    setCreateOpen(false)
+    createForm.resetFields()
+  }
+  const openEditModal = (record: MemberAccount) => {
+    if (update.isPending) return
+    setEditTarget(record)
+    editForm.resetFields()
+    editForm.setFieldsValue(buildAccountEditInitialValues(record))
+  }
+  const closeEditModal = () => {
+    if (update.isPending) return
+    setEditTarget(null)
+    editForm.resetFields()
+  }
+  const openResetModal = (record: MemberAccount) => {
+    if (reset.isPending) return
+    resetForm.resetFields()
+    setResetTarget(record)
+  }
+  const closeResetModal = () => {
+    if (reset.isPending) return
+    setResetTarget(null)
+    resetForm.resetFields()
+  }
 
   const columns = [
     { title: '学号', dataIndex: 'username', key: 'username' },
@@ -195,12 +229,9 @@ export default function AccountsPage() {
           <Button
             size="small"
             icon={<EditOutlined />}
-            onClick={() => {
-              setEditTarget(record)
-              editForm.setFieldsValue({ username: record.username, open_id: record.open_id, display_name: record.display_name ?? undefined })
-            }}
+            onClick={() => openEditModal(record)}
           >编辑</Button>
-          <Button size="small" icon={<KeyOutlined />} onClick={() => setResetTarget(record)}>重置密码</Button>
+          <Button size="small" icon={<KeyOutlined />} onClick={() => openResetModal(record)}>重置密码</Button>
           <Popconfirm
             title={record.enabled ? '禁用后该组员将立即无法登录，确认？' : '确认启用该账号？'}
             onConfirm={() => toggle.mutate(record)}
@@ -226,11 +257,11 @@ export default function AccountsPage() {
         title="组员账号"
         description="预分配组员门户登录账号（学号 + 初始密码），通过飞书 open_id 绑定到人"
         extra={
-          <>
+          <Space wrap>
             <RefreshButton onClick={() => accountsQuery.refetch()} loading={accountsQuery.isFetching} />
             <Button icon={<FileAddOutlined />} onClick={() => setBulkOpen(true)}>批量创建</Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>创建账号</Button>
-          </>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreateModal}>创建账号</Button>
+          </Space>
         }
       />
       {accountsQuery.isError ? (
@@ -241,18 +272,23 @@ export default function AccountsPage() {
           loading={accountsQuery.isPending}
           dataSource={accountsQuery.data?.items ?? []}
           columns={columns}
+          scroll={{ x: 'max-content' }}
           pagination={{ showTotal: (total) => `共 ${total} 个账号` }}
         />
       )}
       <Modal
         title="创建组员账号"
         open={createOpen}
-        onCancel={() => setCreateOpen(false)}
+        closable={!create.isPending}
+        maskClosable={!create.isPending}
+        keyboard={!create.isPending}
+        cancelButtonProps={{ disabled: create.isPending }}
+        onCancel={closeCreateModal}
         okText="创建"
         confirmLoading={create.isPending}
         onOk={() => createForm.submit()}
       >
-        <Form form={createForm} layout="vertical" onFinish={(values) => create.mutate(values)}>
+        <Form form={createForm} layout="vertical" disabled={create.isPending} onFinish={(values) => { if (!create.isPending) create.mutate(values) }}>
           <Form.Item name="username" label="学号（用户名）" rules={[{ required: true, message: '请输入学号' }]}>
             <Input placeholder="例如 20230001" autoComplete="off" />
           </Form.Item>
@@ -291,7 +327,11 @@ export default function AccountsPage() {
       <Modal
         title={editTarget ? `编辑账号：${editTarget.username}` : '编辑账号'}
         open={editTarget !== null}
-        onCancel={() => setEditTarget(null)}
+        closable={!update.isPending}
+        maskClosable={!update.isPending}
+        keyboard={!update.isPending}
+        cancelButtonProps={{ disabled: update.isPending }}
+        onCancel={closeEditModal}
         okText="保存"
         confirmLoading={update.isPending}
         onOk={() => editForm.submit()}
@@ -299,7 +339,12 @@ export default function AccountsPage() {
         <Form
           form={editForm}
           layout="vertical"
-          onFinish={(values) => editTarget && update.mutate({ id: editTarget.id, values: { ...values, display_name: values.display_name ?? '' } })}
+          disabled={update.isPending}
+          onFinish={(values) => {
+            if (!update.isPending && editTarget) {
+              update.mutate({ id: editTarget.id, values: { ...values, display_name: values.display_name ?? '' } })
+            }
+          }}
         >
           <Form.Item
             name="username"
@@ -342,7 +387,11 @@ export default function AccountsPage() {
       <Modal
         title={resetTarget ? `重置密码：${resetTarget.username}` : '重置密码'}
         open={resetTarget !== null}
-        onCancel={() => setResetTarget(null)}
+        closable={!reset.isPending}
+        maskClosable={!reset.isPending}
+        keyboard={!reset.isPending}
+        cancelButtonProps={{ disabled: reset.isPending }}
+        onCancel={closeResetModal}
         okText="重置"
         confirmLoading={reset.isPending}
         onOk={() => resetForm.submit()}
@@ -351,7 +400,12 @@ export default function AccountsPage() {
         <Form
           form={resetForm}
           layout="vertical"
-          onFinish={({ new_password }) => resetTarget && reset.mutate({ id: resetTarget.id, new_password })}
+          disabled={reset.isPending}
+          onFinish={({ new_password }) => {
+            if (!reset.isPending && resetTarget) {
+              reset.mutate({ id: resetTarget.id, new_password })
+            }
+          }}
         >
           <Form.Item
             name="new_password"

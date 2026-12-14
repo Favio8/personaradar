@@ -312,6 +312,42 @@ def test_real_postgres_initializes_and_starts_under_chinese_directory(
             proc.wait(timeout=5)
 
 
+def test_managed_pg_ctl_detects_real_pid_and_stops_cluster(tmp_path, monkeypatch):
+    import socket
+    import subprocess
+
+    bin_dir = os.environ.get("PERSONARADAR_PG_BIN")
+    if not bin_dir:
+        pytest.skip("PERSONARADAR_PG_BIN is not set")
+    pg = Path(bin_dir)
+    monkeypatch.setattr(supervisor, "PG", pg)
+    cluster = tmp_path / "postgres"
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    subprocess.run(
+        [pg / "initdb.exe", "-D", cluster, "-U", "radar", "-A", "trust",
+         "-E", "UTF8", "--no-locale", "--no-sync"],
+        check=True, capture_output=True, timeout=60,
+    )
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    try:
+        proc = supervisor._spawn_pg_via_pg_ctl(cluster, tmp_path, port, logs, lambda: False)
+        assert proc.poll() is None
+        assert supervisor._read_live_postgres_pid(cluster, expected_port=port) == proc.pid
+        assert supervisor._read_live_postgres_pid(cluster, expected_port=port + 1) is None
+        supervisor.stop_postgres(cluster, tmp_path, proc)
+        assert proc.poll() is not None
+        assert not (cluster / "postmaster.pid").exists()
+    finally:
+        if (cluster / "postmaster.pid").is_file():
+            subprocess.run(
+                [pg / "pg_ctl.exe", "stop", "-D", cluster, "-m", "fast", "-w"],
+                check=True, capture_output=True, timeout=65,
+            )
+
+
 def test_cleanup_stale_postmaster_pid_removes_non_postgres_and_keeps_live_postgres(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -800,10 +836,13 @@ def test_spawn_pg_via_pg_ctl_returns_pid_monitor_and_handles_failure(
 
     def fake_popen_ok(args, **kwargs):
         captured.append((list(args), dict(kwargs["env"])))
-        (cluster / "postmaster.pid").write_text(f"{os.getpid()}\n{cluster}\n", encoding="utf-8")
+        (cluster / "postmaster.pid").write_text(
+            f"{os.getpid()}\n{cluster}\n0\n54399\n", encoding="utf-8"
+        )
         return _FakeCtl(0)
 
     monkeypatch.setattr(supervisor.subprocess, "Popen", fake_popen_ok)
+    monkeypatch.setattr(supervisor, "_is_postgres_pid", lambda pid: pid == os.getpid())
     proc = supervisor._spawn_pg_via_pg_ctl(
         cluster, str(tmp_path), 54399, log_dir, stopping=lambda: False
     )
@@ -822,3 +861,311 @@ def test_spawn_pg_via_pg_ctl_returns_pid_monitor_and_handles_failure(
     )
     assert isinstance(failed, supervisor._ExitedProcess)
     assert failed.poll() == 1
+
+
+def test_spawn_pg_via_pg_ctl_stops_orphaned_postgres_on_abort_and_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    cluster = tmp_path / "postgres"
+    cluster.mkdir()
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    pid_file = cluster / "postmaster.pid"
+
+    class _StubbornCtl:
+        def __init__(self) -> None:
+            self.returncode: int | None = None
+            self.terminated = False
+            self.killed = False
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def kill(self) -> None:
+            self.killed = True
+            self.returncode = 9
+
+        def wait(self, timeout: float | None = None) -> int:
+            if self.returncode is None:
+                raise subprocess.TimeoutExpired(cmd="pg_ctl", timeout=timeout or 3)
+            return self.returncode
+
+    class _ExitedCtl:
+        def __init__(self, code: int) -> None:
+            self.returncode = code
+
+        def poll(self) -> int:
+            return self.returncode
+
+    stopped_pids: list[int] = []
+
+    class _FakePidProcess:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+    monkeypatch.setattr(supervisor, "_PidProcess", _FakePidProcess)
+    monkeypatch.setattr(
+        supervisor,
+        "stop_postgres",
+        lambda _cluster, _cwd, proc: stopped_pids.append(proc.pid),
+    )
+
+    # Case 1: stopping() fires while pg_ctl is waiting, after postgres.exe wrote postmaster.pid.
+    ctl1 = _StubbornCtl()
+
+    def fake_popen_abort(_args, **_kwargs):
+        pid_file.write_text(f"424201\n{cluster}\n0\n54399\n", encoding="utf-8")
+        return ctl1
+
+    monkeypatch.setattr(supervisor.subprocess, "Popen", fake_popen_abort)
+    monkeypatch.setattr(supervisor, "_is_postgres_pid", lambda pid: pid == 424201)
+    with pytest.raises(InterruptedError):
+        supervisor._spawn_pg_via_pg_ctl(
+            cluster, str(tmp_path), 54399, log_dir, stopping=lambda: True
+        )
+    assert ctl1.terminated is True and ctl1.killed is True
+    assert stopped_pids == [424201]
+
+    # Case 2: pg_ctl -w -t 60 exits non-zero after spawning postgres.exe -> stops orphan.
+    pid_file.unlink(missing_ok=True)
+    stopped_pids.clear()
+
+    def fake_popen_nonzero(_args, **_kwargs):
+        pid_file.write_text(f"424202\n{cluster}\n0\n54399\n", encoding="utf-8")
+        return _ExitedCtl(1)
+
+    monkeypatch.setattr(supervisor.subprocess, "Popen", fake_popen_nonzero)
+    monkeypatch.setattr(supervisor, "_is_postgres_pid", lambda pid: pid == 424202)
+    failed = supervisor._spawn_pg_via_pg_ctl(
+        cluster, str(tmp_path), 54399, log_dir, stopping=lambda: False
+    )
+    assert isinstance(failed, supervisor._ExitedProcess)
+    assert failed.poll() == 1
+    assert stopped_pids == [424202]
+
+    # Case 3: pre-existing live postgres.exe PID is untouched when pg_ctl fails.
+    stopped_pids.clear()
+    pid_file.write_text(f"424203\n{cluster}\n0\n54399\n", encoding="utf-8")
+    monkeypatch.setattr(supervisor, "_is_postgres_pid", lambda pid: pid == 424203)
+    monkeypatch.setattr(supervisor.subprocess, "Popen", lambda *_a, **_kw: _ExitedCtl(1))
+    failed_existing = supervisor._spawn_pg_via_pg_ctl(
+        cluster, str(tmp_path), 54399, log_dir, stopping=lambda: False
+    )
+    assert failed_existing.poll() == 1
+    assert stopped_pids == []
+    # A competing startup using a different port must never be stopped.
+    assert not supervisor._stop_orphaned_postgres(cluster, str(tmp_path), 54400)
+    assert stopped_pids == []
+
+    # Abort can race the initial PID file write. Wait for a matching port.
+    pid_file.write_text(f"424204\n{cluster}\n0\n", encoding="utf-8")
+    monkeypatch.setattr(supervisor, "_is_postgres_pid", lambda pid: pid == 424204)
+    monkeypatch.setattr(supervisor.time, "sleep", lambda _delay: pid_file.write_text(
+        f"424204\n{cluster}\n0\n54399\n", encoding="utf-8"
+    ))
+    assert supervisor._stop_orphaned_postgres(cluster, str(tmp_path), 54399, wait_for_pid=True)
+    assert stopped_pids == [424204]
+
+
+def test_start_bundled_ollama_terminates_live_process_on_timeout_and_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    class _HungProc:
+        def __init__(self, *, exit_on_terminate: bool = False) -> None:
+            self.returncode: int | None = None
+            self.terminated = False
+            self.killed = False
+            self._exit_on_terminate = exit_on_terminate
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def terminate(self) -> None:
+            self.terminated = True
+            if self._exit_on_terminate:
+                self.returncode = 1
+
+        def kill(self) -> None:
+            self.killed = True
+            self.returncode = 9
+
+        def wait(self, timeout: float | None = None) -> int:
+            if self.returncode is None:
+                raise subprocess.TimeoutExpired(cmd="ollama", timeout=timeout or 3)
+            return self.returncode
+
+    # Case 1: wait_for times out while ollama.exe is still alive -> must terminate/kill it.
+    spawned: list[_HungProc] = []
+
+    def spawn_hung(_name, _args, *, extra=None, private=False):
+        proc = _HungProc(exit_on_terminate=False)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(supervisor.time, "sleep", lambda _s: None)
+    port, proc = supervisor.start_bundled_ollama(
+        spawn_hung,
+        lambda _p: False,
+        lambda: False,
+        tmp_path / "models",
+        set(),
+        attempts=2,
+        limit=0,
+    )
+    assert port is None and proc is None
+    assert len(spawned) == 1
+    assert spawned[0].terminated is True
+    assert spawned[0].killed is True
+
+    # Case 2: stopping() interrupts while ollama.exe is still alive -> cleans up before re-raising.
+    spawned.clear()
+    with pytest.raises(InterruptedError):
+        supervisor.start_bundled_ollama(
+            spawn_hung,
+            lambda _p: False,
+            lambda: True,
+            tmp_path / "models",
+            set(),
+            attempts=2,
+            limit=5,
+        )
+    assert len(spawned) == 1
+    assert spawned[0].terminated is True
+    assert spawned[0].killed is True
+
+
+def test_stop_redis_handles_missing_client_and_escalates_to_kill() -> None:
+    import subprocess
+
+    class _FakeRedisProc:
+        def __init__(self, *, exit_on_terminate: bool = True) -> None:
+            self.returncode: int | None = None
+            self.terminated = False
+            self.killed = False
+            self._exit_on_terminate = exit_on_terminate
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def terminate(self) -> None:
+            self.terminated = True
+            if self._exit_on_terminate:
+                self.returncode = 1
+
+        def kill(self) -> None:
+            self.killed = True
+            self.returncode = 9
+
+        def wait(self, timeout: float | None = None) -> int:
+            if self.returncode is None:
+                raise subprocess.TimeoutExpired(cmd="redis-server", timeout=timeout or 3)
+            return self.returncode
+
+    # Case 1: client is None (aborted during startup before ready) -> terminate then kill.
+    early_proc = _FakeRedisProc(exit_on_terminate=False)
+    supervisor.stop_redis(early_proc, client=None)
+    assert early_proc.terminated is True
+    assert early_proc.killed is True
+
+    # Case 2: graceful SHUTDOWN NOSAVE succeeds -> no terminate/kill needed.
+    graceful_proc = _FakeRedisProc()
+    shutdown_calls: list[bool] = []
+
+    class _OkClient:
+        def shutdown(self, *, nosave: bool = False) -> None:
+            shutdown_calls.append(nosave)
+            graceful_proc.returncode = 0
+
+    supervisor.stop_redis(graceful_proc, client=_OkClient())
+    assert shutdown_calls == [True]
+    assert graceful_proc.terminated is False
+    assert graceful_proc.killed is False
+
+    # Case 3: SHUTDOWN fails -> escalates to terminate/kill.
+    stuck_proc = _FakeRedisProc(exit_on_terminate=False)
+
+    class _FailingClient:
+        def shutdown(self, *, nosave: bool = False) -> None:
+            raise OSError("connection refused")
+
+    supervisor.stop_redis(stuck_proc, client=_FailingClient())
+    assert stuck_proc.terminated is True
+    assert stuck_proc.killed is True
+
+
+def test_resolve_beat_launch_survives_transient_worker_crash_and_late_recovery() -> None:
+    roles = ("worker", "interactive", "news")
+    tracker = supervisor.ServiceRestartTracker()
+
+    # Case 1: All workers crash on initial startup and have retries scheduled.
+    services = {"worker": "failed", "interactive": "failed", "news": "failed", "beat": "starting"}
+    for role in roles:
+        assert tracker.record_crash(role, 100.0) is not None
+    assert (
+        supervisor.resolve_beat_launch(
+            services, roles, tracker, recovered=True, beat_launched=False
+        )
+        == "noop"
+    )
+    # Once workers restart and become ready, beat launches.
+    for role in roles:
+        tracker.consume_retry(role)
+        services[role] = "ready"
+    assert (
+        supervisor.resolve_beat_launch(
+            services, roles, tracker, recovered=True, beat_launched=False
+        )
+        == "launch"
+    )
+    # Already launched -> noop.
+    assert (
+        supervisor.resolve_beat_launch(
+            services, roles, tracker, recovered=True, beat_launched=True
+        )
+        == "noop"
+    )
+
+    # Case 2: All workers exceed startup deadline without scheduled retries -> beat marks failed,
+    # then a slow worker finishes booting and transitions to ready -> beat still launches.
+    empty_tracker = supervisor.ServiceRestartTracker()
+    slow_services = {
+        "worker": "failed",
+        "interactive": "failed",
+        "news": "failed",
+        "beat": "starting",
+    }
+    assert (
+        supervisor.resolve_beat_launch(
+            slow_services, roles, empty_tracker, recovered=True, beat_launched=False
+        )
+        == "fail"
+    )
+    slow_services["beat"] = "failed"
+    assert (
+        supervisor.resolve_beat_launch(
+            slow_services, roles, empty_tracker, recovered=True, beat_launched=False
+        )
+        == "noop"
+    )
+    slow_services["worker"] = "ready"
+    assert (
+        supervisor.resolve_beat_launch(
+            slow_services, roles, empty_tracker, recovered=True, beat_launched=False
+        )
+        == "launch"
+    )
+
+    # Case 3: Queue recovery failed -> beat never launches.
+    assert (
+        supervisor.resolve_beat_launch(
+            services, roles, empty_tracker, recovered=False, beat_launched=False
+        )
+        == "noop"
+    )

@@ -321,6 +321,17 @@ def test_rss_service_validates_categories_skips_4xx_retry_and_caps_size(monkeypa
 
 
 def test_parse_rss_entry_handles_rfc2822_and_published_parsed() -> None:
+    updated = parse_rss_entry(
+        {
+            "id": "oai:arXiv.org:2607.55554v1",
+            "summary": "Announce Type: new Abstract: Missing publication date.",
+            "published": "",
+            "updated": "2026-07-14T00:00:00Z",
+        }
+    )
+    assert updated is not None
+    assert updated.published_at == datetime(2026, 7, 14, tzinfo=UTC)
+
     rfc_paper = parse_rss_entry(
         {
             "id": "oai:arXiv.org:2607.55555v1",

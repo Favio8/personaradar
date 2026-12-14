@@ -175,7 +175,7 @@ def record_feedback_event(
     if event_type is None:
         return None
     delta_key = action if action in W else "search"
-    return record_event(
+    event = record_event(
         session,
         member_profile_id,
         event_type,
@@ -185,6 +185,9 @@ def record_feedback_event(
             "weight_delta": W[delta_key],
         },
     )
+    # Record the serialized action time, not the start of a transaction waiting for the lock.
+    event.created_at = datetime.now(UTC)
+    return event
 
 
 def record_zotero_saved_event(
@@ -228,11 +231,10 @@ def _load_profile_for_update(session: Session, member_profile_id: int) -> Member
     # Unit tests occasionally pass a lightweight mock session that only implements .get().
     session_obj: object = session
     if isinstance(session_obj, Session):
-        return session_obj.scalar(
-            select(MemberProfile)
-            .where(MemberProfile.id == member_profile_id)
-            .with_for_update()
-        )
+        profile = session_obj.get(MemberProfile, member_profile_id)
+        if profile is not None:
+            _lock_profile_row(session_obj, profile)
+        return profile
     return session.get(MemberProfile, member_profile_id)
 
 
@@ -256,22 +258,17 @@ def record_search_event(
     if profile is not None and topics:
         data = ensure_profile_data(profile)
         expires = (datetime.now(UTC).date() + timedelta(days=int(W["temp_days"]))).isoformat()
-        temporary = [
-            dict(item)
+        temporary = {
+            str(item.get("name", "")).casefold(): dict(item)
             for item in data["temporary"]["directions"]
             if isinstance(item, dict)
-        ]
-        existing_index = {
-            str(item.get("name", "")).casefold(): idx for idx, item in enumerate(temporary)
         }
         for topic in topics:
             folded = topic.casefold()
-            if folded in existing_index:
-                temporary[existing_index[folded]]["expires_at"] = expires
-                continue
-            existing_index[folded] = len(temporary)
-            temporary.append({"name": topic, "weight": 0.6, "expires_at": expires})
-        data["temporary"]["directions"] = temporary[-20:]
+            # Renewed topics belong at the recent end before enforcing the cap.
+            entry = temporary.pop(folded, {"name": topic, "weight": 0.6})
+            temporary[folded] = {**entry, "expires_at": expires}
+        data["temporary"]["directions"] = list(temporary.values())[-20:]
         profile.profile_data = data
         _flag(profile)
     return event

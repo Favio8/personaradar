@@ -243,7 +243,7 @@ def scan_payload(job: JobRun, session: Session | None = None) -> dict[str, objec
         "plan": job.result.get("plan"),
         "status": status,
         "created_at": job.created_at,
-        "scheduled_for": job.scheduled_for,
+        "scheduled_for": job.scheduled_for or job.result.get("cancelled_slot"),
         "started_at": job.started_at,
         "finished_at": job.finished_at,
         "retry_of": job.parameters.get("retry_of"),
@@ -627,8 +627,11 @@ def _scan_papers(
             if (
                 not prefs.enabled
                 or scan.scheduled_for.astimezone(slot.tzinfo).date() != slot.date()
+                or (prefs.enabled_since is not None and slot < prefs.enabled_since)
             ):
-                return {"status": "skipped", "retrieval_note": "定时论文计划已关闭或已跨日。"}
+                return {
+                    "status": "skipped", "retrieval_note": "定时论文计划已关闭、已调整或已跨日。",
+                }
             scan.scheduled_for = slot
             if now < slot:
                 paper_progress = _as_dict(scan.result.get("papers"))

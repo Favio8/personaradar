@@ -6,6 +6,7 @@ test('admin source health and confirmed correction, followed by paid budget', as
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
     const respond = (json: unknown) => route.fulfill({ json })
+    if (path === '/api/workspace') return respond({ single_user_mode: false })
     if (path.endsWith('/auth/me')) return respond({ username: 'synthetic', display_name: '合成验收用户' })
     if (path.endsWith('/news-feeds')) return respond({ total: 1, items: [{ id: 1, name: 'AIHOT 精选', url: 'https://aihot.news/feed.xml', source_kind: 'official_rss', enabled: true, etag: 'synthetic', fetch_failures: 0, recent_grouped_items: 3, last_success_at: '2026-09-29T12:00:00Z' }] })
     if (path.endsWith('/news-source-notices')) {
@@ -46,8 +47,12 @@ test('saved student preferences keep new default source unchecked and save expli
   const items = [{ id: 1, name: '既有来源', url: 'https://example.org/rss', enabled: true, feed_enabled: true }, { id: 2, name: 'AIHOT 精选', url: 'https://aihot.news/feed.xml', enabled: false, feed_enabled: true }]
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
+    if (path === '/api/workspace') return route.fulfill({ json: { single_user_mode: false } })
     if (path.endsWith('/auth/me')) return route.fulfill({ json: { username: 'synthetic', display_name: '合成学生', chats: [] } })
-    if (path.endsWith('/profiles')) return route.fulfill({ json: [] })
+    if (path.endsWith('/profile')) return route.fulfill({ json: {
+      profile: null, chats: [], follows_enabled: false, paper_sources: { editable: false },
+    } })
+    if (path.endsWith('/academic-profile')) return route.fulfill({ json: { enabled: false } })
     if (path.endsWith('/news-feeds')) {
       if (route.request().method() === 'PUT') {
         saved = route.request().postDataJSON()

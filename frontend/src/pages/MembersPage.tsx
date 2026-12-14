@@ -5,6 +5,7 @@ import { DeleteOutlined, EditOutlined, EyeOutlined, PlusOutlined, SendOutlined, 
 import dayjs from 'dayjs'
 import { api, queryString } from '../api'
 import { DangerConfirm, PageTitle, RefreshButton, StatusTag } from '../components/Common'
+import { buildMemberSaveRequest, isSameEditorTarget, isSameSelectedId } from '../components/memberEditorGuard'
 import type { AcademicProfileState, Chat, Member, MemberAcademicPaper, MemberAcademicProfile, MemberAcademicStatus, PageResult, ProfileData, ProfileEventItem, ProfileTopic } from '../types'
 
 type MemberForm = Omit<Member, 'id' | 'chat_name' | 'chats' | 'created_at' | 'updated_at' | 'last_recommended_at' | 'recent_recommendation_count' | 'profile_data'>
@@ -223,26 +224,39 @@ export default function MembersPage() {
   const [deleting, setDeleting] = useState<Member | null>(null)
   const [digestingMemberId, setDigestingMemberId] = useState<number | null>(null)
   const [form] = Form.useForm<MemberForm>()
-  const query = useQuery({ queryKey: ['members', page, search, chatId], queryFn: () => api<PageResult<Member>>(`/api/admin/members${queryString({ page, page_size: 20, search, chat_id: chatId })}`) })
-  const chats = useQuery({ queryKey: ['chat-options'], queryFn: () => api<PageResult<Chat>>('/api/admin/chats?page_size=100') })
+  const query = useQuery({ queryKey: ['members', page, search, chatId], queryFn: ({ signal }) => api<PageResult<Member>>(`/api/admin/members${queryString({ page, page_size: 20, search, chat_id: chatId })}`, { signal }) })
+  const chats = useQuery({ queryKey: ['chat-options'], queryFn: ({ signal }) => api<PageResult<Chat>>('/api/admin/chats?page_size=100', { signal }) })
   const events = useQuery({
     queryKey: ['member-profile-events', detail?.id],
-    queryFn: () => api<{ items: ProfileEventItem[]; total: number }>(`/api/admin/members/${detail!.id}/profile-events?limit=50`),
+    queryFn: ({ signal }) => api<{ items: ProfileEventItem[]; total: number }>(`/api/admin/members/${detail!.id}/profile-events?limit=50`, { signal }),
     enabled: Boolean(detail?.id),
   })
   const academicProfile = useQuery({
     queryKey: ['member-academic-profile', detail?.id],
-    queryFn: () => api<MemberAcademicProfile>(`/api/admin/members/${detail!.id}/academic-profile`),
+    queryFn: ({ signal }) => api<MemberAcademicProfile>(`/api/admin/members/${detail!.id}/academic-profile`, { signal }),
     enabled: Boolean(detail?.id),
   })
   const save = useMutation({
-    mutationFn: (values: MemberForm) => editing ? api(`/api/admin/members/${editing.id}`, { method: 'PATCH', body: JSON.stringify(values) }) : api('/api/admin/members', { method: 'POST', body: JSON.stringify(values) }),
-    onSuccess: () => { message.success(editing ? '成员画像已更新' : '成员已创建'); setEditing(undefined); queryClient.invalidateQueries({ queryKey: ['members'] }) },
+    mutationFn: ({ memberId, values }: { memberId: number | null; values: MemberForm }) => {
+      const request = buildMemberSaveRequest(memberId)
+      return api(request.path, { method: request.method, body: JSON.stringify(values) })
+    },
+    onSuccess: (_data, { memberId }) => {
+      message.success(buildMemberSaveRequest(memberId).successMessage)
+      setEditing((current) => isSameEditorTarget(current, memberId) ? undefined : current)
+      queryClient.invalidateQueries({ queryKey: ['members'] })
+    },
     onError: (error: Error) => message.error(error.message),
   })
   const remove = useMutation({
     mutationFn: (member: Member) => api<void>(`/api/admin/members/${member.id}`, { method: 'DELETE', body: JSON.stringify({ confirmation: member.name || member.open_id }) }),
-    onSuccess: () => { message.success('成员画像已永久删除'); setDeleting(null); queryClient.invalidateQueries({ queryKey: ['members'] }) },
+    onSuccess: (_data, member) => {
+      message.success('成员画像已永久删除')
+      setDeleting((current) => (isSameSelectedId(current, member.id) ? null : current))
+      setDetail((current) => (isSameSelectedId(current, member.id) ? null : current))
+      setEditing((current) => isSameSelectedId(current, member.id) ? undefined : current)
+      queryClient.invalidateQueries({ queryKey: ['members'] })
+    },
     onError: (error: Error) => message.error(error.message),
   })
   const digest = useMutation({
@@ -258,9 +272,15 @@ export default function MembersPage() {
   })
   const selectedChat = chats.data?.items.find((chat) => chat.chat_id === chatId)
   const openEditor = (member: Member | null) => {
+    if (save.isPending) return
     setEditing(member)
     form.resetFields()
     form.setFieldsValue(member ? { ...member } : { enabled: true, keywords: [], negative_keywords: [], research_direction: '' })
+  }
+  const closeEditor = () => {
+    if (save.isPending) return
+    setEditing(undefined)
+    form.resetFields()
   }
 
   return (
@@ -304,8 +324,8 @@ export default function MembersPage() {
           },
         ]}
       />
-      <Drawer title={editing ? '编辑成员画像' : '新增成员'} open={editing !== undefined} onClose={() => setEditing(undefined)} width={560} extra={<Button type="primary" onClick={() => form.submit()} loading={save.isPending}>保存</Button>}>
-        <Form form={form} layout="vertical" onFinish={(values) => save.mutate(values)} requiredMark="optional">
+      <Drawer title={editing ? '编辑成员画像' : '新增成员'} open={editing !== undefined} closable={!save.isPending} maskClosable={!save.isPending} keyboard={!save.isPending} onClose={closeEditor} width={560} extra={<Button type="primary" onClick={() => form.submit()} loading={save.isPending}>保存</Button>}>
+        <Form form={form} layout="vertical" disabled={save.isPending} onFinish={(values) => { if (!save.isPending && editing !== undefined) save.mutate({ memberId: editing?.id ?? null, values }) }} requiredMark="optional">
           <Form.Item name="chat_id" label="所属群组" rules={[{ required: true }]}><Select disabled={Boolean(editing)} options={chats.data?.items.map((chat) => ({ value: chat.chat_id, label: chat.chat_name || chat.chat_id }))} /></Form.Item>
           <div className="form-grid"><Form.Item name="name" label="姓名"><Input /></Form.Item><Form.Item name="open_id" label="飞书 Open ID" rules={[{ required: true }]}><Input disabled={Boolean(editing)} /></Form.Item></div>
           <Form.Item name="user_id" label="飞书 User ID"><Input /></Form.Item>

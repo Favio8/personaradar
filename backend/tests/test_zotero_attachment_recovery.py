@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import JSON, BigInteger, Column, Integer, MetaData, Table, create_engine, select
+from sqlalchemy import JSON, BigInteger, Column, Integer, MetaData, Table, create_engine
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Session
 
@@ -17,6 +17,7 @@ from app.core.config import Settings
 from app.db.models import Paper
 from app.db.models_zotero import ZoteroExport
 from app.services import zotero_attachment
+from app.services.zotero_attempt import ExportAttempt
 from app.services.zotero_client import PDF_TITLE, ZoteroClient, ZoteroClientError
 
 
@@ -175,11 +176,12 @@ def test_retry_after_quota_cleanup_bumps_nonce_and_avoids_412_wedge(
     settings = _web_settings()
     with httpx.Client(transport=httpx.MockTransport(server)) as http:
         client = ZoteroClient(settings, http_client=http)
-        query = select(ZoteroExport).where(ZoteroExport.id == row.id)
 
         # First attempt hits 413 quota error -> deletes orphan attachment and bumps nonce.
         with pytest.raises(ZoteroClientError):
-            zotero_attachment.write_pdf_attachment(db_session, settings, client, paper, row, query)
+            zotero_attachment.write_pdf_attachment(
+                db_session, settings, client, paper, row, ExportAttempt(row.id, row.updated_at)
+            )
         db_session.commit()
 
         assert row.pdf_status == "failed"
@@ -191,7 +193,7 @@ def test_retry_after_quota_cleanup_bumps_nonce_and_avoids_412_wedge(
         # User frees quota and retries -> nonce generates a fresh key/token and succeeds!
         server.fail_upload = False
         row = zotero_attachment.write_pdf_attachment(
-            db_session, settings, client, paper, row, query
+            db_session, settings, client, paper, row, ExportAttempt(row.id, row.updated_at)
         )
         db_session.commit()
 

@@ -6,7 +6,6 @@ import hashlib
 import logging
 import time
 
-from sqlalchemy import Select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -23,6 +22,7 @@ from app.services.paper_documents import (
     read_document,
 )
 from app.services.safe_http import safe_article_url
+from app.services.zotero_attempt import ExportAttempt
 from app.services.zotero_client import (
     ZoteroClient,
     ZoteroClientError,
@@ -246,7 +246,7 @@ def _write_webdav_pdf(
     client: ZoteroClient,
     paper: Paper,
     row: ZoteroExport,
-    locked_query: Select[tuple[ZoteroExport]],
+    attempt: ExportAttempt,
     known_urls: set[str],
 ) -> ZoteroExport:
     parent = str(row.item_key)
@@ -283,8 +283,8 @@ def _write_webdav_pdf(
         created_fresh = True
     row.pdf_attachment_key, row.pdf_md5 = key, md5
     row.pdf_status, row.pdf_detail = "pending", None
-    session.commit()
-    row = session.execute(locked_query).scalar_one()
+    attempt.checkpoint(session, row)
+    row = attempt.current(session)
     try:
         webdav.upload_attachment(key=key, filename=filename, body=body, checksum=md5)
     except ZoteroClientError as exc:
@@ -303,7 +303,7 @@ def write_pdf_attachment(
     client: ZoteroClient,
     paper: Paper,
     row: ZoteroExport,
-    locked_query: Select[tuple[ZoteroExport]],
+    attempt: ExportAttempt,
 ) -> ZoteroExport:
     if row.pdf_status in {"saved", "skipped"}:
         return row
@@ -319,7 +319,7 @@ def write_pdf_attachment(
             return _write_linked_pdf(session, settings, client, paper, row, known_urls)
         if strategy == "webdav":
             return _write_webdav_pdf(
-                session, settings, client, paper, row, locked_query, known_urls
+                session, settings, client, paper, row, attempt, known_urls
             )
 
         existing = client.find_stored_pdf(parent, source_urls=known_urls)
@@ -348,8 +348,8 @@ def write_pdf_attachment(
                     created_fresh = True
                 row.pdf_attachment_key, row.pdf_md5 = key, md5
                 row.pdf_status, row.pdf_detail = "pending", None
-                session.commit()
-                row = session.execute(locked_query).scalar_one()
+                attempt.checkpoint(session, row)
+                row = attempt.current(session)
                 try:
                     client.upload_pdf(
                         key=key,

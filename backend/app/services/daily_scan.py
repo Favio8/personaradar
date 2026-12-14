@@ -5,7 +5,7 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -20,6 +20,7 @@ from app.services.llm_service import (
 from app.services.radar_scan import (
     build_profile_input_snapshot,
     find_in_flight_scan,
+    finish_cancelled_scan,
     lock_workspace_scans,
     request_scan,
     scan_profile_ready,
@@ -49,7 +50,7 @@ def read_preferences(settings: Settings) -> DailyScanPreferences:
         return DailyScanPreferences.model_validate_json(data)
     except FileNotFoundError:
         return DailyScanPreferences()
-    except (OSError, ValidationError):
+    except (OSError, UnicodeError, ValidationError):
         logger.warning("Daily scan preferences could not be read; schedule is inactive")
         return DailyScanPreferences()
 
@@ -66,13 +67,23 @@ def save_preferences(
         enabled_since = now
     prefs = DailyScanPreferences(**values.model_dump(), enabled_since=enabled_since)
     if not values.enabled or (
-        previous.time_of_day != values.time_of_day and local_occurrence(now, settings, prefs) <= now
+        previous.enabled and previous.time_of_day != values.time_of_day
+        and local_occurrence(now, settings, prefs) <= now
     ):
-        session.execute(update(JobRun).where(
+        prepared = select(JobRun).where(
             JobRun.kind == "radar_scan", JobRun.scheduled_for.is_not(None),
             JobRun.status == JobStatus.RUNNING,
             JobRun.result["papers"]["status"].as_string() == "prepared",
-        ).values(status=JobStatus.CANCELLED, finished_at=now, dedupe_key=None))
+        ).with_for_update().execution_options(populate_existing=True)
+        for scan in session.scalars(prepared):
+            finish_cancelled_scan(session, scan)
+            # Both the daily key and (chat, kind, scheduled_for) reserve the slot.
+            # Keep the original timestamp for history without blocking re-enablement.
+            assert scan.scheduled_for is not None
+            scan.result = {**scan.result, "cancelled_slot": scan.scheduled_for.isoformat()}
+            scan.scheduled_for = None
+            scan.dedupe_key = None
+            scan.finished_at = now
     write_workspace_preferences(settings, SECTION, prefs.model_dump(mode="json"))
     session.commit()
 
@@ -127,8 +138,11 @@ def preferences_payload(
     retry = retry_at(job)
     eligible = prefs.enabled_since is None or slot >= prefs.enabled_since
     available = eligible and (job is None or job.status == JobStatus.PENDING)
-    if eligible and retry is not None and retry.astimezone(slot.tzinfo).date() == slot.date():
-        next_run = retry
+    lead = PAPER_PREPARE_LEAD if settings.desktop_managed else timedelta()
+    retry_due = False
+    if eligible and retry is not None and retry.astimezone(slot.tzinfo).date() <= slot.date():
+        next_run = max(retry, slot - lead)
+        retry_due = next_run <= now
     elif available or (eligible and prepared):
         next_run = slot
     else:
@@ -139,7 +153,7 @@ def preferences_payload(
         "include_news": prefs.include_news,
         "timezone": settings.schedule_timezone,
         "next_run_at": next_run if prefs.enabled else None,
-        "due": prefs.enabled and available and slot <= now,
+        "due": prefs.enabled and ((available and slot <= now) or retry_due),
         "prepared": prepared,
         "last_error": job.error if job is not None and job.status == JobStatus.FAILED else None,
     }
@@ -209,6 +223,7 @@ def claim_due_scan(session: Session, settings: Settings, now: datetime) -> str |
         }
     else:
         # Recover the same slot if the worker exited before actually starting it.
+        existing.scheduled_for = slot
         if retry_due:
             existing.status = JobStatus.PENDING
             existing.started_at = existing.finished_at = None

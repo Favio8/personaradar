@@ -3,6 +3,7 @@ import { Alert, Button, Form, Input, Typography } from 'antd'
 import { LockOutlined, RadarChartOutlined, UserOutlined } from '@ant-design/icons'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { api, ApiError } from '../api'
+import { clearSessionCache } from '../sessionCache'
 
 interface LoginValues { username: string; password: string }
 
@@ -14,7 +15,7 @@ export default function LoginPage() {
     mutationFn: (values: LoginValues) =>
       api('/api/admin/auth/login', { method: 'POST', body: JSON.stringify(values) }),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['me'] })
+      await clearSessionCache(queryClient)
       const from: unknown = location.state?.from
       const supported = typeof from === 'string' && /^\/support(?:\/(?:FB-\d+|[a-f0-9-]{36}))?(?:\?[^#]*)?$/i.test(from)
       navigate(supported ? from : '/dashboard', { replace: true })

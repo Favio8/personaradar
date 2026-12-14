@@ -264,6 +264,55 @@ class _PidProcess:
         self._close()
 
 
+def _terminate_process(proc, *, timeout=3):
+    """Stop a subprocess via terminate -> wait -> kill fallback."""
+    if proc is None or proc.poll() is not None:
+        return
+    with contextlib.suppress(Exception):
+        proc.terminate()
+        proc.wait(timeout=timeout)
+    if proc.poll() is None:
+        with contextlib.suppress(Exception):
+            proc.kill()
+            proc.wait(timeout=timeout)
+
+
+def _read_live_postgres_pid(cluster, *, expected_port=None):
+    """Return the PID in postmaster.pid if it belongs to a live postgres.exe, else None."""
+    pid_file = cluster / "postmaster.pid"
+    if not pid_file.is_file():
+        return None
+    try:
+        lines = pid_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        pid = int(lines[0])
+        if expected_port is not None and int(lines[3]) != expected_port:
+            return None
+    except (OSError, IndexError, ValueError):
+        return None
+    return pid if _is_postgres_pid(pid) else None
+
+
+def _stop_orphaned_postgres(cluster, pg_cwd, port, *, ignore_pid=None, wait_for_pid=False):
+    """Stop a postgres.exe spawned by an aborted/timed-out pg_ctl start call."""
+    pid = _read_live_postgres_pid(cluster, expected_port=port)
+    # An interrupted pg_ctl can exit before the server finishes writing its
+    # startup file. Never relax the PID and port checks for a partial file.
+    if wait_for_pid:
+        for _ in range(15):
+            if pid is not None:
+                break
+            time.sleep(0.1)
+            pid = _read_live_postgres_pid(cluster, expected_port=port)
+    if pid is None or pid == ignore_pid:
+        return False
+    LOG.warning(
+        "Stopping orphaned postgres.exe (pid=%s) left behind by aborted pg_ctl start",
+        pid,
+    )
+    stop_postgres(cluster, pg_cwd, _PidProcess(pid))
+    return True
+
+
 def _spawn_pg_via_pg_ctl(cluster, pg_cwd, port, log_dir, stopping):
     """Start PostgreSQL via pg_ctl.exe so elevated Windows tokens drop admin privileges.
 
@@ -278,6 +327,7 @@ def _spawn_pg_via_pg_ctl(cluster, pg_cwd, port, log_dir, stopping):
             os.replace(pg_log, pg_log.with_suffix(".old.log"))
     ctl_log = log_dir / "pg_ctl-start.log"
     pg_env = os.environ | {"LC_ALL": "C", "PGCLIENTENCODING": "UTF8"}
+    preexisting_pid = _read_live_postgres_pid(cluster)
     args = [
         pg_bin("pg_ctl.exe"),
         "start",
@@ -304,28 +354,29 @@ def _spawn_pg_via_pg_ctl(cluster, pg_cwd, port, log_dir, stopping):
     deadline = time.monotonic() + 70
     while ctl.poll() is None and time.monotonic() < deadline:
         if stopping():
-            with contextlib.suppress(Exception):
-                ctl.terminate()
-                ctl.wait(timeout=3)
+            _terminate_process(ctl)
+            _stop_orphaned_postgres(
+                cluster, pg_cwd, port, ignore_pid=preexisting_pid, wait_for_pid=True
+            )
             raise InterruptedError("主窗口已退出")
         time.sleep(0.25)
     if ctl.poll() is None:
-        with contextlib.suppress(Exception):
-            ctl.terminate()
-            ctl.wait(timeout=3)
+        _terminate_process(ctl)
+        _stop_orphaned_postgres(
+            cluster, pg_cwd, port, ignore_pid=preexisting_pid, wait_for_pid=True
+        )
         LOG.warning("pg_ctl start timed out on port %s", port)
         return _ExitedProcess(1)
     if ctl.returncode != 0:
+        _stop_orphaned_postgres(cluster, pg_cwd, port, ignore_pid=preexisting_pid)
         detail = ""
         with contextlib.suppress(OSError):
             detail = ctl_log.read_text(encoding="utf-8", errors="replace").strip()[-1000:]
         LOG.warning("pg_ctl start failed (code=%s) on port %s: %s", ctl.returncode, port, detail)
         return _ExitedProcess(ctl.returncode)
-    pid_file = cluster / "postmaster.pid"
-    try:
-        pid = int(pid_file.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip())
-    except (OSError, IndexError, ValueError) as exc:
-        LOG.warning("pg_ctl start succeeded but postmaster.pid unreadable: %s", exc)
+    pid = _read_live_postgres_pid(cluster, expected_port=port)
+    if pid is None or pid == preexisting_pid:
+        LOG.warning("pg_ctl returned success without a new PostgreSQL PID on port %s", port)
         return _ExitedProcess(1)
     return _PidProcess(pid)
 
@@ -368,6 +419,19 @@ def stop_postgres(cluster, pg_cwd, proc):
         with contextlib.suppress(Exception):
             proc.kill()
             proc.wait(timeout=5)
+
+
+def stop_redis(proc, client=None):
+    """Shut down Redis cleanly via SHUTDOWN NOSAVE, falling back to terminate/kill."""
+    if proc is None or proc.poll() is not None:
+        return
+    if client is not None:
+        with contextlib.suppress(Exception):
+            client.shutdown(nosave=True)
+        with contextlib.suppress(Exception):
+            proc.wait(timeout=10)
+    if proc.poll() is None:
+        _terminate_process(proc)
 
 
 LAUNCH_FILES_KEPT = 5
@@ -692,10 +756,7 @@ def start_with_port_retry(name, spawn_fn, ready_fn, stopping, *, attempts=3, lim
             return port, proc
         except RuntimeError as exc:
             last_error = exc
-            if proc is not None and proc.poll() is None:
-                with contextlib.suppress(Exception):
-                    proc.terminate()
-                    proc.wait(timeout=3)
+            _terminate_process(proc)
             if attempt == attempts - 1 or stopping():
                 raise
             LOG.warning(
@@ -810,6 +871,25 @@ class ServiceRestartTracker:
         self._next_retry.pop(service, None)
 
 
+def resolve_beat_launch(services, roles, restart_tracker, *, recovered, beat_launched):
+    """Decide whether Celery beat should launch, mark failed, or wait.
+
+    Beat waits until no worker is in initial ``starting`` state. A transient
+    crash (with a backoff retry scheduled) or a slow cold boot that later
+    reaches ``ready`` must not permanently abandon beat for the rest of the
+    desktop session.
+    """
+    if not recovered or beat_launched:
+        return "noop"
+    if any(services[role] == "starting" for role in roles):
+        return "noop"
+    if any(services[role] == "ready" for role in roles):
+        return "launch"
+    if any(restart_tracker.is_scheduled(role) for role in roles):
+        return "noop"
+    return "fail" if services["beat"] == "starting" else "noop"
+
+
 def broadcast_celery_shutdown(handles, worker_name, *, celery_app=None):
     """Broadcast Celery shutdown only when at least one worker and Redis are alive."""
     worker_roles = ("worker", "interactive", "news")
@@ -845,9 +925,12 @@ def start_bundled_ollama(
     Returns ``(port, proc)`` on success, or ``(None, None)`` if startup fails
     so the API can still boot in degraded ``model: "failed"`` mode.
     """
+    last_proc = None
+
     def spawn_ollama(port):
+        nonlocal last_proc
         managed = f"http://127.0.0.1:{port}"
-        return start_fn(
+        last_proc = start_fn(
             "ollama",
             [ROOT / "ollama/ollama.exe", "serve"],
             extra={
@@ -859,6 +942,7 @@ def start_bundled_ollama(
             },
             private=True,
         )
+        return last_proc
 
     try:
         port, proc = start_with_port_retry(
@@ -873,8 +957,10 @@ def start_bundled_ollama(
         used_ports.add(port)
         return port, proc
     except InterruptedError:
+        _terminate_process(last_proc)
         raise
     except (RuntimeError, TimeoutError, OSError):
+        _terminate_process(last_proc)
         LOG.exception("Could not start the bundled model service; continuing in degraded mode")
         return None, None
 
@@ -1115,6 +1201,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
     timings = {}
     service_markers = {}
     r = None
+    redis_holder = {"client": None}
 
     def checkpoint(name):
         timings[name] = round(time.monotonic() - started_at, 3)
@@ -1305,7 +1392,6 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             write_state({"phase": "restored", "detail": "备份恢复成功"}, fatal=True)
             return
         stage("正在启动任务队列")
-        redis_holder = {"client": None}
 
         def spawn_redis(port):
             (broker / "redis.conf").write_text(
@@ -1439,7 +1525,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                 initial_model_status = "ready"
                 checkpoint("model_ready")
             else:
-                handles.pop("ollama", None)
+                _terminate_process(handles.pop("ollama", None))
                 fallback_port = ports(1, exclude=used_ports)[0]
                 used_ports.add(fallback_port)
                 managed = f"http://127.0.0.1:{fallback_port}"
@@ -1588,16 +1674,19 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                     elif now >= service_deadlines.get(service, 0):
                         services[service] = "failed"
 
-            if (
-                not beat_launched
-                and services["beat"] == "starting"
-                and all(services[role] != "starting" for role in roles)
-            ):
+            beat_action = resolve_beat_launch(
+                services,
+                roles,
+                restart_tracker,
+                recovered=recovered,
+                beat_launched=beat_launched,
+            )
+            if beat_action == "launch":
                 beat_launched = True
-                if any(services[role] == "ready" for role in roles):
-                    start_background("beat")
-                else:
-                    services["beat"] = "failed"
+                services["beat"] = "starting"
+                start_background("beat")
+            elif beat_action == "fail":
+                services["beat"] = "failed"
             if previous != services:
                 if "starting" not in services.values() and "background_settled" not in timings:
                     checkpoint("background_settled")
@@ -1632,18 +1721,12 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                     proc.kill()
                     proc.wait(timeout=3)
 
-        if r is not None and "redis" in handles and handles["redis"].poll() is None:
-            with contextlib.suppress(Exception):
-                r.shutdown(nosave=True)
-            with contextlib.suppress(Exception):
-                handles["redis"].wait(timeout=10)
-            if handles["redis"].poll() is None:
-                with contextlib.suppress(Exception):
-                    handles["redis"].terminate()
-                    handles["redis"].wait(timeout=3)
-
-        if "postgres" in handles and handles["postgres"].poll() is None:
-            stop_postgres(cluster, pg_cwd, handles["postgres"])
+        try:
+            if "postgres" in handles and handles["postgres"].poll() is None:
+                stop_postgres(cluster, pg_cwd, handles["postgres"])
+        finally:
+            if "redis" in handles:
+                stop_redis(handles["redis"], redis_holder["client"])
 
         with contextlib.suppress(Exception):
             http.close()

@@ -1,4 +1,5 @@
 import { resolveApiUrl } from './desktopBridge'
+import { sessionGeneration } from './sessionCache'
 
 export class ApiError extends Error {
   status: number
@@ -83,6 +84,7 @@ function dispatchSessionExpired(isMemberScope: boolean): void {
 }
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const generation = sessionGeneration()
   const headers = new Headers(init.headers)
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
@@ -99,7 +101,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers,
     credentials: 'include',
   })
-  if (response.status === 401 && !isLoginRequest(path)) {
+  if (response.status === 401 && !isLoginRequest(path) && generation === sessionGeneration()) {
     dispatchSessionExpired(isMemberScope)
   }
   if (!response.ok) {
@@ -141,6 +143,7 @@ export function uploadFile<T>(
   contentType = file.type || 'application/octet-stream',
   signal?: AbortSignal,
 ): Promise<T> {
+  const generation = sessionGeneration()
   const isMemberScope = path.startsWith('/api/member')
   const csrf = getCookie(isMemberScope ? 'rr_member_csrf' : 'rr_csrf')
   return new Promise((resolve, reject) => {
@@ -174,7 +177,7 @@ export function uploadFile<T>(
         resolve(payload as T)
         return
       }
-      if (xhr.status === 401 && !isLoginRequest(path)) {
+      if (xhr.status === 401 && !isLoginRequest(path) && generation === sessionGeneration()) {
         dispatchSessionExpired(isMemberScope)
       }
       const detail = formatApiDetail(

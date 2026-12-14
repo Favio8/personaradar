@@ -1855,7 +1855,12 @@ def enqueue_record_search(member_profile_id: int, query: str) -> str | None:
 @celery_app.task(name="research_radar.process_feedback")
 def process_feedback(member_profile_id: int, paper_id: int, action: str) -> dict[str, object]:
     from app.db.models import Paper
-    from app.services.feedback import PROFILE_LEARNING_ACTIONS, topics_for_paper
+    from app.services.feedback import (
+        INTEREST_ACTIONS,
+        PROFILE_LEARNING_ACTIONS,
+        latest_interest_action,
+        topics_for_paper,
+    )
     from app.services.profile_learning import (
         FEEDBACK_EVENT_TYPES,
         record_feedback_event,
@@ -1873,14 +1878,24 @@ def process_feedback(member_profile_id: int, paper_id: int, action: str) -> dict
                 .where(MemberProfile.id == member_profile_id)
                 .with_for_update()
             )
-            existing_event = session.scalar(
-                select(ProfileEvent.id).where(
+            # Only the current choice can be learned. An older identical choice
+            # before a correction is not a duplicate of the new choice.
+            event_types = [event_type]
+            if action in INTEREST_ACTIONS:
+                if latest_interest_action(session, member_profile_id, paper_id) != action:
+                    return {"ok": True, "skipped": True, "reason": "superseded"}
+                event_types = [FEEDBACK_EVENT_TYPES[a] for a in INTEREST_ACTIONS]
+            last_event_type = session.scalar(
+                select(ProfileEvent.event_type)
+                .where(
                     ProfileEvent.member_profile_id == member_profile_id,
-                    ProfileEvent.event_type == event_type,
+                    ProfileEvent.event_type.in_(event_types),
                     ProfileEvent.payload["paper_id"].as_integer() == paper_id,
                 )
+                .order_by(ProfileEvent.created_at.desc(), ProfileEvent.id.desc())
+                .limit(1)
             )
-            if existing_event is not None:
+            if last_event_type == event_type:
                 return {
                     "ok": True,
                     "skipped": True,

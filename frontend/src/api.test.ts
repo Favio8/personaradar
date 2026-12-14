@@ -1,6 +1,8 @@
+import { QueryClient } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { api, formatApiDetail, isSessionLoginPath, queryString, uploadFile } from './api'
+import { clearSessionCache } from './sessionCache'
 
 describe('queryString', () => {
   it('omits empty values and preserves supported filters', () => {
@@ -59,6 +61,18 @@ describe('api error handling', () => {
       status: 422,
       message: '密码至少 8 个字符',
     })
+  })
+
+  it('ignores a late 401 from the previous login without swallowing current errors', async () => {
+    const dispatchEvent = vi.fn()
+    vi.stubGlobal('window', { dispatchEvent })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ status: 401, ok: false, json: async () => ({}) }))
+    const stale = api('/api/member/profile')
+    await clearSessionCache(new QueryClient())
+    await expect(stale).rejects.toMatchObject({ status: 401 })
+    expect(dispatchEvent).not.toHaveBeenCalled()
+    await expect(api('/api/member/profile')).rejects.toMatchObject({ status: 401 })
+    expect(dispatchEvent).toHaveBeenCalledTimes(1)
   })
 
   it('does not treat a failed login 401 as a session expiry', async () => {

@@ -3,6 +3,7 @@ import { Alert, Button, Form, Input, Typography } from 'antd'
 import { LockOutlined, RadarChartOutlined, UserOutlined } from '@ant-design/icons'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { api, ApiError } from '../api'
+import { clearSessionCache } from '../sessionCache'
 
 interface LoginValues { username: string; password: string }
 
@@ -14,7 +15,7 @@ export default function PortalLoginPage() {
     mutationFn: (values: LoginValues) =>
       api('/api/member/auth/login', { method: 'POST', body: JSON.stringify(values) }),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['portal-me'] })
+      await clearSessionCache(queryClient)
       const from: unknown = location.state?.from
       const supported = typeof from === 'string' && (
         /^\/portal\/(?:topics|papers|paper-discovery)(?:\?|$)/.test(from) ||

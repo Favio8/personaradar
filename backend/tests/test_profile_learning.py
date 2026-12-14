@@ -394,6 +394,13 @@ def test_record_feedback_and_search_payload() -> None:
     assert search_event.event_type == "search"
     assert session.profile.profile_data["temporary"]["directions"]  # type: ignore[index]
 
+    record_search_event(session, 7, ", ".join(f"topic{i}" for i in range(20)))  # type: ignore[arg-type]
+    record_search_event(session, 7, "Topic0, new")  # type: ignore[arg-type]
+    names = [item["name"] for item in session.profile.profile_data["temporary"]["directions"]]
+    assert len(names) == 20
+    assert names[-2:] == ["topic0", "new"]
+    assert "topic1" not in names
+
 
 def test_record_feedback_event_deduplicates_topics_case_insensitively() -> None:
     class FakeSession:

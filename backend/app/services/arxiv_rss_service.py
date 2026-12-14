@@ -87,7 +87,7 @@ def parse_rss_entry(entry: Any) -> ArxivPaper | None:
         pdf_url=f"https://arxiv.org/pdf/{external_id}.pdf",
         categories=categories,
         published_at=_parse_datetime(
-            entry.get("published", entry.get("updated")),
+            entry.get("published") or entry.get("updated"),
             parsed_struct=entry.get("published_parsed") or entry.get("updated_parsed"),
         ),
         raw={"announce_type": announce_type, "candidate_source": "arxiv_rss"},

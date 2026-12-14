@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, cast
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import select, text
@@ -261,25 +262,49 @@ def build_router(*, member: bool) -> APIRouter:
         session.commit()
         return {"deliveries": [delivery_data(row) for row in rows]}
 
-    def get_delivery(session: Session, principal: Principal, delivery_id: str) -> HotDelivery:
-        row = session.scalar(
-            select(HotDelivery)
-            .where(HotDelivery.id == delivery_id, HotDelivery.owner_key == actor_key(principal))
-            .with_for_update()
+    @router.get("/deliveries")
+    def receipts(
+        ids: Annotated[list[UUID], Query(min_length=1, max_length=10)],
+        response: Response,
+        principal: PrincipalDep,
+        session: Db,
+    ) -> dict[str, Any]:
+        """Read one preview's receipts in request order without blocking the sender."""
+        response.headers["Cache-Control"] = "private, no-store"
+        ordered = list(dict.fromkeys(str(value) for value in ids))
+        rows = session.scalars(
+            select(HotDelivery).where(
+                HotDelivery.owner_key == actor_key(principal), HotDelivery.id.in_(ordered)
+            )
         )
+        by_id = {row.id: row for row in rows}
+        if len(by_id) != len(ordered):
+            raise HTTPException(404, "发送记录不存在")
+        return {"deliveries": [delivery_data(by_id[key]) for key in ordered]}
+
+    def get_delivery(
+        session: Session, principal: Principal, delivery_id: str, *, lock: bool = False
+    ) -> HotDelivery:
+        query = select(HotDelivery).where(
+            HotDelivery.id == delivery_id, HotDelivery.owner_key == actor_key(principal)
+        )
+        row = session.scalar(query.with_for_update() if lock else query)
         if row is None:
             raise HTTPException(404, "发送记录不存在")
         return row
 
     @router.get("/deliveries/{delivery_id}")
-    def receipt(delivery_id: str, principal: PrincipalDep, session: Db) -> dict[str, Any]:
+    def receipt(
+        delivery_id: str, response: Response, principal: PrincipalDep, session: Db
+    ) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "private, no-store"
         return delivery_data(get_delivery(session, principal, delivery_id))
 
     @router.post("/deliveries/{delivery_id}/retry", status_code=202)
     def retry(delivery_id: str, principal: PrincipalDep, session: Db) -> dict[str, Any]:
         from app.workers.hot_tasks import send_hot_delivery
 
-        row = get_delivery(session, principal, delivery_id)
+        row = get_delivery(session, principal, delivery_id, lock=True)
         if row.status == "sent":
             return delivery_data(row)
         if row.status != "failed" or row.attempts >= 3:

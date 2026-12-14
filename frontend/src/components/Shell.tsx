@@ -31,6 +31,7 @@ import {
 } from '@ant-design/icons'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api'
+import { clearSessionCache } from '../sessionCache'
 import type { SupportMeta } from '../supportTypes'
 
 const entries = [
@@ -72,7 +73,7 @@ export default function Shell({ username }: { username: string }) {
   const logout = useMutation({
     mutationFn: () => api<void>('/api/admin/auth/logout', { method: 'POST' }),
     onSettled: () => {
-      queryClient.clear()
+      void clearSessionCache(queryClient)
       navigate('/login', { replace: true })
     },
   })
