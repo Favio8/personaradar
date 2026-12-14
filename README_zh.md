@@ -24,11 +24,11 @@ PersonaRadar 主动追踪你关注方向的新论文和科研资讯。
 
 ## Windows 用户从这里开始
 
-1. 在 [GitHub Releases](https://github.com/Favio8/personaradar/releases/latest) 下载 Windows x64 安装包，从「PersonaRadar」快捷方式打开。
+1. 在[官方网站](https://favio8.github.io/personaradar/)（提供[魔搭国内高速镜像](https://modelscope.cn/datasets/Favio2046/PersonaRadar-Releases)与 [GitHub Releases](https://github.com/Favio8/personaradar/releases/latest) 双通道）下载 Windows x64 安装包，从「PersonaRadar」快捷方式打开。
 2. 工作台会检测本机已有的 Ollama 模型。模型缺失时，可点击「下载官方模型」准备文本与视觉模型（合计约 3.4 GB）。
 3. 保存研究兴趣或确认画像，在「今日推送」输入本次研究目标即可扫描。打开「多模态取证」可对照 PDF 表格裁剪与文字层核验读数定位原文页码，打开「阅读笔记」可查阅基于完整 PDF 生成的 5 段式中文精读笔记（支持按需重新生成）。
 
-可从设置页或系统托盘检查更新。覆盖升级会保留 `%LOCALAPPDATA%\cn.personaradar.standalone\workspace` 下的个人资料。安装和分发说明见[桌面使用指南](desktop/distribution/README.zh.md)和[安装包使用条款](desktop/distribution/DISTRIBUTION.zh.md)。
+可从设置页或系统托盘检查更新（更新器自动遵循 Windows 系统代理，优先使用魔搭国内高速镜像并支持 GitHub 自动回退与断点续传，且全程强制校验内置 Ed25519 公钥签名与 SHA-256）。覆盖升级会保留 `%LOCALAPPDATA%\cn.personaradar.standalone\workspace` 下的个人资料。安装和分发说明见[桌面使用指南](desktop/distribution/README.zh.md)和[安装包使用条款](desktop/distribution/DISTRIBUTION.zh.md)。
 
 ## 🧩 智能体工作流
 

@@ -17,6 +17,10 @@ use tauri::Manager;
 const RELEASES: &str = "https://api.github.com/repos/Favio8/personaradar/releases/latest";
 const RELEASE_PAGE: &str = "https://github.com/Favio8/personaradar/releases/latest";
 const DOWNLOADS: &str = "https://github.com/Favio8/personaradar/releases/download";
+const WEBSITE_URL: &str = "https://favio8.github.io/personaradar/";
+const PAGES_LATEST_URL: &str = "https://favio8.github.io/personaradar/latest.json";
+const DEFAULT_MODELSCOPE_DATASET: &str = "Favio2046/PersonaRadar-Releases";
+const MAX_METADATA_BYTES: usize = 64 * 1024;
 const MAX_CHECKSUM_BYTES: usize = 16 * 1024;
 const MAX_SIGNATURE_BYTES: usize = 1024;
 /// Ed25519 key that signs every release's SHA256SUMS.txt. The private half is kept
@@ -40,7 +44,37 @@ struct Asset {
     digest: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize)]
+struct MirrorMetadata {
+    tag: String,
+    notes: Option<String>,
+    installer_name: Option<String>,
+    sha256: Option<String>,
+    mirror_dataset: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DownloadChannel {
+    ModelScope,
+    GitHub,
+}
+
+impl DownloadChannel {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::ModelScope => "modelscope",
+            Self::GitHub => "github",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct DownloadEndpoint {
+    channel: DownloadChannel,
+    base_url: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct UpdateInfo {
     status: &'static str,
     current_version: String,
@@ -48,6 +82,7 @@ pub struct UpdateInfo {
     tag: Option<String>,
     notes: Option<String>,
     sha256: Option<String>,
+    source: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -61,6 +96,7 @@ pub struct UpdateProgress {
     pub speed_bps: Option<u64>,
     pub installer_path: Option<String>,
     pub error: Option<String>,
+    pub source: Option<String>,
 }
 
 impl Default for UpdateProgress {
@@ -75,6 +111,7 @@ impl Default for UpdateProgress {
             speed_bps: None,
             installer_path: None,
             error: None,
+            source: None,
         }
     }
 }
@@ -92,6 +129,7 @@ struct UpdateState {
     staged: Option<StagedInstaller>,
     cancel: Option<Arc<AtomicBool>>,
     run_id: u64,
+    mirror_dataset: Option<String>,
 }
 
 #[derive(Default)]
@@ -105,6 +143,21 @@ impl UpdateManager {
             .lock()
             .map(|guard| guard.progress.clone())
             .unwrap_or_default()
+    }
+
+    fn mirror_dataset(&self) -> Option<String> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|guard| guard.mirror_dataset.clone())
+    }
+
+    fn set_mirror_dataset(&self, dataset: Option<String>) {
+        if let Some(ds) = dataset.filter(|value| valid_dataset_id(value)) {
+            if let Ok(mut guard) = self.state.lock() {
+                guard.mirror_dataset = Some(ds);
+            }
+        }
     }
 
     fn update_if_current<F>(&self, job_id: u64, updater: F)
@@ -194,6 +247,74 @@ fn installer_name(parts: [u64; 3]) -> String {
 
 fn valid_hash(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn valid_dataset_id(value: &str) -> bool {
+    let value = value.trim();
+    let Some((owner, name)) = value.split_once('/') else {
+        return false;
+    };
+    if owner.is_empty() || name.is_empty() || name.contains('/') {
+        return false;
+    }
+    let valid_segment = |seg: &str| {
+        !matches!(seg, "." | "..")
+            && !seg.contains("..")
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    valid_segment(owner) && valid_segment(name)
+}
+
+fn configured_modelscope_dataset() -> Option<&'static str> {
+    let raw = option_env!("PERSONARADAR_MODELSCOPE_DATASET")
+        .unwrap_or(DEFAULT_MODELSCOPE_DATASET)
+        .trim();
+    valid_dataset_id(raw).then_some(raw)
+}
+
+fn modelscope_latest_url(dataset: &str) -> String {
+    format!("https://modelscope.cn/datasets/{dataset}/resolve/master/latest.json")
+}
+
+fn modelscope_releases_base(dataset: &str) -> String {
+    format!("https://modelscope.cn/datasets/{dataset}/resolve/master/releases")
+}
+
+fn build_download_endpoints(mirror_dataset: Option<&str>) -> Vec<DownloadEndpoint> {
+    let mut endpoints = Vec::with_capacity(2);
+    if let Some(ds) = mirror_dataset
+        .filter(|value| valid_dataset_id(value))
+        .or_else(configured_modelscope_dataset)
+    {
+        endpoints.push(DownloadEndpoint {
+            channel: DownloadChannel::ModelScope,
+            base_url: modelscope_releases_base(ds),
+        });
+    }
+    endpoints.push(DownloadEndpoint {
+        channel: DownloadChannel::GitHub,
+        base_url: DOWNLOADS.to_owned(),
+    });
+    endpoints
+}
+
+fn parse_content_range(header: &str, expected_start: u64) -> Option<u64> {
+    let rest = header.trim().strip_prefix("bytes ")?;
+    let (range, total) = rest.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    let start: u64 = start.parse().ok()?;
+    let end: u64 = end.parse().ok()?;
+    let total: u64 = total.parse().ok()?;
+    if start != expected_start
+        || end < start
+        || total <= end
+        || total > MAX_INSTALLER_BYTES as u64
+    {
+        return None;
+    }
+    Some(total)
 }
 
 fn compute_percent(downloaded: u64, total: Option<u64>) -> Option<f64> {
@@ -602,6 +723,7 @@ fn describe_release(current: String, release: Option<Release>) -> Result<UpdateI
         tag: None,
         notes: None,
         sha256: None,
+        source: Some("github"),
     };
     let Some(release) = release else {
         return Ok(result);
@@ -635,24 +757,108 @@ fn describe_release(current: String, release: Option<Release>) -> Result<UpdateI
     Ok(result)
 }
 
-fn asset_redirect_allowed(url: &Url) -> bool {
+fn describe_mirror_metadata(
+    current: String,
+    meta: MirrorMetadata,
+    source: &'static str,
+) -> Result<(UpdateInfo, Option<String>), String> {
+    let published = stable_version(&meta.tag).ok_or("镜像发布版本格式无效")?;
+    let expected_name = installer_name(published);
+    if let Some(name) = meta.installer_name.as_deref() {
+        if name != expected_name {
+            return Err("镜像安装包名称不匹配".into());
+        }
+    }
+    let digest = meta
+        .sha256
+        .as_deref()
+        .filter(|hash| valid_hash(hash))
+        .map(|hash| format!("sha256:{}", hash.to_ascii_lowercase()));
+    let mut info = describe_release(
+        current,
+        Some(Release {
+            tag_name: meta.tag,
+            body: meta.notes,
+            assets: vec![Asset {
+                name: expected_name,
+                digest,
+            }],
+        }),
+    )?;
+    info.source = Some(source);
+    let dataset = meta
+        .mirror_dataset
+        .map(|value| value.trim().to_owned())
+        .filter(|value| valid_dataset_id(value));
+    Ok((info, dataset))
+}
+
+fn pick_newer_update(primary: UpdateInfo, secondary: Option<UpdateInfo>) -> UpdateInfo {
+    let Some(other) = secondary else {
+        return primary;
+    };
+    let primary_ver = primary.latest_version.as_deref().and_then(stable_version);
+    let other_ver = other.latest_version.as_deref().and_then(stable_version);
+    match (primary_ver, other_ver) {
+        (Some(a), Some(b)) if b > a => other,
+        (Some(a), Some(b)) if a > b => primary,
+        (None, Some(_)) => other,
+        (Some(_), None) => primary,
+        _ => {
+            if primary.status != "available" && other.status == "available" {
+                other
+            } else if primary.notes.is_none() && other.notes.is_some() {
+                other
+            } else if primary.sha256.is_none() && other.sha256.is_some() {
+                other
+            } else {
+                primary
+            }
+        }
+    }
+}
+
+fn asset_redirect_allowed_for(channel: DownloadChannel, url: &Url) -> bool {
+    if url.scheme() != "https"
+        || url.port_or_known_default() != Some(443)
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return false;
+    }
+    match (channel, url.host_str()) {
+        (
+            DownloadChannel::GitHub,
+            Some(
+                "github.com"
+                    | "release-assets.githubusercontent.com"
+                    | "objects.githubusercontent.com",
+            ),
+        ) => true,
+        (DownloadChannel::ModelScope, Some(host)) => {
+            let lower = host.to_ascii_lowercase();
+            lower == "modelscope.cn" || lower.ends_with(".modelscope.cn")
+        }
+        _ => false,
+    }
+}
+
+fn metadata_redirect_allowed(url: &Url) -> bool {
+    if asset_redirect_allowed_for(DownloadChannel::ModelScope, url) {
+        return true;
+    }
     url.scheme() == "https"
         && url.port_or_known_default() == Some(443)
         && url.username().is_empty()
         && url.password().is_none()
-        && matches!(
-            url.host_str(),
-            Some(
-                "github.com"
-                    | "release-assets.githubusercontent.com"
-                    | "objects.githubusercontent.com"
-            )
-        )
+        && url
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("favio8.github.io"))
 }
 
-fn asset_redirect_policy() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() < 4 && asset_redirect_allowed(attempt.url()) {
+fn asset_redirect_policy_for(channel: DownloadChannel) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() < 4 && asset_redirect_allowed_for(channel, attempt.url()) {
             attempt.follow()
         } else {
             attempt.stop()
@@ -660,20 +866,37 @@ fn asset_redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
-fn asset_client(timeout: Duration) -> reqwest::Result<Client> {
+fn metadata_client(timeout: Duration) -> reqwest::Result<Client> {
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() < 4 && metadata_redirect_allowed(attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    });
     Client::builder()
+        .connect_timeout(Duration::from_secs(6))
         .timeout(timeout)
         .user_agent("PersonaRadar Desktop")
-        .redirect(asset_redirect_policy())
+        .redirect(policy)
         .build()
 }
 
-fn installer_client() -> reqwest::Result<Client> {
+fn asset_client_for(channel: DownloadChannel, timeout: Duration) -> reqwest::Result<Client> {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(timeout)
+        .user_agent("PersonaRadar Desktop")
+        .redirect(asset_redirect_policy_for(channel))
+        .build()
+}
+
+fn installer_client_for(channel: DownloadChannel) -> reqwest::Result<Client> {
     Client::builder()
         .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(60))
+        .read_timeout(Duration::from_secs(45))
         .user_agent("PersonaRadar Desktop")
-        .redirect(asset_redirect_policy())
+        .redirect(asset_redirect_policy_for(channel))
         .build()
 }
 
@@ -770,11 +993,15 @@ fn manifest_signed_by(manifest: &[u8], signature_text: &[u8], public_key_hex: &s
 /// The GitHub asset digest and the manifest are both served by the release
 /// itself, so neither proves who built the installer. Only a manifest signed by
 /// RELEASE_PUBLIC_KEY_HEX is trusted.
-async fn signed_digest(tag: &str, filename: &str) -> Result<String, &'static str> {
-    let client = asset_client(Duration::from_secs(20)).map_err(|_| "无法建立更新校验连接")?;
+async fn signed_digest_from_url(
+    client: &Client,
+    base_url: &str,
+    tag: &str,
+    filename: &str,
+) -> Result<String, &'static str> {
     let manifest = fetch_small(
-        &client,
-        &format!("{DOWNLOADS}/{tag}/SHA256SUMS.txt"),
+        client,
+        &format!("{base_url}/{tag}/SHA256SUMS.txt"),
         MAX_CHECKSUM_BYTES,
     )
     .await
@@ -784,8 +1011,8 @@ async fn signed_digest(tag: &str, filename: &str) -> Result<String, &'static str
         FetchSmallError::TooLarge => "安装包校验清单大小异常，已停止自动更新",
     })?;
     let signature = fetch_small(
-        &client,
-        &format!("{DOWNLOADS}/{tag}/SHA256SUMS.txt.sig"),
+        client,
+        &format!("{base_url}/{tag}/SHA256SUMS.txt.sig"),
         MAX_SIGNATURE_BYTES,
     )
     .await
@@ -799,6 +1026,45 @@ async fn signed_digest(tag: &str, filename: &str) -> Result<String, &'static str
     }
     let manifest = std::str::from_utf8(&manifest).map_err(|_| "安装包校验清单格式无效")?;
     manifest_digest(manifest, filename).ok_or("校验清单中没有此安装包")
+}
+
+async fn signed_digest_from_endpoints(
+    endpoints: &[DownloadEndpoint],
+    tag: &str,
+    filename: &str,
+    override_client: Option<&Client>,
+) -> Result<String, &'static str> {
+    let mut last_err = "无法建立更新校验连接";
+    for endpoint in endpoints {
+        let owned_client;
+        let client = match override_client {
+            Some(c) => c,
+            None => match asset_client_for(endpoint.channel, Duration::from_secs(20)) {
+                Ok(c) => {
+                    owned_client = c;
+                    &owned_client
+                }
+                Err(_) => {
+                    last_err = "无法建立更新校验连接";
+                    continue;
+                }
+            },
+        };
+        match signed_digest_from_url(client, &endpoint.base_url, tag, filename).await {
+            Ok(digest) => return Ok(digest),
+            Err(err) => last_err = err,
+        }
+    }
+    Err(last_err)
+}
+
+async fn signed_digest(
+    tag: &str,
+    filename: &str,
+    mirror_dataset: Option<&str>,
+) -> Result<String, &'static str> {
+    let endpoints = build_download_endpoints(mirror_dataset);
+    signed_digest_from_endpoints(&endpoints, tag, filename, None).await
 }
 
 async fn check_public_release(
@@ -839,7 +1105,7 @@ async fn check_public_release(
     let mut assets = vec![];
     if published > installed {
         let name = installer_name(published);
-        if let Ok(digest) = signed_digest(&tag, &name).await {
+        if let Ok(digest) = signed_digest(&tag, &name, None).await {
             assets.push(Asset {
                 name,
                 digest: Some(format!("sha256:{digest}")),
@@ -903,16 +1169,109 @@ async fn lookup_update(
     check_public_release(client, current, missing, release_page).await
 }
 
+async fn fetch_mirror_metadata(
+    client: &Client,
+    url: &str,
+    current: String,
+    source: &'static str,
+) -> Result<(UpdateInfo, Option<String>), String> {
+    let bytes = fetch_small_once(client, url, MAX_METADATA_BYTES)
+        .await
+        .map_err(|_| "镜像更新清单暂不可用".to_string())?;
+    let meta: MirrorMetadata =
+        serde_json::from_slice(&bytes).map_err(|_| "镜像更新清单格式无效".to_string())?;
+    describe_mirror_metadata(current, meta, source)
+}
+
+async fn lookup_fast_mirrors(
+    client: &Client,
+    current: String,
+    mirror_urls: &[(&'static str, String)],
+) -> Result<(UpdateInfo, Option<String>), String> {
+    let mut last_err = "镜像更新清单暂不可用".to_string();
+    for (source, url) in mirror_urls {
+        match fetch_mirror_metadata(client, url, current.clone(), source).await {
+            Ok(result) => return Ok(result),
+            Err(err) => last_err = err,
+        }
+    }
+    Err(last_err)
+}
+
+async fn lookup_update_with_mirrors(
+    meta_client: &Client,
+    github_client: &Client,
+    current: String,
+    mirror_urls: &[(&'static str, String)],
+    api_url: &str,
+    release_page: &str,
+    pause_until: &AtomicU64,
+) -> Result<(UpdateInfo, Option<String>), String> {
+    if mirror_urls.is_empty() {
+        return lookup_update(github_client, current, api_url, release_page, pause_until)
+            .await
+            .map(|info| (info, None));
+    }
+
+    let fast_fut = lookup_fast_mirrors(meta_client, current.clone(), mirror_urls);
+    let github_fut = lookup_update(github_client, current, api_url, release_page, pause_until);
+    tokio::pin!(fast_fut);
+    tokio::pin!(github_fut);
+
+    tokio::select! {
+        fast_res = &mut fast_fut => {
+            match fast_res {
+                Ok((mirror_info, mirror_ds)) => {
+                    let grace = if mirror_info.status == "available" {
+                        Duration::from_millis(1500)
+                    } else {
+                        Duration::from_millis(3500)
+                    };
+                    let gh_opt = match tokio::time::timeout(grace, &mut github_fut).await {
+                        Ok(Ok(gh_info)) => Some(gh_info),
+                        _ => None,
+                    };
+                    Ok((pick_newer_update(mirror_info, gh_opt), mirror_ds))
+                }
+                Err(_) => github_fut.await.map(|info| (info, None)),
+            }
+        }
+        gh_res = &mut github_fut => {
+            match gh_res {
+                Ok(gh_info) => {
+                    let (mirror_opt, mirror_ds) = match tokio::time::timeout(
+                        Duration::from_millis(800),
+                        &mut fast_fut,
+                    )
+                    .await
+                    {
+                        Ok(Ok((info, ds))) => (Some(info), ds),
+                        _ => (None, None),
+                    };
+                    Ok((pick_newer_update(gh_info, mirror_opt), mirror_ds))
+                }
+                Err(gh_err) => match fast_fut.await {
+                    Ok(fast) => Ok(fast),
+                    Err(_) => Err(gh_err),
+                },
+            }
+        }
+    }
+}
+
 /// Job ids restart with every app session, so a download killed mid-way leaves an
-/// orphaned `.part` file in the tag directory. A file still being written is locked
-/// on Windows, so removal fails harmlessly for an active download.
-fn remove_stale_partial_downloads(tag_dir: &Path) {
+/// orphaned `.part` file in the tag directory. Preserve the active resumable file
+/// named `keep_name` when present; removal fails harmlessly for a locked file.
+fn remove_stale_partial_downloads(tag_dir: &Path, keep_name: Option<&str>) {
     let Ok(entries) = fs::read_dir(tag_dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_file() && path.extension().is_some_and(|ext| ext == "part") {
+        if path.is_file()
+            && path.extension().is_some_and(|ext| ext == "part")
+            && keep_name.is_none_or(|keep| path.file_name().and_then(|n| n.to_str()) != Some(keep))
+        {
             let _ = fs::remove_file(path);
         }
     }
@@ -928,6 +1287,258 @@ fn cleanup_stale_update_dirs(updates_root: &Path, keep_tag: &str) {
             let _ = fs::remove_dir_all(path);
         }
     }
+}
+
+async fn sleep_or_cancel(duration: Duration, cancel_flag: &AtomicBool) -> bool {
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        if cancel_flag.load(Ordering::Relaxed) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    cancel_flag.load(Ordering::Relaxed)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_installer_from_endpoints(
+    manager: &UpdateManager,
+    endpoints: &[DownloadEndpoint],
+    tag: &str,
+    filename: &str,
+    expected: &str,
+    pending: &Path,
+    job_id: u64,
+    cancel_flag: &AtomicBool,
+    override_client: Option<&Client>,
+) -> Result<Option<u64>, String> {
+    let mut last_err = "安装包下载失败，请检查网络后重试".to_string();
+
+    for endpoint in endpoints {
+        if cancel_flag.load(Ordering::Relaxed) {
+            let _ = fs::remove_file(pending);
+            manager.set_cancelled(job_id);
+            return Ok(None);
+        }
+
+        let owned_client;
+        let client = match override_client {
+            Some(c) => c,
+            None => match installer_client_for(endpoint.channel) {
+                Ok(c) => {
+                    owned_client = c;
+                    &owned_client
+                }
+                Err(_) => {
+                    last_err = "无法建立下载连接".into();
+                    continue;
+                }
+            },
+        };
+
+        let url = format!("{}/{tag}/{filename}", endpoint.base_url);
+        let source_name = endpoint.channel.as_str().to_owned();
+
+        for attempt in 0..3_u8 {
+            if cancel_flag.load(Ordering::Relaxed) {
+                let _ = fs::remove_file(pending);
+                manager.set_cancelled(job_id);
+                return Ok(None);
+            }
+            if attempt > 0
+                && sleep_or_cancel(Duration::from_secs(attempt as u64), cancel_flag).await
+            {
+                let _ = fs::remove_file(pending);
+                manager.set_cancelled(job_id);
+                return Ok(None);
+            }
+
+            let mut existing_len = fs::metadata(pending).map(|m| m.len()).unwrap_or(0);
+            if existing_len >= MAX_INSTALLER_BYTES as u64 {
+                let _ = fs::remove_file(pending);
+                existing_len = 0;
+            }
+
+            let mut request = client.get(&url);
+            if existing_len > 0 {
+                request = request.header(
+                    reqwest::header::RANGE,
+                    format!("bytes={existing_len}-"),
+                );
+            }
+
+            let mut response = match request.send().await {
+                Ok(resp) => resp,
+                Err(_) => {
+                    last_err = "安装包下载失败，请检查网络后重试".into();
+                    continue;
+                }
+            };
+
+            let status = response.status();
+            if status == StatusCode::NOT_FOUND {
+                last_err = "安装包暂不可下载".into();
+                break;
+            }
+            if status == StatusCode::RANGE_NOT_SATISFIABLE && existing_len > 0 {
+                let _ = fs::remove_file(pending);
+                last_err = "断点续传偏移无效，已重置重下".into();
+                continue;
+            }
+            if status != StatusCode::OK && status != StatusCode::PARTIAL_CONTENT {
+                last_err = "安装包暂不可下载".into();
+                continue;
+            }
+
+            let (mut file, mut downloaded, total) = if status == StatusCode::PARTIAL_CONTENT
+                && existing_len > 0
+            {
+                let parsed_total = response
+                    .headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| parse_content_range(value, existing_len));
+                let Some(total_len) = parsed_total else {
+                    let _ = fs::remove_file(pending);
+                    last_err = "服务器返回的续传区间无效".into();
+                    continue;
+                };
+                let opened = fs::OpenOptions::new()
+                    .write(true)
+                    .append(true)
+                    .open(pending)
+                    .map_err(|_| "无法续写安装包".to_string())?;
+                (opened, existing_len, Some(total_len))
+            } else {
+                let total_len = response.content_length();
+                if total_len.is_some_and(|size| size > MAX_INSTALLER_BYTES as u64) {
+                    let _ = fs::remove_file(pending);
+                    last_err = "安装包大小异常".into();
+                    break;
+                }
+                let created =
+                    fs::File::create(pending).map_err(|_| "无法写入安装包".to_string())?;
+                (created, 0_u64, total_len)
+            };
+
+            manager.update_if_current(job_id, |progress| {
+                progress.phase = "downloading".into();
+                progress.downloaded = downloaded;
+                progress.total = total;
+                progress.percent = compute_percent(downloaded, total);
+                progress.speed_bps = None;
+                progress.error = None;
+                progress.source = Some(source_name.clone());
+            });
+
+            let mut sample_at = Instant::now();
+            let mut sample_bytes = downloaded;
+            let mut last_emit = Instant::now();
+            let mut current_speed: Option<u64> = None;
+            let mut stream_complete = false;
+
+            loop {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    drop(file);
+                    let _ = fs::remove_file(pending);
+                    manager.set_cancelled(job_id);
+                    return Ok(None);
+                }
+                let chunk = match response.chunk().await {
+                    Ok(Some(chunk)) => chunk,
+                    Ok(None) => {
+                        stream_complete = true;
+                        break;
+                    }
+                    Err(_) => {
+                        let _ = file.flush();
+                        last_err = "安装包下载中断，请重试".into();
+                        break;
+                    }
+                };
+                downloaded = downloaded.saturating_add(chunk.len() as u64);
+                if downloaded > MAX_INSTALLER_BYTES as u64 {
+                    drop(file);
+                    let _ = fs::remove_file(pending);
+                    return Err("安装包大小异常".into());
+                }
+                if file.write_all(&chunk).is_err() {
+                    drop(file);
+                    let _ = fs::remove_file(pending);
+                    return Err("安装包写入失败，请检查磁盘空间".into());
+                }
+
+                let now = Instant::now();
+                if now.duration_since(last_emit) >= Duration::from_millis(150) {
+                    let dt = now.duration_since(sample_at).as_secs_f64();
+                    if dt >= 0.2 {
+                        let delta = downloaded.saturating_sub(sample_bytes);
+                        current_speed = Some((delta as f64 / dt).round() as u64);
+                        if dt >= 2.0 {
+                            sample_at = now;
+                            sample_bytes = downloaded;
+                        }
+                    }
+                    last_emit = now;
+                    let percent = compute_percent(downloaded, total);
+                    manager.update_if_current(job_id, |progress| {
+                        progress.phase = "downloading".into();
+                        progress.downloaded = downloaded;
+                        progress.total = total;
+                        progress.percent = percent;
+                        progress.speed_bps = current_speed;
+                        progress.source = Some(source_name.clone());
+                    });
+                }
+            }
+
+            if !stream_complete {
+                drop(file);
+                continue;
+            }
+            if total.is_some_and(|expected_total| downloaded < expected_total) {
+                let _ = file.flush();
+                drop(file);
+                last_err = "安装包下载未完整，请重试".into();
+                continue;
+            }
+            if file.sync_all().is_err() {
+                drop(file);
+                let _ = fs::remove_file(pending);
+                return Err("安装包保存失败".into());
+            }
+            drop(file);
+
+            if cancel_flag.load(Ordering::Relaxed) {
+                let _ = fs::remove_file(pending);
+                manager.set_cancelled(job_id);
+                return Ok(None);
+            }
+
+            manager.update_if_current(job_id, |progress| {
+                progress.phase = "verifying".into();
+                progress.downloaded = downloaded;
+                progress.total = total.or(Some(downloaded));
+                progress.percent = Some(100.0);
+                progress.speed_bps = None;
+            });
+
+            let check_path = pending.to_path_buf();
+            let actual_hash = tokio::task::spawn_blocking(move || sha256_file(&check_path))
+                .await
+                .map_err(|_| "校验任务异常中断".to_string())??;
+
+            if actual_hash.eq_ignore_ascii_case(expected) {
+                return Ok(Some(downloaded));
+            }
+            // Discard corrupted bytes before trying the next download source.
+            let _ = fs::remove_file(pending);
+            last_err = "安装包 SHA-256 校验失败，请重新下载。".into();
+            break;
+        }
+    }
+
+    Err(last_err)
 }
 
 async fn download_update_job(
@@ -948,7 +1559,9 @@ async fn download_update_job(
         return Err("发布版本已变化，请重新检查更新。".into());
     }
     let filename = installer_name(version);
-    let expected = signed_digest(&tag, &filename).await?;
+    let mirror_dataset = manager.mirror_dataset();
+    let endpoints = build_download_endpoints(mirror_dataset.as_deref());
+    let expected = signed_digest_from_endpoints(&endpoints, &tag, &filename, None).await?;
     if release
         .sha256
         .as_deref()
@@ -997,125 +1610,25 @@ async fn download_update_job(
         let _ = fs::remove_file(&target_path);
     }
 
-    if cancel_flag.load(Ordering::Relaxed) {
-        manager.set_cancelled(job_id);
+    let part_name = format!("installer-{}.part", &expected[..12]);
+    let pending = tag_dir.join(&part_name);
+    remove_stale_partial_downloads(&tag_dir, Some(&part_name));
+
+    let Some(downloaded) = download_installer_from_endpoints(
+        &manager,
+        &endpoints,
+        &tag,
+        &filename,
+        &expected,
+        &pending,
+        job_id,
+        &cancel_flag,
+        None,
+    )
+    .await?
+    else {
         return Ok(());
-    }
-
-    let client = installer_client().map_err(|_| "无法建立下载连接")?;
-    let mut response = client
-        .get(format!("{DOWNLOADS}/{tag}/{filename}"))
-        .send()
-        .await
-        .map_err(|_| "安装包下载失败，请检查网络后重试")?
-        .error_for_status()
-        .map_err(|_| "安装包暂不可下载")?;
-
-    let total = response.content_length();
-    if total.is_some_and(|size| size > MAX_INSTALLER_BYTES as u64) {
-        return Err("安装包大小异常".into());
-    }
-
-    let pending = tag_dir.join(format!("installer-{job_id}.part"));
-    remove_stale_partial_downloads(&tag_dir);
-    let mut file = fs::File::create(&pending).map_err(|_| "无法写入安装包")?;
-    let mut digest = Sha256::new();
-    let mut downloaded: u64 = 0;
-
-    manager.update_if_current(job_id, |progress| {
-        progress.phase = "downloading".into();
-        progress.downloaded = 0;
-        progress.total = total;
-        progress.percent = compute_percent(0, total);
-        progress.speed_bps = None;
-        progress.error = None;
-    });
-
-    let mut sample_at = Instant::now();
-    let mut sample_bytes: u64 = 0;
-    let mut last_emit = Instant::now();
-    let mut current_speed: Option<u64> = None;
-
-    loop {
-        if cancel_flag.load(Ordering::Relaxed) {
-            drop(file);
-            let _ = fs::remove_file(&pending);
-            manager.set_cancelled(job_id);
-            return Ok(());
-        }
-        let next = response.chunk().await;
-        let chunk = match next {
-            Ok(Some(chunk)) => chunk,
-            Ok(None) => break,
-            Err(_) => {
-                drop(file);
-                let _ = fs::remove_file(&pending);
-                return Err("安装包下载中断，请重试".into());
-            }
-        };
-        downloaded = downloaded.saturating_add(chunk.len() as u64);
-        if downloaded > MAX_INSTALLER_BYTES as u64 {
-            drop(file);
-            let _ = fs::remove_file(&pending);
-            return Err("安装包大小异常".into());
-        }
-        digest.update(&chunk);
-        if file.write_all(&chunk).is_err() {
-            drop(file);
-            let _ = fs::remove_file(&pending);
-            return Err("安装包写入失败，请检查磁盘空间".into());
-        }
-
-        let now = Instant::now();
-        if now.duration_since(last_emit) >= Duration::from_millis(150) {
-            let dt = now.duration_since(sample_at).as_secs_f64();
-            if dt >= 0.2 {
-                let delta = downloaded.saturating_sub(sample_bytes);
-                current_speed = Some((delta as f64 / dt).round() as u64);
-                if dt >= 2.0 {
-                    sample_at = now;
-                    sample_bytes = downloaded;
-                }
-            }
-            last_emit = now;
-            let percent = compute_percent(downloaded, total);
-            manager.update_if_current(job_id, |progress| {
-                progress.phase = "downloading".into();
-                progress.downloaded = downloaded;
-                progress.total = total;
-                progress.percent = percent;
-                progress.speed_bps = current_speed;
-            });
-        }
-    }
-
-    if cancel_flag.load(Ordering::Relaxed) {
-        drop(file);
-        let _ = fs::remove_file(&pending);
-        manager.set_cancelled(job_id);
-        return Ok(());
-    }
-
-    manager.update_if_current(job_id, |progress| {
-        progress.phase = "verifying".into();
-        progress.downloaded = downloaded;
-        progress.total = total.or(Some(downloaded));
-        progress.percent = Some(100.0);
-        progress.speed_bps = None;
-    });
-
-    if file.sync_all().is_err() {
-        drop(file);
-        let _ = fs::remove_file(&pending);
-        return Err("安装包保存失败".into());
-    }
-    drop(file);
-
-    let actual_hash = format!("{:x}", digest.finalize());
-    if !actual_hash.eq_ignore_ascii_case(&expected) {
-        let _ = fs::remove_file(&pending);
-        return Err("安装包 SHA-256 校验失败，请重新下载。".into());
-    }
+    };
 
     if let Err(err) = rename_with_retry(&pending, &target_path) {
         let _ = fs::remove_file(&pending);
@@ -1135,20 +1648,39 @@ async fn download_update_job(
 
 #[tauri::command]
 pub async fn desktop_check_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
-    let client = Client::builder()
-        .timeout(Duration::from_secs(8))
+    let github_client = Client::builder()
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("PersonaRadar Desktop")
         .build()
         .map_err(|_| "无法建立更新查询连接")?;
-    lookup_update(
-        &client,
+    let meta_client =
+        metadata_client(Duration::from_secs(6)).map_err(|_| "无法建立镜像更新查询连接")?;
+
+    let manager = app.state::<UpdateManager>();
+    let mut mirror_urls: Vec<(&'static str, String)> = Vec::with_capacity(2);
+    if let Some(ds) = manager
+        .mirror_dataset()
+        .filter(|value| valid_dataset_id(value))
+        .or_else(|| configured_modelscope_dataset().map(str::to_owned))
+    {
+        mirror_urls.push(("modelscope", modelscope_latest_url(&ds)));
+    }
+    mirror_urls.push(("pages", PAGES_LATEST_URL.to_owned()));
+
+    let (info, discovered_dataset) = lookup_update_with_mirrors(
+        &meta_client,
+        &github_client,
         app.package_info().version.to_string(),
+        &mirror_urls,
         RELEASES,
         RELEASE_PAGE,
         &API_PAUSE_UNTIL,
     )
-    .await
+    .await?;
+    manager.set_mirror_dataset(discovered_dataset);
+    Ok(info)
 }
 
 fn ensure_update_window(window: &tauri::WebviewWindow) -> Result<(), String> {
@@ -1164,6 +1696,13 @@ pub fn desktop_open_release_page(window: tauri::WebviewWindow) -> Result<(), Str
     ensure_update_window(&window)?;
     tauri_plugin_opener::open_url(RELEASE_PAGE, None::<&str>)
         .map_err(|_| "无法打开 GitHub 发布页".into())
+}
+
+#[tauri::command]
+pub fn desktop_open_website(window: tauri::WebviewWindow) -> Result<(), String> {
+    ensure_update_window(&window)?;
+    tauri_plugin_opener::open_url(WEBSITE_URL, None::<&str>)
+        .map_err(|_| "无法打开 PersonaRadar 官网".into())
 }
 
 #[tauri::command]
@@ -1222,6 +1761,7 @@ pub async fn desktop_start_update(
             speed_bps: None,
             installer_path: None,
             error: None,
+            source: None,
         };
         guard.progress = initial.clone();
         (job_id, flag, initial)
@@ -1715,5 +2255,267 @@ e656ca0ee70ba2a9394d4b06ee39fdc7e887a9e72e3b7b6913d74f112c38b109\n";
             fetch_small_once(&client, &format!("{oversize}/sig"), 16).await,
             Err(FetchSmallError::TooLarge)
         );
+    }
+
+    #[test]
+    fn dataset_id_and_redirect_allowlists_are_strictly_scoped() {
+        assert!(valid_dataset_id("Favio2046/PersonaRadar-Releases"));
+        for bad in [
+            "",
+            "only-one-part",
+            "a/b/c",
+            "../evil/repo",
+            "Favio2046/..",
+            "Favio2046/bad name",
+        ] {
+            assert!(!valid_dataset_id(bad), "should reject {bad}");
+        }
+
+        assert!(asset_redirect_allowed_for(
+            DownloadChannel::ModelScope,
+            &Url::parse("https://modelscope.cn/datasets/a/b").unwrap()
+        ));
+        assert!(asset_redirect_allowed_for(
+            DownloadChannel::ModelScope,
+            &Url::parse("https://cdn-lfs-cn-1.modelscope.cn/file").unwrap()
+        ));
+        assert!(!asset_redirect_allowed_for(
+            DownloadChannel::ModelScope,
+            &Url::parse("https://evil-modelscope.cn/file").unwrap()
+        ));
+        assert!(!asset_redirect_allowed_for(
+            DownloadChannel::ModelScope,
+            &Url::parse("https://github.com/Favio8/personaradar").unwrap()
+        ));
+        assert!(!asset_redirect_allowed_for(
+            DownloadChannel::GitHub,
+            &Url::parse("https://cdn-lfs-cn-1.modelscope.cn/file").unwrap()
+        ));
+        assert!(metadata_redirect_allowed(
+            &Url::parse("https://favio8.github.io/personaradar/latest.json").unwrap()
+        ));
+        assert!(!metadata_redirect_allowed(
+            &Url::parse("http://favio8.github.io/personaradar/latest.json").unwrap()
+        ));
+    }
+
+    #[test]
+    fn content_range_parser_enforces_exact_offset_and_bounds() {
+        assert_eq!(parse_content_range("bytes 5-9/10", 5), Some(10));
+        assert_eq!(parse_content_range("bytes 0-0/1", 0), Some(1));
+        assert_eq!(parse_content_range("bytes 4-9/10", 5), None);
+        assert_eq!(parse_content_range("bytes 5-9/*", 5), None);
+        assert_eq!(parse_content_range("bytes 9-5/10", 9), None);
+        assert_eq!(parse_content_range("bytes 5-10/10", 5), None);
+        assert_eq!(parse_content_range("bytes */10", 0), None);
+    }
+
+    #[test]
+    fn pick_newer_update_prevents_stale_mirror_downgrade() {
+        let mirror_old = UpdateInfo {
+            status: "current",
+            current_version: "0.2.52".into(),
+            latest_version: Some("0.2.52".into()),
+            tag: None,
+            notes: None,
+            sha256: None,
+            source: Some("modelscope"),
+        };
+        let github_new = UpdateInfo {
+            status: "available",
+            current_version: "0.2.52".into(),
+            latest_version: Some("0.2.53".into()),
+            tag: Some("v0.2.53".into()),
+            notes: Some("new release".into()),
+            sha256: Some("a".repeat(64)),
+            source: Some("github"),
+        };
+        let picked = pick_newer_update(mirror_old, Some(github_new));
+        assert_eq!(picked.latest_version.as_deref(), Some("0.2.53"));
+        assert_eq!(picked.source, Some("github"));
+    }
+
+    #[tokio::test]
+    async fn signed_digest_falls_back_from_missing_mirror_to_github() {
+        use crate::services::tests::serve;
+        let mirror = serve(
+            "GET /v0.0.1/SHA256SUMS.txt",
+            "404 Not Found",
+            "",
+            "",
+        )
+        .await;
+        let manifest_body = format!(
+            "{}  PersonaRadar-0.0.1-Windows-x64-Setup.exe\n",
+            "a".repeat(64)
+        );
+        let sig_body = "0341a664b277e3d9be5171b9e21986d6d3fd507933ecc406133a38544a75dbf7\
+e656ca0ee70ba2a9394d4b06ee39fdc7e887a9e72e3b7b6913d74f112c38b109\n";
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let m_body = manifest_body.clone();
+        let s_body = sig_body.to_owned();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            for _ in 0..2 {
+                let (mut stream, _) = socket.accept().await.unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut req_line = String::new();
+                reader.read_line(&mut req_line).await.unwrap();
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap() > 0 && line != "\r\n" {
+                    line.clear();
+                }
+                let body = if req_line.contains(".sig") {
+                    &s_body
+                } else {
+                    &m_body
+                };
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let endpoints = vec![
+            DownloadEndpoint {
+                channel: DownloadChannel::ModelScope,
+                base_url: mirror,
+            },
+            DownloadEndpoint {
+                channel: DownloadChannel::GitHub,
+                base_url: format!("http://{addr}"),
+            },
+        ];
+        let digest = signed_digest_from_endpoints(
+            &endpoints,
+            "v0.0.1",
+            "PersonaRadar-0.0.1-Windows-x64-Setup.exe",
+            Some(&client),
+        )
+        .await
+        .unwrap();
+        assert_eq!(digest, "a".repeat(64));
+    }
+
+    #[tokio::test]
+    async fn download_installer_resumes_partial_file_and_falls_back_from_mirror_404() {
+        use crate::services::tests::serve;
+        let full_payload = b"hello-resumed!";
+        let expected = format!("{:x}", Sha256::digest(full_payload));
+
+        let mirror = serve("GET /v0.2.53/setup.exe", "404 Not Found", "", "").await;
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            let (mut stream, _) = socket.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut headers = String::new();
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap() > 0 && line != "\r\n" {
+                headers.push_str(&line);
+                line.clear();
+            }
+            assert!(
+                headers.to_ascii_lowercase().contains("range: bytes=6-"),
+                "expected Range resume header, got: {headers}"
+            );
+            let tail = &full_payload[6..];
+            let reply = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 6-13/14\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                tail.len()
+            );
+            stream.write_all(reply.as_bytes()).await.unwrap();
+            stream.write_all(tail).await.unwrap();
+        });
+
+        let dir = std::env::temp_dir().join(format!("pr-resume-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let pending = dir.join("installer.part");
+        fs::write(&pending, &full_payload[..6]).unwrap();
+
+        let manager = UpdateManager::default();
+        {
+            let mut guard = manager.state.lock().unwrap();
+            guard.run_id = 1;
+        }
+        let cancel = AtomicBool::new(false);
+        let client = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let endpoints = vec![
+            DownloadEndpoint {
+                channel: DownloadChannel::ModelScope,
+                base_url: mirror,
+            },
+            DownloadEndpoint {
+                channel: DownloadChannel::GitHub,
+                base_url: format!("http://{addr}"),
+            },
+        ];
+
+        let size = download_installer_from_endpoints(
+            &manager,
+            &endpoints,
+            "v0.2.53",
+            "setup.exe",
+            &expected,
+            &pending,
+            1,
+            &cancel,
+            Some(&client),
+        )
+        .await
+        .unwrap();
+        assert_eq!(size, Some(14));
+        assert_eq!(fs::read(&pending).unwrap(), full_payload);
+        assert_eq!(manager.snapshot().source.as_deref(), Some("github"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn lookup_update_with_mirrors_succeeds_when_github_is_unreachable() {
+        use crate::services::tests::serve;
+        let payload = serde_json::json!({
+            "tag": "v0.2.53",
+            "installer_name": "PersonaRadar-0.2.53-Windows-x64-Setup.exe",
+            "sha256": "b".repeat(64),
+            "notes": "Mirror release notes",
+            "mirror_dataset": "Favio2046/PersonaRadar-Releases"
+        })
+        .to_string();
+        let mirror = serve("GET /latest.json", "200 OK", "", &payload).await;
+        let client = Client::builder()
+            .timeout(Duration::from_secs(2))
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let pause = AtomicU64::new(0);
+        let (info, dataset) = lookup_update_with_mirrors(
+            &client,
+            &client,
+            "0.2.52".into(),
+            &[("modelscope", format!("{mirror}/latest.json"))],
+            "http://127.0.0.1:1/unreachable-api",
+            "http://127.0.0.1:1/unreachable-page",
+            &pause,
+        )
+        .await
+        .unwrap();
+        assert_eq!(info.status, "available");
+        assert_eq!(info.latest_version.as_deref(), Some("0.2.53"));
+        assert_eq!(info.source, Some("modelscope"));
+        assert_eq!(dataset.as_deref(), Some("Favio2046/PersonaRadar-Releases"));
     }
 }

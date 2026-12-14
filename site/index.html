@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PersonaRadar — 越用越懂你课题的本地科研雷达</title>
+  <meta name="description" content="基于 OpenBMB MiniCPM 与 Ollama 的本地优先科研智能体：多模态 PDF 图表取证、三层动态科研画像、Zotero 一键归档与飞书扫码移动端双向反馈。" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'self'; form-action 'none';" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="PersonaRadar">
+        <span class="brand-seal" aria-hidden="true">PR</span>
+        <span class="brand-name">PersonaRadar</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#features" data-i18n="navFeatures">核心能力</a>
+        <a href="#showcase" data-i18n="navShowcase">界面预览</a>
+        <a href="#quickstart" data-i18n="navQuickstart">快速上手</a>
+        <a href="#security" data-i18n="navSecurity">安全校验</a>
+        <a href="https://github.com/Favio8/personaradar" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <button id="lang-toggle" class="lang-btn" type="button" aria-label="Switch language">EN</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow">
+            <span class="dot" aria-hidden="true"></span>
+            <span data-i18n="eyebrow">OpenBMB MiniCPM · 本地优先科研智能体</span>
+          </div>
+          <h1 data-i18n="heroTitle">越用越懂你课题的本地科研雷达</h1>
+          <p class="hero-lead" data-i18n="heroLead">
+            专为科研人员打造的 Windows 桌面工作台。以本地 MiniCPM 文本与视觉模型驱动多源检索、PDF 表格交叉取证与 5 段式中文精读笔记，并无缝联动 Zotero 归档与飞书扫码手机推送。
+          </p>
+          <div class="hero-meta">
+            <span class="pill" data-i18n="pillWin">Windows 10 / 11 x64 开箱即用</span>
+            <span class="pill" data-i18n="pillLocal">内置数据库与 Ollama 运行时</span>
+            <span class="pill" data-i18n="pillLicense">Apache-2.0 开源</span>
+          </div>
+        </div>
+
+        <aside class="download-card" aria-labelledby="download-heading">
+          <div class="download-card-top">
+            <div>
+              <p class="card-kicker" data-i18n="latestLabel">最新正式版</p>
+              <h2 id="download-heading" class="version-title">
+                <span id="release-version">v0.2.52</span>
+                <span id="release-size" class="version-size"></span>
+              </h2>
+            </div>
+            <span id="mirror-badge" class="status-badge status-badge-muted" data-i18n="loadingMirror">正在读取镜像状态…</span>
+          </div>
+
+          <p id="release-date" class="release-date"></p>
+
+          <div class="download-actions">
+            <a id="btn-mirror" class="btn btn-primary is-hidden" href="https://github.com/Favio8/personaradar/releases/latest" rel="noopener noreferrer">
+              <span data-i18n="btnMirror">国内高速下载（魔搭镜像）</span>
+            </a>
+            <a id="btn-github" class="btn btn-primary" href="https://github.com/Favio8/personaradar/releases/latest" rel="noopener noreferrer">
+              <span data-i18n="btnGithub">GitHub Releases 下载</span>
+            </a>
+          </div>
+
+          <p class="upgrade-hint" data-i18n="upgradeHint">
+            支持应用内检查更新与覆盖升级，自动保留全部科研画像、论文库与本地模型。国内用户下载与更新均自动校验 Ed25519 签名与 SHA-256。
+          </p>
+
+          <div class="checksum-box">
+            <div class="checksum-head">
+              <span data-i18n="checksumLabel">安装包 SHA-256</span>
+              <div class="checksum-links">
+                <a id="link-manifest" href="https://github.com/Favio8/personaradar/releases/latest" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a>
+                <a id="link-sig" href="https://github.com/Favio8/personaradar/releases/latest" target="_blank" rel="noopener noreferrer">.sig</a>
+                <button id="btn-copy-sha" class="copy-btn" type="button" data-i18n="copyBtn">复制</button>
+              </div>
+            </div>
+            <code id="release-sha" class="sha-code">加载中…</code>
+          </div>
+
+          <details id="notes-details" class="notes-details">
+            <summary data-i18n="notesSummary">查看本版本更新说明</summary>
+            <div id="release-notes" class="notes-body"></div>
+          </details>
+        </aside>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker" data-i18n="featKicker">核心能力</p>
+          <h2 data-i18n="featTitle">把检索、取证、精读、归档与移动端提醒串成一条闭环</h2>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card">
+            <h3 data-i18n="f1Title">端侧 MiniCPM 双模型引擎</h3>
+            <p data-i18n="f1Body">默认采用 MiniCPM5-2B 文本规划与 MiniCPM-V 4.7 1B 视觉核查，通过本地 Ollama 离线推理，研究画像与笔记数据留在你的本机。</p>
+          </article>
+          <article class="feature-card">
+            <h3 data-i18n="f2Title">多模态 PDF 表格交叉取证</h3>
+            <p data-i18n="f2Body">自动裁剪公开论文关键表格并成对盲读本文方法与基线，对照 PDF 文字层做严格数值与极性核验，一键定位原文页码，拒绝幻觉数字。</p>
+          </article>
+          <article class="feature-card">
+            <h3 data-i18n="f3Title">三层动态科研画像</h3>
+            <p data-i18n="f3Body">区分已确认显式方向、从点赞/归档中学习的软偏好与近期临时关注；负反馈不会误伤硬黑名单，画像随你的阅读持续进化。</p>
+          </article>
+          <article class="feature-card">
+            <h3 data-i18n="f4Title">飞书 / Lark 扫码手机直连</h3>
+            <p data-i18n="f4Body">在「设置 → 连接」扫码自动创建并绑定个人机器人，无需手动折腾开放平台。手机端接收精读论文与资讯摘要，点一下「感兴趣」实时同步回本地画像。</p>
+          </article>
+          <article class="feature-card">
+            <h3 data-i18n="f5Title">Zotero 一键归档与纯净笔记</h3>
+            <p data-i18n="f5Body">支持 Zotero 10+ 本地授权写入、Web API 与 WebDAV 原生直传；同步写入 5 段式结构化精读笔记、推荐理由与可校验 PDF 附件，失败可断点续补。</p>
+          </article>
+          <article class="feature-card">
+            <h3 data-i18n="f6Title">独立研究资讯与定时推送</h3>
+            <p data-i18n="f6Body">内置 AIHOT、AI 日报与自定义 RSS / Atom 订阅，本地模型关闭时仍可刷新阅读；支持每日汇总、实时提醒与飞书移动端独立开关。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="showcase" class="section section-tinted">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker" data-i18n="showKicker">界面预览</p>
+          <h2 data-i18n="showTitle">每一条精读推荐，都经得起回到 PDF 原文核对</h2>
+        </div>
+        <div class="showcase-grid">
+          <figure class="shot-card">
+            <img src="./assets/workbench-feed.png" alt="PersonaRadar 论文推送与首屏 MiniCPM 取证条" loading="lazy" />
+            <figcaption>
+              <strong data-i18n="shot1Title">论文推送与首屏取证条</strong>
+              <span data-i18n="shot1Desc">展示模型决策链、Table 2 交叉核验读数、PDF 表格缩略图与 Zotero 归档回执。</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="./assets/multimodal-evidence-audit.png" alt="PersonaRadar 多模态取证核验抽屉" loading="lazy" />
+            <figcaption>
+              <strong data-i18n="shot2Title">多模态取证核验工作台</strong>
+              <span data-i18n="shot2Desc">左侧支持 PDF 表格特写与整页原貌切换，右侧对照结构化核验读数与完整 Agent 轨迹。</span>
+            </figcaption>
+          </figure>
+          <figure class="shot-card shot-wide">
+            <img src="./assets/agent-planning.png" alt="PersonaRadar 自主多源检索规划与补查轨迹" loading="lazy" />
+            <figcaption>
+              <strong data-i18n="shot3Title">自主规划与空命中补查</strong>
+              <span data-i18n="shot3Desc">MiniCPM 按研究目标自动选源（arXiv / Semantic Scholar / OpenAlex / PubMed / Crossref），首轮未命中时自主发起补查并留痕。</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart" class="section">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-kicker" data-i18n="qsKicker">3 步开始使用</p>
+          <h2 data-i18n="qsTitle">下载即用，无需配置 Python、Docker 或数据库</h2>
+        </div>
+        <ol class="steps-grid">
+          <li class="step-card">
+            <span class="step-num">01</span>
+            <h3 data-i18n="s1Title">安装 Windows 桌面版</h3>
+            <p data-i18n="s1Body">运行上方下载的安装包（约 190 MB），程序自动安装到当前用户目录，内置 PostgreSQL、Redis、任务队列与 Ollama 引擎。</p>
+          </li>
+          <li class="step-card">
+            <span class="step-num">02</span>
+            <h3 data-i18n="s2Title">准备 MiniCPM 模型</h3>
+            <p data-i18n="s2Body">打开 PersonaRadar 后可自动复用本机已有 Ollama 模型，缺失时点击「下载官方模型」一键拉取 MiniCPM5-2B 与 MiniCPM-V 4.7 1B。</p>
+          </li>
+          <li class="step-card">
+            <span class="step-num">03</span>
+            <h3 data-i18n="s3Title">扫码连飞书 &amp; 开始扫描</h3>
+            <p data-i18n="s3Body">确认你的科研方向后即可开始扫描；在「设置 → 连接」可扫码绑定飞书接收手机卡片推送，或一键授权 Zotero 自动归档。</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="security" class="section section-tinted">
+      <div class="container security-box">
+        <div>
+          <p class="section-kicker" data-i18n="secKicker">零信任加速与完整性保障</p>
+          <h2 data-i18n="secTitle">高速国内镜像，同样坚持离线 Ed25519 密码学验签</h2>
+          <p class="sec-desc" data-i18n="secDesc">
+            国内加速下载由魔搭社区（ModelScope）公开仓库承载，由 GitHub Actions 在构建并完成覆盖升级烟测后自动同步。桌面更新器内置离线 Ed25519 公钥，下载前后强制核验签名清单、安装包 SHA-256 及只读文件句柄锁——任何未经签名的篡改都将被直接拦截。
+          </p>
+          <div class="sec-links">
+            <a id="link-modelscope-repo" href="https://modelscope.cn/datasets/Favio2046/PersonaRadar-Releases" target="_blank" rel="noopener noreferrer" data-i18n="secMsLink">查看魔搭镜像仓库</a>
+            <a href="https://github.com/Favio8/personaradar/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" data-i18n="secChangelog">完整更新日志</a>
+            <a href="https://github.com/Favio8/personaradar/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer" data-i18n="secPolicy">安全与隐私边界</a>
+          </div>
+        </div>
+        <div class="verify-cmd-card">
+          <div class="verify-cmd-head">
+            <span data-i18n="verifyCmdTitle">手动核对安装包摘要（PowerShell）</span>
+            <button id="btn-copy-cmd" class="copy-btn" type="button" data-i18n="copyBtn">复制</button>
+          </div>
+          <pre><code id="verify-cmd">Get-FileHash .\PersonaRadar-0.2.52-Windows-x64-Setup.exe -Algorithm SHA256</code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>PersonaRadar · Apache License 2.0</span>
+      <div class="footer-links">
+        <a href="https://github.com/Favio8/personaradar" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/Favio8/personaradar/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/Favio8/personaradar/blob/main/desktop/distribution/README.zh.md" target="_blank" rel="noopener noreferrer" data-i18n="footerGuide">桌面使用指南</a>
+        <a href="https://github.com/Favio8/personaradar/blob/main/docs/reliability-review.zh.md" target="_blank" rel="noopener noreferrer" data-i18n="footerAudit">可靠性复核</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

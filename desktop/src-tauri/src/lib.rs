@@ -118,6 +118,7 @@ pub fn run() -> tauri::Result<()> {
             tray_panel::desktop_tray_action,
             updates::desktop_check_update,
             updates::desktop_open_release_page,
+            updates::desktop_open_website,
             updates::desktop_open_update,
             updates::desktop_update_status,
             updates::desktop_start_update,

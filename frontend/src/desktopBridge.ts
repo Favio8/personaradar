@@ -77,6 +77,7 @@ export interface DesktopUpdate {
   tag: string | null
   notes: string | null
   sha256: string | null
+  source?: string | null
 }
 
 export type DesktopUpdatePhase =
@@ -99,6 +100,7 @@ export interface DesktopUpdateProgress {
   speed_bps: number | null
   installer_path: string | null
   error: string | null
+  source?: string | null
 }
 
 async function invokeDesktop<T>(operation: string, args?: Record<string, unknown>): Promise<T> {
@@ -141,6 +143,10 @@ export function revealDesktopUpdate() {
 
 export function openReleasePage() {
   return invokeDesktop<void>('desktop_open_release_page')
+}
+
+export function openWebsitePage() {
+  return invokeDesktop<void>('desktop_open_website')
 }
 
 export function desktopAutostart(enabled?: boolean) {

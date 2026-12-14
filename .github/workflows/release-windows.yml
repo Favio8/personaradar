@@ -110,6 +110,8 @@ jobs:
 
       - name: Build Windows installer
         shell: pwsh
+        env:
+          PERSONARADAR_MODELSCOPE_DATASET: ${{ vars.MODELSCOPE_DATASET_ID }}
         run: |
           python desktop/distribution/package_windows.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -211,3 +213,35 @@ jobs:
             throw "Release $tag already exists. Refusing to overwrite published release assets."
           }
           gh release create $tag $exe $sums $sig --title "PersonaRadar $version" --notes-file $notesFile --latest
+
+      - name: Install ModelScope mirror dependency
+        if: ${{ vars.MODELSCOPE_DATASET_ID != '' }}
+        run: python -m pip install --disable-pip-version-check --quiet "modelscope==1.40.3"
+
+      - name: Sync signed release to ModelScope mirror
+        if: ${{ vars.MODELSCOPE_DATASET_ID != '' }}
+        continue-on-error: true
+        shell: pwsh
+        env:
+          MODELSCOPE_TOKEN: ${{ secrets.MODELSCOPE_TOKEN }}
+          MODELSCOPE_DATASET_ID: ${{ vars.MODELSCOPE_DATASET_ID }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if (-not $env:MODELSCOPE_TOKEN) {
+            Write-Warning "MODELSCOPE_TOKEN secret is not set; skipping ModelScope mirror sync."
+            exit 0
+          }
+          $version = (Get-Content desktop/distribution/tauri.release.json -Raw | ConvertFrom-Json).version
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } elseif ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v$version" }
+          $exe = "dist/windows/PersonaRadar-$version-Windows-x64-Setup.exe"
+          $sums = "dist/windows/SHA256SUMS.txt"
+          $sig = "$sums.sig"
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          python -X utf8 desktop/distribution/sync_modelscope.py `
+            --dataset $env:MODELSCOPE_DATASET_ID `
+            --tag $tag `
+            --installer $exe `
+            --manifest $sums `
+            --signature $sig `
+            --notes-file $notesFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

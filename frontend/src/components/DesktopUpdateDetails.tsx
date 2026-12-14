@@ -6,6 +6,7 @@ import {
   getDesktopUpdateStatus,
   installDesktopUpdate,
   openReleasePage,
+  openWebsitePage,
   revealDesktopUpdate,
   startDesktopUpdate,
   type DesktopUpdateProgress,
@@ -17,12 +18,18 @@ import './DesktopUpdateDetails.css'
 
 const ACTIVE_PHASES = new Set(['preparing', 'downloading', 'verifying', 'installing'])
 
+function sourceSuffix(source?: string | null): string {
+  if (source === 'modelscope') return '（国内加速镜像）'
+  if (source === 'github') return '（GitHub）'
+  return ''
+}
+
 function phaseLabel(progress: DesktopUpdateProgress): string {
   switch (progress.phase) {
     case 'preparing':
-      return '正在连接并准备下载…'
+      return '正在连接并校验发布签名…'
     case 'downloading':
-      return '正在下载安装包…'
+      return `正在下载安装包${sourceSuffix(progress.source)}…`
     case 'verifying':
       return '正在校验 SHA-256 完整性…'
     case 'installing':
@@ -70,6 +77,7 @@ export default function DesktopUpdateDetails() {
   })
   const revealFile = useMutation({ mutationFn: revealDesktopUpdate })
   const releasePage = useMutation({ mutationFn: openReleasePage })
+  const websitePage = useMutation({ mutationFn: openWebsitePage })
 
   const release = check.data
   const progress = progressQuery.data
@@ -97,7 +105,8 @@ export default function DesktopUpdateDetails() {
     {check.error && <Alert type="warning" showIcon title={check.error.message}
       action={<Space wrap>
         <Button size="small" loading={check.isFetching} onClick={() => void check.refetch()}>重试</Button>
-        <Button size="small" onClick={() => releasePage.mutate()}>打开发布页</Button>
+        <Button size="small" onClick={() => websitePage.mutate()}>官网下载</Button>
+        <Button size="small" onClick={() => releasePage.mutate()}>GitHub 发布页</Button>
       </Space>} />}
     {release && <>
       <div className="desktop-update-version-row">
@@ -163,6 +172,7 @@ export default function DesktopUpdateDetails() {
             >
               {phase === 'error' || phase === 'cancelled' ? '重新下载更新' : '立即下载更新'}
             </Button>
+            <Button onClick={() => websitePage.mutate()}>官网下载</Button>
             <Button onClick={() => releasePage.mutate()}>GitHub 发布页</Button>
           </>}
 
@@ -174,6 +184,7 @@ export default function DesktopUpdateDetails() {
             >
               取消下载
             </Button>
+            <Button onClick={() => websitePage.mutate()}>官网下载</Button>
             <Button onClick={() => releasePage.mutate()}>GitHub 发布页</Button>
           </>}
 
@@ -198,5 +209,6 @@ export default function DesktopUpdateDetails() {
     {installNow.error && <Alert type="error" showIcon title={installNow.error.message} />}
     {revealFile.error && <Alert type="error" showIcon title={revealFile.error.message} />}
     {releasePage.error && <Alert type="error" showIcon title={releasePage.error.message} />}
+    {websitePage.error && <Alert type="error" showIcon title={websitePage.error.message} />}
   </div>
 }
