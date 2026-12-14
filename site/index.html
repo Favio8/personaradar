@@ -3,323 +3,151 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>PersonaRadar — 让每一条论文推荐，都经得起回到原文核对</title>
-  <meta name="description" content="基于 OpenBMB MiniCPM 与 Ollama 的本地优先科研雷达：多模态 PDF 表格交叉取证、三层动态科研画像、Zotero 无损归档与飞书扫码移动端反馈闭环。" />
+  <title>PersonaRadar — 越用越懂你课题的本地科研雷达</title>
+  <meta name="description" content="基于 MiniCPM 的本地科研雷达：原文表格取证、动态科研画像、飞书扫码手机反馈与 Zotero 无损归档。" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'self'; form-action 'none';" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div class="page-frame">
-    <div class="masthead mono">
-      <div class="container masthead-inner">
-        <span id="masthead-edition">MONOGRAPH NO. 0253 · OPENBMB MINICPM EDITION</span>
-        <div class="masthead-right">
-          <span data-i18n="mastLocal">LOCAL-FIRST ARCHIVE</span>
-          <span class="sep" aria-hidden="true">·</span>
-          <span>APACHE-2.0</span>
-          <span class="sep" aria-hidden="true">·</span>
-          <span id="masthead-date">2026-12-14</span>
+  <header class="site-header">
+    <div class="container nav-bar">
+      <a class="wordmark" href="#top" aria-label="PersonaRadar">
+        <span class="chop serif" data-i18n="chopText">精读</span>
+        <span class="wordmark-title serif">PersonaRadar</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#showcase" data-i18n="navShowcase">界面演示</a>
+        <a href="#features" data-i18n="navFeatures">核心能力</a>
+        <a href="https://github.com/Favio8/personaradar" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <button id="lang-toggle" class="lang-btn mono" type="button" aria-label="Switch language">EN</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container hero-inner">
+        <p class="eyebrow mono" data-i18n="eyebrow">LOCAL-FIRST RESEARCH AGENT · MINICPM</p>
+        <h1 class="serif" data-i18n-html="heroTitle">让每一条论文推荐，<br />都经得起<span class="ink-underline">回到原文核对</span>。</h1>
+        <p class="hero-sub" data-i18n="heroSub">
+          运行在你本机的科研雷达。自动检索多源文献、视觉核查 PDF 原表、沉淀 5 段精读笔记，并通过飞书扫码在手机端完成阅读闭环。
+        </p>
+
+        <div class="hero-actions">
+          <a id="btn-download-primary" class="btn-primary" href="https://github.com/Favio8/personaradar/releases/latest" rel="noopener noreferrer">
+            <span data-i18n="btnDownload">下载 Windows 版</span>
+            <span class="btn-arrow" aria-hidden="true">↓</span>
+          </a>
+          <a class="btn-ghost" href="https://github.com/Favio8/personaradar" target="_blank" rel="noopener noreferrer">
+            <span data-i18n="btnGithubRepo">查看源码</span>
+            <span aria-hidden="true">↗</span>
+          </a>
+        </div>
+
+        <p class="hero-meta mono">
+          <span id="meta-version">v0.2.53</span>
+          <span class="dot" aria-hidden="true">·</span>
+          <span data-i18n="metaPlatform">Windows 10 / 11 x64</span>
+          <span class="dot" aria-hidden="true">·</span>
+          <span id="meta-channel" data-i18n="metaChannelMirror">国内高速直连</span>
+          <span class="dot" aria-hidden="true">·</span>
+          <a id="link-github-alt" href="https://github.com/Favio8/personaradar/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="metaGithubAlt">GitHub Releases</a>
+        </p>
+      </div>
+    </section>
+
+    <section id="showcase" class="showcase">
+      <div class="container">
+        <div class="plate-tabs mono" role="tablist" aria-label="Product showcase">
+          <button class="p-tab active" role="tab" aria-selected="true" data-plate="audit" type="button" data-i18n="tabAudit">01 表格取证</button>
+          <button class="p-tab" role="tab" aria-selected="false" data-plate="feed" type="button" data-i18n="tabFeed">02 精读推送</button>
+          <button class="p-tab" role="tab" aria-selected="false" data-plate="plan" type="button" data-i18n="tabPlan">03 自主规划</button>
+        </div>
+
+        <figure class="plate-frame">
+          <button id="plate-zoom-btn" class="plate-img-btn" type="button" aria-label="放大查看界面截图">
+            <img id="plate-img" src="./assets/multimodal-evidence-audit.png" alt="PersonaRadar 多模态取证核验工作台" />
+          </button>
+          <figcaption id="plate-caption" class="plate-caption" data-i18n="capAudit">
+            MiniCPM-V 裁剪盲读论文原表，与 PDF 文字层逐格交叉核验，点击即可回到原文页码。
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="ecosystem">
+      <div class="container ecosystem-inner mono">
+        <span class="eco-label" data-i18n="ecoLabel">WORKS WITH</span>
+        <div class="eco-items">
+          <span>MiniCPM</span>
+          <span>Ollama</span>
+          <span>arXiv</span>
+          <span>Semantic Scholar</span>
+          <span>OpenAlex</span>
+          <span>PubMed</span>
+          <span>Zotero</span>
+          <span data-i18n="ecoFeishu">飞书 / Lark</span>
         </div>
       </div>
-    </div>
+    </section>
 
-    <header class="site-header">
-      <div class="container nav-bar">
-        <a class="wordmark" href="#top" aria-label="PersonaRadar">
-          <span class="chop serif" data-i18n="chopText">精读</span>
-          <span class="wordmark-title serif">PersonaRadar</span>
+    <section id="features" class="features">
+      <div class="container">
+        <div class="features-grid">
+          <article class="feature-item">
+            <span class="f-idx mono">01</span>
+            <h2 class="serif" data-i18n="f1Title">原文表格取证</h2>
+            <p data-i18n="f1Body">视觉盲读 PDF 主结果表并与文字层交叉核对，每一项数据都能直达原文页码。</p>
+          </article>
+          <article class="feature-item">
+            <span class="f-idx mono">02</span>
+            <h2 class="serif" data-i18n="f2Title">三层动态科研画像</h2>
+            <p data-i18n="f2Body">分离显式方向、隐式偏好与临时关注，单次不感兴趣绝不误杀核心课题。</p>
+          </article>
+          <article class="feature-item">
+            <span class="f-idx mono">03</span>
+            <h2 class="serif" data-i18n="f3Title">飞书扫码 · 手机闭环</h2>
+            <p data-i18n="f3Body">扫码自动绑定个人机器人，手机接收论文与资讯卡片，轻点反馈实时回写本地。</p>
+          </article>
+          <article class="feature-item">
+            <span class="f-idx mono">04</span>
+            <h2 class="serif" data-i18n="f4Title">Zotero 与端侧隐私</h2>
+            <p data-i18n="f4Body">一键归档 5 段纯净精读笔记与 PDF 附件；模型、画像与资料全部留在你的本机。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="closing">
+      <div class="container closing-inner">
+        <h2 class="serif" data-i18n="closingTitle">开箱即用的本地科研工作台</h2>
+        <p data-i18n="closingSub">免费开源，无需配置环境，打开即可开始今日精读。</p>
+        <a id="btn-download-bottom" class="btn-primary" href="https://github.com/Favio8/personaradar/releases/latest" rel="noopener noreferrer">
+          <span data-i18n="btnDownload">下载 Windows 版</span>
+          <span class="btn-arrow" aria-hidden="true">↓</span>
         </a>
-        <nav class="site-nav" aria-label="Primary">
-          <a href="#plates" data-i18n="navPlates">取证图版</a>
-          <a href="#ledger" data-i18n="navLedger">科研闭环</a>
-          <a href="#quickstart" data-i18n="navQuickstart">快速上手</a>
-          <a href="#colophon-verify" data-i18n="navVerify">校验与引用</a>
-          <a class="nav-gh mono" href="https://github.com/Favio8/personaradar" target="_blank" rel="noopener noreferrer">GITHUB ↗</a>
-          <button id="lang-toggle" class="lang-btn mono" type="button" aria-label="Switch language">EN</button>
-        </nav>
       </div>
-    </header>
+    </section>
+  </main>
 
-    <main id="top">
-      <section class="spread-wrap">
-        <div class="container spread">
-          <div class="spread-left">
-            <div class="folio-tag mono" data-i18n="folioTag">EVIDENCE-GROUNDED RESEARCH RADAR</div>
-            <h1 class="serif" data-i18n-html="heroTitle">让每一条论文推荐，<br />都经得起<span class="ink-underline">回到原文核对</span>。</h1>
-            <p class="editorial-lead" data-i18n="heroLead">
-              在 AI 摘要泛滥的时代，PersonaRadar 选择回到科研本身：以端侧 MiniCPM 文本与视觉模型盲读论文原表、与 PDF 文字层交叉印证，将经过独立质检的 5 段式中文精读笔记送入 Zotero，并通过飞书扫码在手机端完成阅读与画像反馈闭环。
-            </p>
-            <div class="marginalia">
-              <div class="margin-note">
-                <b class="mono" data-i18n="m1Head">[1] 双模型端侧取证</b>
-                <p data-i18n="m1Body">MiniCPM5-2B 规划检索 + MiniCPM-V 4.7 1B 视觉盲读表格原图，画像、PDF 与笔记全部留在本机。</p>
-              </div>
-              <div class="margin-note">
-                <b class="mono" data-i18n="m2Head">[2] 飞书扫码即连</b>
-                <p data-i18n="m2Body">无需手动配置开放平台，扫码自动绑定个人机器人；手机点击「感兴趣」实时回写三层科研画像。</p>
-              </div>
-            </div>
-          </div>
-
-          <aside class="dossier" aria-labelledby="dossier-heading">
-            <div class="dossier-head">
-              <div>
-                <p class="dossier-kicker mono" data-i18n="dossierKicker">SPECIMEN RELEASE</p>
-                <h2 id="dossier-heading" class="dossier-ver serif">
-                  <span id="release-version">v0.2.53</span>
-                </h2>
-              </div>
-              <span id="mirror-stamp" class="stamp-box mono" data-i18n="stampVerified">ED25519 VERIFIED</span>
-            </div>
-
-            <ul class="spec-list">
-              <li>
-                <span data-i18n="specPlatform">分发平台</span>
-                <strong>Windows 10 / 11 x64</strong>
-              </li>
-              <li>
-                <span data-i18n="specSize">安装包体积</span>
-                <strong id="release-size" class="mono">190.8 MB</strong>
-              </li>
-              <li>
-                <span data-i18n="specMirror">国内加速源</span>
-                <strong id="mirror-status-text" class="text-ok" data-i18n="mirrorLoading">正在核验镜像…</strong>
-              </li>
-              <li>
-                <span data-i18n="specRuntime">内置运行时</span>
-                <strong>PG 16 · Redis · Ollama</strong>
-              </li>
-            </ul>
-
-            <div class="dl-stack">
-              <a id="btn-mirror" class="btn-ink is-hidden" href="https://github.com/Favio8/personaradar/releases/latest" rel="noopener noreferrer">
-                <span data-i18n="btnMirror">国内高速下载（魔搭镜像）</span>
-                <em class="mono">CN-CDN ↓</em>
-              </a>
-              <a id="btn-github" class="btn-ink" href="https://github.com/Favio8/personaradar/releases/latest" rel="noopener noreferrer">
-                <span data-i18n="btnGithub">GitHub Releases 官方源</span>
-                <em class="mono">DIRECT ↓</em>
-              </a>
-            </div>
-
-            <p class="upgrade-note" data-i18n="upgradeHint">
-              支持应用内检查更新（自动遵循 Windows 系统代理与断点续传）及覆盖升级，完整保留科研画像、论文库与本地模型。
-            </p>
-
-            <div class="dossier-sha">
-              <div class="dossier-sha-head mono">
-                <span>SHA-256</span>
-                <div class="sha-actions">
-                  <a id="link-manifest" href="https://github.com/Favio8/personaradar/releases/latest" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a>
-                  <a id="link-sig" href="https://github.com/Favio8/personaradar/releases/latest" target="_blank" rel="noopener noreferrer">.sig</a>
-                  <button id="btn-copy-sha" class="rule-copy-btn mono" type="button" data-i18n="copyBtn">复制</button>
-                </div>
-              </div>
-              <code id="release-sha" class="mono sha-code">加载中…</code>
-            </div>
-
-            <details class="notes-details">
-              <summary data-i18n="notesSummary">查阅本版本更新说明</summary>
-              <div id="release-notes" class="notes-body"></div>
-            </details>
-          </aside>
-        </div>
-      </section>
-
-      <section id="plates" class="plate-wrap">
-        <div class="container plate-inner">
-          <div class="plate-header">
-            <div>
-              <p class="section-folio mono" data-i18n="plateFolio">CURATED SPECIMEN PLATES</p>
-              <h2 class="serif" id="plate-title" data-i18n="plateTitle">Plate I — 真实多模态取证图版</h2>
-            </div>
-            <div class="plate-tabs mono" role="tablist" aria-label="Specimen plates">
-              <button class="p-tab active" role="tab" aria-selected="true" data-plate="audit" type="button" data-i18n="tabAudit">FIG.01 表格取证抽屉</button>
-              <button class="p-tab" role="tab" aria-selected="false" data-plate="feed" type="button" data-i18n="tabFeed">FIG.02 精读推送页</button>
-              <button class="p-tab" role="tab" aria-selected="false" data-plate="plan" type="button" data-i18n="tabPlan">FIG.03 自主补查轨迹</button>
-            </div>
-          </div>
-
-          <figure class="plate-frame">
-            <button id="plate-zoom-btn" class="plate-img-btn" type="button" aria-label="放大查看图版原图">
-              <img id="plate-img" src="./assets/multimodal-evidence-audit.png" alt="PersonaRadar 多模态取证核验工作台" />
-              <span class="zoom-badge mono" data-i18n="zoomHint">点击查看大图 ⤢</span>
-            </button>
-            <figcaption id="plate-legend" class="plate-legend"></figcaption>
-          </figure>
-        </div>
-      </section>
-
-      <section id="ledger" class="ledger-wrap">
-        <div class="container">
-          <div class="ledger-banner">
-            <div>
-              <p class="section-folio mono" data-i18n="ledgerFolio">SYSTEM ARCHITECTURE LEDGER</p>
-              <h2 class="serif" data-i18n="ledgerTitle">从文献发现到移动端反馈的六大闭环能力</h2>
-            </div>
-            <p class="ledger-sub" data-i18n="ledgerSub">所有推理、画像与 PDF 文档均可在本地完成，仅在你显式启用外部文献源或飞书 / Zotero 时对外通信。</p>
-          </div>
-
-          <div class="ledger-grid">
-            <article class="ledger-col">
-              <span class="ledger-idx mono">§ 01</span>
-              <h3 class="serif" data-i18n="l1Title">多源自主检索规划</h3>
-              <p data-i18n="l1Body">按研究目标自动调度 arXiv、Semantic Scholar、OpenAlex、PubMed 与 Crossref；首轮 0 命中时自主复盘并按编号或拆词补查，全程留痕。</p>
-            </article>
-            <article class="ledger-col">
-              <span class="ledger-idx mono">§ 02</span>
-              <h3 class="serif" data-i18n="l2Title">视觉盲读与文字层双锁</h3>
-              <p data-i18n="l2Body">MiniCPM-V 4.7 1B 裁剪并成对盲读本文方法与基线，对照 PDF 文字层做数值、单位与极性硬核验，拦截千分位与越界页码幻觉。</p>
-            </article>
-            <article class="ledger-col">
-              <span class="ledger-idx mono">§ 03</span>
-              <h3 class="serif" data-i18n="l3Title">三层动态科研画像</h3>
-              <p data-i18n="l3Body">严格隔离「已确认显式方向 / 推断软偏好 / 临时关注」，单次不感兴趣绝不污染硬排除黑名单，随阅读与归档持续演化。</p>
-            </article>
-            <article class="ledger-col">
-              <span class="ledger-idx mono">§ 04</span>
-              <h3 class="serif" data-i18n="l4Title">Zotero 无损归档与精读笔记</h3>
-              <p data-i18n="l4Body">支持 Zotero 10+ 本地授权写入、Web API 与 WebDAV 直传，随条目写入 5 段式纯净中文精读笔记与 PDF 附件，部分失败可原地续补。</p>
-            </article>
-          </div>
-
-          <div class="ledger-wide-grid">
-            <article class="ledger-wide">
-              <div class="wide-head">
-                <span class="ledger-idx mono">§ 05</span>
-                <span class="wide-tag mono" data-i18n="l5Tag">MOBILE CLOSED-LOOP</span>
-              </div>
-              <h3 class="serif" data-i18n="l5Title">飞书 / Lark 扫码手机直连与双向反馈</h3>
-              <p data-i18n="l5Body">在「设置 → 连接」扫描内联二维码即可自动创建并绑定个人机器人，桌面管理进程按需托管 WebSocket 长连接（未绑定零资源占用）。定时论文卡片与每日资讯摘要直送手机，轻点「感兴趣 / 不相关 / 稍后阅读」实时回写本地科研画像。</p>
-              <div class="flow-strip mono">
-                <span data-i18n="flow1">扫码建绑</span>
-                <i>→</i>
-                <span data-i18n="flow2">定时推卡</span>
-                <i>→</i>
-                <span class="flow-accent" data-i18n="flow3">手机点「感兴趣」</span>
-                <i>→</i>
-                <span data-i18n="flow4">本地画像 +0.30</span>
-              </div>
-            </article>
-
-            <article class="ledger-wide">
-              <div class="wide-head">
-                <span class="ledger-idx mono">§ 06</span>
-                <span class="wide-tag mono" data-i18n="l6Tag">INDEPENDENT FEEDS</span>
-              </div>
-              <h3 class="serif" data-i18n="l6Title">独立研究资讯与零幻觉摘要</h3>
-              <p data-i18n="l6Body">内置 AIHOT、AI 日报与自定义 RSS / Atom 订阅，即使本地模型关闭也可独立刷新阅读。支持按主题关注或屏蔽、桌面提醒与飞书移动端独立通道开关（首次绑定自动建立水位线，绝不刷屏旧资讯）。</p>
-              <div class="flow-strip mono">
-                <span>AIHOT</span>
-                <i>·</i>
-                <span data-i18n="feedDaily">AI 日报</span>
-                <i>·</i>
-                <span>RSS / Atom</span>
-                <i>·</i>
-                <span data-i18n="feedWatermark">首连水位线防刷屏</span>
-              </div>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <section id="quickstart" class="qs-wrap">
-        <div class="container">
-          <div class="qs-head">
-            <p class="section-folio mono" data-i18n="qsFolio">THREE-STEP PROTOCOL</p>
-            <h2 class="serif" data-i18n="qsTitle">三步启动，无需配置 Python、Docker 或数据库</h2>
-          </div>
-          <ol class="qs-grid">
-            <li class="qs-item">
-              <span class="qs-num mono">STEP I</span>
-              <h3 class="serif" data-i18n="s1Title">安装 Windows 桌面工作台</h3>
-              <p data-i18n="s1Body">运行上方下载的 Windows x64 安装包（约 190 MB），静默安装到当前用户目录，自动带齐 PostgreSQL 16、Redis、任务队列与内置 Ollama 运行时。</p>
-            </li>
-            <li class="qs-item">
-              <span class="qs-num mono">STEP II</span>
-              <h3 class="serif" data-i18n="s2Title">复用或一键拉取 MiniCPM</h3>
-              <p data-i18n="s2Body">启动后自动检测并复用本机已有 Ollama 模型；模型缺失时点击「下载官方模型」拉取 MiniCPM5-2B（文本）与 MiniCPM-V 4.7 1B（视觉），合计约 3.4 GB。</p>
-            </li>
-            <li class="qs-item">
-              <span class="qs-num mono">STEP III</span>
-              <h3 class="serif" data-i18n="s3Title">确认画像 · 扫码连飞书</h3>
-              <p data-i18n="s3Body">在「科研画像」确认研究方向后即可开启首次扫描；按需在「设置 → 连接」扫码绑定飞书或授权 Zotero 10+ 本地写入，日常全自动运转。</p>
-            </li>
-          </ol>
-        </div>
-      </section>
-
-      <section id="colophon-verify" class="verify-wrap">
-        <div class="container verify-grid">
-          <div class="verify-panel">
-            <p class="section-folio mono" data-i18n="secFolio">ZERO-TRUST MIRROR VERIFICATION</p>
-            <h2 class="serif" data-i18n="secTitle">国内加速镜像，同样坚持离线 Ed25519 密码学验签</h2>
-            <p class="verify-desc" data-i18n="secDesc">
-              国内高速下载由魔搭社区（ModelScope）公开仓库承载，由 GitHub Actions 在完成安装包构建与覆盖升级烟测后自动同步。桌面更新器内置离线 Ed25519 公钥，在写入与执行前强制校验签名清单、SHA-256 与只读文件句柄锁——任何镜像篡改都将被直接拦截。
-            </p>
-            <div class="code-card">
-              <div class="code-card-head mono">
-                <span data-i18n="verifyCmdTitle">PowerShell 手动核对安装包摘要</span>
-                <button id="btn-copy-cmd" class="rule-copy-btn rule-copy-dark mono" type="button" data-i18n="copyBtn">复制</button>
-              </div>
-              <pre><code id="verify-cmd" class="mono">Get-FileHash .\PersonaRadar-0.2.53-Windows-x64-Setup.exe -Algorithm SHA256</code></pre>
-            </div>
-            <div class="verify-links">
-              <a id="link-modelscope-repo" href="https://modelscope.cn/datasets/Favio2046/PersonaRadar-Releases" target="_blank" rel="noopener noreferrer" data-i18n="secMsLink">魔搭镜像仓库 ↗</a>
-              <a href="https://github.com/Favio8/personaradar/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" data-i18n="secChangelog">完整更新日志 ↗</a>
-              <a href="https://github.com/Favio8/personaradar/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer" data-i18n="secPolicy">安全与隐私边界 ↗</a>
-              <a href="https://github.com/Favio8/personaradar/blob/main/docs/reliability-review.zh.md" target="_blank" rel="noopener noreferrer" data-i18n="secAudit">可靠性复核报告 ↗</a>
-            </div>
-          </div>
-
-          <div class="citation-panel">
-            <p class="section-folio mono" data-i18n="citeFolio">ACADEMIC CITATION · CITATION.CFF</p>
-            <h2 class="serif" data-i18n="citeTitle">在论文或技术报告中引用 PersonaRadar</h2>
-            <p class="verify-desc" data-i18n="citeDesc">
-              PersonaRadar 源码采用 Apache-2.0 开源许可。如果你在课题调研、文献综述工作流或端侧模型评测中使用了本项目，欢迎引用以下条目：
-            </p>
-            <div class="code-card">
-              <div class="code-card-head mono">
-                <span>BibTeX</span>
-                <button id="btn-copy-bib" class="rule-copy-btn rule-copy-dark mono" type="button" data-i18n="copyBtn">复制</button>
-              </div>
-              <pre><code id="bibtex-code" class="mono">@software{personaradar2026,
-  author  = {PersonaRadar Contributors},
-  title   = {PersonaRadar: A Local-First Research Radar and Evidence-Grounded Deep-Reading Agent},
-  year    = {2026},
-  version = {0.2.53},
-  license = {Apache-2.0},
-  url     = {https://github.com/Favio8/personaradar}
-}</code></pre>
-            </div>
-          </div>
-        </div>
-      </section>
-    </main>
-
-    <footer class="colophon mono">
-      <div class="container colophon-inner">
-        <div class="colophon-left">
-          <span>COLOPHON · PUBKEY 6a9253ad…596abccc</span>
-          <span class="sep" aria-hidden="true">·</span>
-          <span>SHA-256 <code id="colophon-sha">0698d40d…ef8386eb</code></span>
-        </div>
-        <div class="colophon-links">
-          <a href="https://github.com/Favio8/personaradar" target="_blank" rel="noopener noreferrer">GITHUB</a>
-          <a href="https://github.com/Favio8/personaradar/releases" target="_blank" rel="noopener noreferrer">RELEASES</a>
-          <a href="https://github.com/Favio8/personaradar/blob/main/desktop/distribution/README.zh.md" target="_blank" rel="noopener noreferrer" data-i18n="footerGuide">桌面使用指南</a>
-          <a href="https://github.com/Favio8/personaradar/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">APACHE-2.0</a>
-        </div>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span class="mono">PersonaRadar · Apache-2.0</span>
+      <div class="footer-links">
+        <a href="https://github.com/Favio8/personaradar" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/Favio8/personaradar/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/Favio8/personaradar/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" data-i18n="footerChangelog">更新日志</a>
+        <a href="https://github.com/Favio8/personaradar/blob/main/desktop/distribution/README.zh.md" target="_blank" rel="noopener noreferrer" data-i18n="footerGuide">使用指南</a>
       </div>
-    </footer>
-  </div>
-
-  <dialog id="plate-modal" class="plate-modal" aria-label="图版高清预览">
-    <div class="plate-modal-bar">
-      <span id="plate-modal-title" class="mono">FIG.01</span>
-      <button id="plate-modal-close" class="rule-copy-btn mono" type="button" data-i18n="closeBtn">关闭 ESC</button>
     </div>
-    <img id="plate-modal-img" src="./assets/multimodal-evidence-audit.png" alt="图版高清预览" />
+  </footer>
+
+  <dialog id="plate-modal" class="plate-modal" aria-label="界面高清预览">
+    <div class="plate-modal-bar">
+      <span id="plate-modal-title" class="mono">01 表格取证</span>
+      <button id="plate-modal-close" class="lang-btn mono" type="button" data-i18n="closeBtn">关闭 ESC</button>
+    </div>
+    <img id="plate-modal-img" src="./assets/multimodal-evidence-audit.png" alt="PersonaRadar 高清预览" />
   </dialog>
 
   <script src="./app.js" defer></script>
