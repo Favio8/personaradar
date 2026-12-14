@@ -284,9 +284,10 @@ fn modelscope_releases_base(dataset: &str) -> String {
 
 fn build_download_endpoints(mirror_dataset: Option<&str>) -> Vec<DownloadEndpoint> {
     let mut endpoints = Vec::with_capacity(2);
+    let default_dataset = configured_modelscope_dataset();
     if let Some(ds) = mirror_dataset
         .filter(|value| valid_dataset_id(value))
-        .or_else(configured_modelscope_dataset)
+        .or(default_dataset)
     {
         endpoints.push(DownloadEndpoint {
             channel: DownloadChannel::ModelScope,
