@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>PersonaRadar · 越用越懂你课题的本地科研雷达</title>
-  <meta name="description" content="基于 OpenBMB MiniCPM 与 Ollama 的本地优先科研雷达：多模态 PDF 原表取证、三层动态科研画像、飞书扫码手机双向反馈、Zotero 无损归档与 5 段式精读笔记。" />
-  <meta name="theme-color" content="#0a0c10" />
-  <meta name="color-scheme" content="dark light" />
+  <title>PersonaRadar · 本地动态科研画像，每天追踪最新文献</title>
+  <meta name="description" content="PersonaRadar 在你的电脑上维护一份会成长的科研画像，每天自动追踪 arXiv、PubMed、OpenAlex、Semantic Scholar 与 Crossref，只推送真正贴合你研究方向的最新论文。基于 OpenBMB MiniCPM 与 Ollama，本地优先。" />
+  <meta name="theme-color" content="#FAF7F2" />
+  <meta name="color-scheme" content="light" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'self'; form-action 'none';" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -18,18 +18,19 @@
     <defs>
       <symbol id="i-mark" viewBox="0 0 32 32">
         <rect x="1" y="1" width="30" height="30" rx="7" fill="currentColor" />
-        <g fill="none" stroke="#fff6ee" stroke-width="1.7" stroke-linecap="round">
+        <g fill="none" stroke="#fffaf3" stroke-width="1.7" stroke-linecap="round">
           <path d="M7 25 A18 18 0 0 1 25 7" opacity=".55" />
           <path d="M7 25 A12 12 0 0 1 19 13" opacity=".8" />
           <path d="M7 25 A6 6 0 0 1 13 19" />
           <path d="M7 25 L22.5 9.5" />
         </g>
-        <circle cx="21" cy="17" r="1.9" fill="#fff6ee" />
+        <circle cx="21" cy="17" r="1.9" fill="#fffaf3" />
       </symbol>
       <symbol id="i-arrow" viewBox="0 0 16 16"><path d="M3 8h10M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></symbol>
       <symbol id="i-down" viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3 13.5h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></symbol>
       <symbol id="i-ext" viewBox="0 0 16 16"><path d="M6 3.5H3.5v9h9V10M9 3h4v4M13 3 7.5 8.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></symbol>
       <symbol id="i-check" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="m5.2 8.2 1.9 1.9 3.8-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></symbol>
+      <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></symbol>
       <symbol id="i-zoom" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="m10.5 10.5 3 3M5 7h4M7 5v4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></symbol>
       <symbol id="i-github" viewBox="0 0 16 16"><path fill="currentColor" d="M8 .2a8 8 0 0 0-2.5 15.6c.4 0 .5-.2.5-.4v-1.5c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.3 1.9.9 2.3.7.1-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.4 7.4 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.8-3.6 4 .3.3.6.8.6 1.5v2.2c0 .2.1.5.6.4A8 8 0 0 0 8 .2Z" /></symbol>
     </defs>
@@ -42,13 +43,13 @@
         <span class="brand-name">PersonaRadar</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
-        <a href="#evidence" data-i18n="navEvidence">原表取证</a>
-        <a href="#capabilities" data-i18n="navCapabilities">能力</a>
+        <a href="#profile" data-i18n="navProfile">科研画像</a>
+        <a href="#capabilities" data-i18n="navCapabilities">核心能力</a>
         <a href="#loop" data-i18n="navLoop">闭环</a>
         <a href="https://github.com/Favio8/personaradar" target="_blank" rel="noopener noreferrer">GitHub</a>
       </nav>
       <div class="nav-actions">
-        <button id="lang-toggle" class="lang-toggle" type="button" aria-label="Switch language">
+        <button id="lang-toggle" class="lang-toggle" type="button" aria-label="Switch to English">
           <span class="lang-opt is-on" data-lang-opt="zh">中</span>
           <span class="lang-opt" data-lang-opt="en">EN</span>
         </button>
@@ -71,20 +72,23 @@
           <svg class="radar-rings" viewBox="-500 -500 1000 1000">
             <defs>
               <radialGradient id="ringFade" cx="0" cy="0" r="500" gradientUnits="userSpaceOnUse">
-                <stop offset="0" stop-color="#f3e7d6" stop-opacity=".5" />
-                <stop offset="1" stop-color="#f3e7d6" stop-opacity="0" />
+                <stop offset="0" stop-color="#191715" stop-opacity=".22" />
+                <stop offset="1" stop-color="#191715" stop-opacity=".02" />
               </radialGradient>
             </defs>
             <g fill="none" stroke="url(#ringFade)" stroke-width="1">
               <circle r="110" /><circle r="200" /><circle r="290" /><circle r="380" /><circle r="470" />
             </g>
-            <g stroke="#f3e7d6" stroke-opacity=".08" stroke-width="1">
+            <g fill="none" stroke="#C8372D" stroke-opacity=".16" stroke-width="1" stroke-dasharray="2 7">
+              <circle r="245" /><circle r="425" />
+            </g>
+            <g stroke="#191715" stroke-opacity=".06" stroke-width="1">
               <line x1="-500" y1="0" x2="500" y2="0" />
               <line x1="0" y1="-500" x2="0" y2="500" />
               <line x1="-354" y1="-354" x2="354" y2="354" />
               <line x1="-354" y1="354" x2="354" y2="-354" />
             </g>
-            <g class="ticks" stroke="#f3e7d6" stroke-opacity=".22" stroke-width="1">
+            <g class="ticks" stroke="#191715" stroke-opacity=".22" stroke-width="1">
               <path d="M0 -470v12M0 470v-12M-470 0h12M470 0h-12M332 -332l-8 8M-332 332l8 -8M332 332l-8 -8M-332 -332l8 8" />
             </g>
           </svg>
@@ -94,7 +98,7 @@
           <div class="blip b3"><i></i><span>OpenAlex</span></div>
           <div class="blip b4"><i></i><span>Semantic Scholar</span></div>
           <div class="blip b5"><i></i><span>Crossref</span></div>
-          <div class="blip b6 hot"><i></i><span>Table 2 · P.8</span></div>
+          <div class="blip b6 hot"><i></i><span>Match 94 · New</span></div>
         </div>
       </div>
 
@@ -104,14 +108,12 @@
           <span data-i18n="heroPill">本地优先 · OpenBMB MiniCPM × Ollama</span>
         </p>
         <h1 class="hero-title reveal">
-          <span class="line" data-i18n="heroL1">每一条推荐，</span>
+          <span class="line" data-i18n="heroL1">围绕你的科研画像，</span>
           <span class="line">
-            <span data-i18n="heroL2a">都能</span><em class="ink" data-i18n="heroL2b">回到原文</em><span data-i18n="heroL2c">核对。</span>
+            <span data-i18n="heroL2a">每天</span><em class="ink" data-i18n="heroL2b">盯紧最新文献</em><span data-i18n="heroL2c">。</span>
           </span>
         </h1>
-        <p class="hero-sub reveal" data-i18n="heroSub">
-          PersonaRadar 在你的电脑上自主规划检索、用视觉模型复读 PDF 原表，再把可追溯到页码的结论写进精读笔记。越用，越懂你的课题。
-        </p>
+        <p class="hero-sub reveal" data-i18n="heroSub" data-glue>PersonaRadar 在你的电脑上维护一份会成长的科研画像，每天自动巡检 arXiv、PubMed、OpenAlex、Semantic Scholar 与 Crossref，只把真正贴合你方向的新论文推到眼前。</p>
         <div class="hero-cta reveal">
           <a id="btn-download-primary" class="btn btn-primary js-download" href="https://github.com/Favio8/personaradar/releases/latest" rel="noopener noreferrer">
             <span class="btn-shine" aria-hidden="true"></span>
@@ -137,169 +139,218 @@
       <!-- Product stage -->
       <div class="stage reveal" id="stage">
         <div class="stage-tabs" role="tablist" aria-label="Product showcase">
-          <button class="s-tab is-active" role="tab" aria-selected="true" aria-controls="stage-window" data-plate="audit" type="button">
-            <span class="s-num mono">01</span><span data-i18n="tabAudit">原表取证</span><i class="s-progress" aria-hidden="true"></i>
+          <button class="s-tab is-active" role="tab" aria-selected="true" aria-controls="stage-window" data-plate="feed" type="button">
+            <span class="s-num mono">01</span><span data-i18n="tabFeed">今日推送</span><i class="s-progress" aria-hidden="true"></i>
           </button>
-          <button class="s-tab" role="tab" aria-selected="false" aria-controls="stage-window" data-plate="feed" type="button">
-            <span class="s-num mono">02</span><span data-i18n="tabFeed">精读推送</span><i class="s-progress" aria-hidden="true"></i>
+          <button class="s-tab" role="tab" aria-selected="false" aria-controls="stage-window" data-plate="plan" type="button" tabindex="-1">
+            <span class="s-num mono">02</span><span data-i18n="tabPlan">自主规划</span><i class="s-progress" aria-hidden="true"></i>
           </button>
-          <button class="s-tab" role="tab" aria-selected="false" aria-controls="stage-window" data-plate="plan" type="button">
-            <span class="s-num mono">03</span><span data-i18n="tabPlan">自主规划</span><i class="s-progress" aria-hidden="true"></i>
+          <button class="s-tab" role="tab" aria-selected="false" aria-controls="stage-window" data-plate="audit" type="button" tabindex="-1">
+            <span class="s-num mono">03</span><span data-i18n="tabAudit">原表取证</span><i class="s-progress" aria-hidden="true"></i>
           </button>
         </div>
 
         <div class="window-wrap">
           <div class="window-glow" aria-hidden="true"></div>
-          <figure class="window" id="stage-window" data-plate="audit" role="tabpanel">
+          <figure class="window" id="stage-window" data-plate="feed" role="tabpanel">
             <div class="window-bar" aria-hidden="true">
               <span class="tl r"></span><span class="tl y"></span><span class="tl g"></span>
-              <span class="window-title mono" id="window-title">PersonaRadar — 原表取证</span>
+              <span class="window-title mono" id="window-title">PersonaRadar — 今日推送</span>
               <span class="window-status mono"><i></i><span data-i18n="windowStatus">端侧模型就绪</span></span>
             </div>
-            <button id="plate-zoom-btn" class="window-shot" type="button" aria-label="放大查看">
-              <img id="plate-img" src="./assets/multimodal-evidence-audit.png" alt="PersonaRadar 多模态取证核验工作台" width="2640" height="1720" decoding="async" />
-              <img id="plate-img-next" class="next" src="./assets/workbench-feed.png" alt="" width="2640" height="1720" decoding="async" aria-hidden="true" />
+            <button id="plate-zoom-btn" class="window-shot" type="button" aria-label="放大查看界面截图">
+              <img id="plate-img" src="./assets/workbench-feed.png" alt="PersonaRadar 今日推送：按科研画像筛出的最新论文" width="2640" height="1720" decoding="async" />
+              <img id="plate-img-next" class="next" src="./assets/agent-planning.png" alt="" width="2640" height="1720" decoding="async" aria-hidden="true" />
               <span class="zoom-hint mono"><svg class="ico sm" aria-hidden="true"><use href="#i-zoom" /></svg><span data-i18n="zoomHint">点击放大</span></span>
             </button>
 
             <!-- Annotations: positions per plate are set in CSS -->
             <div class="notes" aria-hidden="true">
-              <span class="note n1"><i class="note-ring"></i><span class="note-card"><b class="mono" data-i18n-plate="n1t">27.3</b><span data-i18n-plate="n1b">视觉读数 · BLEU EN-DE</span></span></span>
-              <span class="note n2"><i class="note-ring"></i><span class="note-card"><b class="mono ok" data-i18n-plate="n2t">✓ 文字层</b><span data-i18n-plate="n2b">与 PDF 文字层交叉一致</span></span></span>
-              <span class="note n3"><i class="note-ring"></i><span class="note-card"><b class="mono" data-i18n-plate="n3t">P.8</b><span data-i18n-plate="n3b">决策轨迹可回溯页码</span></span></span>
+              <span class="note n1"><i class="note-ring"></i><span class="note-card"><b class="mono" data-i18n-plate="n1t">推荐理由</b><span data-i18n-plate="n1b">对齐你的「序列建模」方向</span></span></span>
+              <span class="note n2"><i class="note-ring"></i><span class="note-card"><b class="mono" data-i18n-plate="n2t">94</b><span data-i18n-plate="n2b">与你的科研画像匹配</span></span></span>
+              <span class="note n3"><i class="note-ring"></i><span class="note-card"><b class="mono" data-i18n-plate="n3t">27.3 ✓</b><span data-i18n-plate="n3b">原文已核验 · Table 2 P.8</span></span></span>
             </div>
           </figure>
         </div>
-        <p class="stage-caption" id="plate-caption" data-i18n="capAudit">MiniCPM-V 对裁剪后的 PDF 原表盲读，再与文字层逐格交叉校验，每个数字都回到原文页码。</p>
+        <p class="stage-caption" id="plate-caption" data-i18n="capFeed" data-glue>每天按画像筛出最新论文：匹配分、推荐理由与已核验读数，在首屏一眼看清。</p>
       </div>
     </section>
 
     <!-- ============ ECOSYSTEM MARQUEE ============ -->
     <section class="eco" aria-label="Works with">
-      <p class="eco-label mono" data-i18n="ecoLabel">与你已有的科研工具一起工作</p>
+      <p class="eco-label mono" data-i18n="ecoLabel">每天替你巡检的学术源与工具</p>
       <div class="marquee">
         <div class="marquee-track">
           <ul class="marquee-list">
-            <li>MiniCPM</li><li>Ollama</li><li>arXiv</li><li>Semantic Scholar</li><li>OpenAlex</li><li>PubMed</li><li>Crossref</li><li>Zotero</li><li data-i18n="ecoFeishu">飞书 / Lark</li><li>RSS</li>
+            <li>arXiv</li><li>PubMed</li><li>OpenAlex</li><li>Semantic Scholar</li><li>Crossref</li><li>MiniCPM</li><li>Ollama</li><li>Zotero</li><li data-i18n="ecoFeishu">飞书 / Lark</li><li>RSS</li>
           </ul>
           <ul class="marquee-list" aria-hidden="true">
-            <li>MiniCPM</li><li>Ollama</li><li>arXiv</li><li>Semantic Scholar</li><li>OpenAlex</li><li>PubMed</li><li>Crossref</li><li>Zotero</li><li data-i18n="ecoFeishu">飞书 / Lark</li><li>RSS</li>
+            <li>arXiv</li><li>PubMed</li><li>OpenAlex</li><li>Semantic Scholar</li><li>Crossref</li><li>MiniCPM</li><li>Ollama</li><li>Zotero</li><li data-i18n="ecoFeishu">飞书 / Lark</li><li>RSS</li>
           </ul>
         </div>
       </div>
     </section>
 
-    <!-- ============ EVIDENCE ============ -->
-    <section class="evidence" id="evidence">
-      <div class="container evidence-grid">
+    <!-- ============ 01 PROFILE × DAILY TRACKING ============ -->
+    <section class="profile" id="profile">
+      <div class="container split">
         <div class="section-head reveal">
-          <p class="kicker mono"><span>01</span><span data-i18n="evKicker">多模态原表取证</span></p>
+          <p class="kicker mono"><span>01</span><span data-i18n="pfKicker">动态科研画像 × 每日文献追踪</span></p>
           <h2 class="display">
-            <span data-i18n="evTitleA">两次盲读，</span><br />
-            <span data-i18n="evTitleB">一层文字，</span><br />
-            <em class="ink" data-i18n="evTitleC">一个可信的数字。</em>
+            <span class="dl" data-i18n="pfTitleA">一份会成长的画像，</span>
+            <em class="ink dl" data-i18n="pfTitleB">每天替你盯新文献。</em>
           </h2>
-          <p class="lead" data-i18n="evLead">模型不会只凭摘要下结论。PersonaRadar 先挑出结果表所在页，裁剪表格交给 MiniCPM-V 独立读数，再与 PDF 文字层逐格比对，不一致的读数不会进入推荐。</p>
-          <ul class="facts">
-            <li><span class="fact-k mono">2×</span><span data-i18n="evFact1">视觉模型独立盲读，互不参考</span></li>
-            <li><span class="fact-k mono">1:1</span><span data-i18n="evFact2">与 PDF 文字层按行名、列名、数值对齐</span></li>
-            <li><span class="fact-k mono">P.#</span><span data-i18n="evFact3">每条依据都能一键定位原文页码</span></li>
+          <p class="lead" data-i18n="pfLead" data-glue>画像分三层记录你的研究兴趣。每天定时巡检五大学术源，按画像给新论文打分排序；你的每次反馈只微调推断层，不会动摇确认过的方向，也不会改写硬排除规则。</p>
+          <ul class="layers">
+            <li><span class="layer-k k1"><span data-i18n="pfL1k">已确认方向</span></span><span class="layer-v" data-i18n="pfL1" data-glue>你亲手确认的课题，反馈不会改动它</span></li>
+            <li><span class="layer-k k2"><span data-i18n="pfL2k">推断偏好</span></span><span class="layer-v" data-i18n="pfL2" data-glue>从阅读与收藏中学习，权重缓慢调整</span></li>
+            <li><span class="layer-k k3"><span data-i18n="pfL3k">临时关注</span></span><span class="layer-v" data-i18n="pfL3" data-glue>短期好奇单独记录，到期自动淡出</span></li>
           </ul>
         </div>
 
-        <div class="proof reveal" aria-hidden="true">
-          <div class="proof-paper">
-            <div class="paper-head">
-              <span class="mono">document-1 · p.8</span>
-              <span class="mono dim">Table 2</span>
+        <div class="tracker reveal" aria-hidden="true">
+          <div class="trk-head">
+            <span class="trk-title"><i class="live"></i><span data-i18n="trkTitle">今日巡检</span></span>
+            <span class="trk-time mono">07:00 · <span data-i18n="trkWindow">回溯 30 天</span></span>
+          </div>
+
+          <ul class="trk-sources">
+            <li><i></i><span>arXiv</span><b class="mono">+128</b></li>
+            <li><i></i><span>PubMed</span><b class="mono">+64</b></li>
+            <li><i></i><span>OpenAlex</span><b class="mono">+51</b></li>
+            <li><i></i><span>Semantic Scholar</span><b class="mono">+37</b></li>
+            <li><i></i><span>Crossref</span><b class="mono">+22</b></li>
+          </ul>
+
+          <div class="trk-funnel">
+            <span class="funnel-line"></span>
+            <span class="funnel-label mono"><span>302</span><span data-i18n="trkScanned">篇新论文进入画像打分</span></span>
+            <span class="funnel-line"></span>
+          </div>
+
+          <div class="trk-profile">
+            <div class="layer-row l1">
+              <span class="lr-k" data-i18n="pfL1k">已确认方向</span>
+              <span class="lr-chips"><span class="chip conf" data-i18n="chipSeq">序列建模</span><span class="chip conf" data-i18n="chipAttn">高效注意力</span></span>
+              <span class="lr-aux"><svg class="ico sm" aria-hidden="true"><use href="#i-lock" /></svg><span data-i18n="trkLocked">锁定</span></span>
             </div>
-            <p class="paper-cap"><b>Table 2:</b> The Transformer achieves better BLEU scores than previous state-of-the-art models…</p>
-            <div class="ptable">
-              <div class="pr th"><span>Model</span><span>EN-DE</span><span>EN-FR</span></div>
-              <div class="pr"><span>ByteNet</span><span>23.75</span><span>—</span></div>
-              <div class="pr"><span>GNMT + RL</span><span>24.6</span><span>39.92</span></div>
-              <div class="pr"><span>ConvS2S</span><span>25.16</span><span>40.46</span></div>
-              <div class="pr hit"><span>Transformer (base)</span><span class="cell-hit">27.3</span><span>38.1</span></div>
-              <div class="pr"><span>Transformer (big)</span><span>28.4</span><span>41.8</span></div>
-              <div class="scanline"></div>
-              <div class="crop"></div>
+            <div class="layer-row l2">
+              <span class="lr-k" data-i18n="pfL2k">推断偏好</span>
+              <span class="lr-chips"><span class="chip inf up"><span data-i18n="chipLong">长上下文</span><b>↑</b></span><span class="chip inf down"><span>RLHF</span><b>↓</b></span></span>
+              <span class="lr-aux meter-wrap"><span class="meter"><i></i></span></span>
+            </div>
+            <div class="layer-row l3">
+              <span class="lr-k" data-i18n="pfL3k">临时关注</span>
+              <span class="lr-chips"><span class="chip tmp">Event Camera</span></span>
+              <span class="lr-aux mono" data-i18n="trkExpire">5 天后淡出</span>
+            </div>
+            <div class="layer-row lx">
+              <span class="lr-k" data-i18n="pfLxk">硬排除</span>
+              <span class="lr-chips"><span class="chip ex" data-i18n="chipEx">纯综述类</span></span>
+              <span class="lr-aux" data-i18n="trkRule">仅来自你写下的规则</span>
             </div>
           </div>
 
-          <svg class="proof-wires" viewBox="0 0 400 320" preserveAspectRatio="none">
-            <defs>
-              <linearGradient id="wireG" x1="0" x2="1">
-                <stop offset="0" stop-color="#e5533d" stop-opacity=".1" />
-                <stop offset=".5" stop-color="#e5533d" stop-opacity=".9" />
-                <stop offset="1" stop-color="#4fb286" stop-opacity=".9" />
-              </linearGradient>
-            </defs>
-            <path class="wire" d="M0 160 C 120 160, 140 50, 250 50" />
-            <path class="wire" d="M0 160 C 120 160, 140 160, 250 160" />
-            <path class="wire" d="M0 160 C 120 160, 140 270, 250 270" />
-            <path class="wire flow" d="M0 160 C 120 160, 140 50, 250 50" />
-            <path class="wire flow d2" d="M0 160 C 120 160, 140 160, 250 160" />
-            <path class="wire flow d3" d="M0 160 C 120 160, 140 270, 250 270" />
-          </svg>
+          <ol class="trk-results">
+            <li class="hit"><span class="score mono">94</span><span class="rt">Attention Is All You Need</span><span class="badge" data-i18n="bdgDeep">精读</span></li>
+            <li><span class="score mono">89</span><span class="rt">LoRA: Low-Rank Adaptation of LLMs</span><span class="badge" data-i18n="bdgDeep">精读</span></li>
+            <li><span class="score mono">86</span><span class="rt">FlashAttention-2</span><span class="badge" data-i18n="bdgDeep">精读</span></li>
+            <li class="drop"><span class="score mono">—</span><span class="rt">A Survey of Survey Papers</span><span class="badge" data-i18n="bdgDrop">已过滤</span></li>
+          </ol>
 
-          <div class="readers">
-            <div class="reader r1">
-              <span class="reader-tag mono" data-i18n="rdA">视觉盲读 A</span>
-              <span class="reader-model mono">minicpm-v4.7:1b</span>
-              <b class="mono">27.3</b>
-            </div>
-            <div class="reader r2">
-              <span class="reader-tag mono" data-i18n="rdB">视觉盲读 B</span>
-              <span class="reader-model mono">minicpm-v4.7:1b</span>
-              <b class="mono">27.3</b>
-            </div>
-            <div class="reader r3">
-              <span class="reader-tag mono" data-i18n="rdC">PDF 文字层</span>
-              <span class="reader-model mono">text layer</span>
-              <b class="mono">27.3</b>
-            </div>
-          </div>
-
-          <div class="verdict">
-            <svg class="ico" aria-hidden="true"><use href="#i-check" /></svg>
-            <span data-i18n="verdict">三方一致 · 交付精读</span>
+          <div class="trk-foot">
+            <span class="mono"><span data-i18n="trkPicked">今日入选</span> 3 / 302</span>
+            <span class="trk-sync"><svg class="ico sm" aria-hidden="true"><use href="#i-check" /></svg><span data-i18n="trkPushed">已推送到桌面与飞书</span></span>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- ============ CAPABILITIES BENTO ============ -->
+    <!-- ============ 02 CAPABILITIES BENTO ============ -->
     <section class="caps" id="capabilities">
       <div class="container">
         <div class="section-head center reveal">
-          <p class="kicker mono"><span>02</span><span data-i18n="capKicker">为长期科研而设计</span></p>
+          <p class="kicker mono"><span>02</span><span data-i18n="capKicker">核心能力</span></p>
           <h2 class="display">
-            <span data-i18n="capTitleA">它记得你在研究什么，</span><br />
-            <em class="ink" data-i18n="capTitleB">也记得你不想看什么。</em>
+            <span class="dl" data-i18n="capTitleA">推荐之后的每一步，</span>
+            <em class="ink dl" data-i18n="capTitleB">也都替你做好了。</em>
           </h2>
         </div>
 
         <div class="bento">
-          <!-- Profile -->
-          <article class="card c-profile reveal spot">
+          <!-- Multimodal table audit -->
+          <article class="card c-audit reveal spot">
             <div class="card-text">
-              <p class="card-k mono" data-i18n="c1k">三层动态科研画像</p>
-              <h3 data-i18n="c1t">确认的方向、推断的偏好与临时的好奇，分开记。</h3>
-              <p data-i18n="c1b">一次“不感兴趣”只会轻微下调推断权重，不会误伤你明确关注的方向。硬排除只来自你亲手写下的规则。</p>
+              <p class="card-k mono" data-i18n="c1k">多模态原表取证</p>
+              <h3 data-i18n="c1t">两次视觉盲读，再对一遍文字层。</h3>
+              <p data-i18n="c1b" data-glue>MiniCPM-V 独立读取裁剪后的结果表，再与 PDF 文字层逐格比对。读数不一致，就不进推荐。</p>
             </div>
-            <div class="orbit" aria-hidden="true">
-              <div class="orb o3"><span class="orb-label mono" data-i18n="c1l3">临时关注</span><span class="tag t1">Event Camera</span><span class="tag t2">Mamba</span></div>
-              <div class="orb o2"><span class="orb-label mono" data-i18n="c1l2">推断权重</span><span class="tag t3">Diffusion</span><span class="tag t4">RLHF</span></div>
-              <div class="orb o1"><span class="orb-label mono" data-i18n="c1l1">已确认</span><span class="tag t5">PET</span><span class="tag t6">Transformer</span></div>
-              <div class="orb-core"><svg aria-hidden="true"><use href="#i-mark" /></svg></div>
+
+            <div class="proof" aria-hidden="true">
+              <div class="proof-paper">
+                <div class="paper-head">
+                  <span class="mono">document-1 · p.8</span>
+                  <span class="mono soft">Table 2</span>
+                </div>
+                <p class="paper-cap"><b>Table 2:</b> The Transformer achieves better BLEU scores than previous state-of-the-art models…</p>
+                <div class="ptable">
+                  <div class="pr th"><span>Model</span><span>EN-DE</span><span>EN-FR</span></div>
+                  <div class="pr"><span>ByteNet</span><span>23.75</span><span>—</span></div>
+                  <div class="pr"><span>GNMT + RL</span><span>24.6</span><span>39.92</span></div>
+                  <div class="pr"><span>ConvS2S</span><span>25.16</span><span>40.46</span></div>
+                  <div class="pr hit"><span>Transformer (base)</span><span class="cell-hit">27.3</span><span>38.1</span></div>
+                  <div class="pr"><span>Transformer (big)</span><span>28.4</span><span>41.8</span></div>
+                  <div class="scanline"></div>
+                  <div class="crop"></div>
+                </div>
+              </div>
+
+              <svg class="proof-wires" viewBox="0 0 400 320" preserveAspectRatio="none">
+                <defs>
+                  <linearGradient id="wireG" x1="0" x2="1">
+                    <stop offset="0" stop-color="#C8372D" stop-opacity=".1" />
+                    <stop offset=".5" stop-color="#C8372D" stop-opacity=".85" />
+                    <stop offset="1" stop-color="#1F7A5A" stop-opacity=".9" />
+                  </linearGradient>
+                </defs>
+                <path class="wire" d="M0 160 C 120 160, 140 50, 250 50" />
+                <path class="wire" d="M0 160 C 120 160, 140 160, 250 160" />
+                <path class="wire" d="M0 160 C 120 160, 140 270, 250 270" />
+                <path class="wire flow" d="M0 160 C 120 160, 140 50, 250 50" />
+                <path class="wire flow d2" d="M0 160 C 120 160, 140 160, 250 160" />
+                <path class="wire flow d3" d="M0 160 C 120 160, 140 270, 250 270" />
+              </svg>
+
+              <div class="readers">
+                <div class="reader r1">
+                  <span class="reader-tag mono" data-i18n="rdA">视觉盲读 A</span>
+                  <span class="reader-model mono">minicpm-v4.7:1b</span>
+                  <b class="mono">27.3</b>
+                </div>
+                <div class="reader r2">
+                  <span class="reader-tag mono" data-i18n="rdB">视觉盲读 B</span>
+                  <span class="reader-model mono">minicpm-v4.7:1b</span>
+                  <b class="mono">27.3</b>
+                </div>
+                <div class="reader r3">
+                  <span class="reader-tag mono" data-i18n="rdC">PDF 文字层</span>
+                  <span class="reader-model mono">text layer</span>
+                  <b class="mono">27.3</b>
+                </div>
+              </div>
+
+              <div class="verdict">
+                <svg class="ico" aria-hidden="true"><use href="#i-check" /></svg>
+                <span data-i18n="verdict">三方一致 · 交付精读</span>
+              </div>
             </div>
           </article>
 
           <!-- Feishu -->
           <article class="card c-feishu reveal spot">
             <div class="card-text">
-              <p class="card-k mono" data-i18n="c2k">飞书 / Lark 双向闭环</p>
-              <h3 data-i18n="c2t">扫一下码，手机上的每次点击都回到本地画像。</h3>
+              <p class="card-k mono" data-i18n="c2k">飞书 / Lark 扫码双向闭环</p>
+              <h3 data-i18n="c2t">扫码绑定后，手机上的反馈直接回写本地画像。</h3>
             </div>
             <div class="phone-scene" aria-hidden="true">
               <div class="qr" id="qr"></div>
@@ -307,9 +358,9 @@
               <div class="phone">
                 <div class="phone-notch"></div>
                 <div class="fcard">
-                  <p class="fcard-k mono" data-i18n="c2card">今日推荐 · 精读</p>
+                  <p class="fcard-k mono" data-i18n="c2card">今日推送 · 精读</p>
                   <p class="fcard-t">Attention Is All You Need</p>
-                  <p class="fcard-s mono">BLEU 27.3 ✓ · P.8</p>
+                  <p class="fcard-s mono" data-i18n="c2match">匹配 94 · 原文已核验</p>
                   <div class="fcard-btns">
                     <span class="fb on" data-i18n="c2b1">感兴趣</span>
                     <span class="fb" data-i18n="c2b2">不相关</span>
@@ -333,23 +384,36 @@
           <article class="card c-notes reveal spot">
             <div class="card-text">
               <p class="card-k mono" data-i18n="c3k">Zotero 无损归档</p>
-              <h3 data-i18n="c3t">一键入库：5 段式精读笔记、推荐理由与 PDF 一起走。</h3>
+              <h3 data-i18n="c3t">5 段式精读笔记与 PDF，一键同步入库。</h3>
             </div>
             <ol class="note-sheet" aria-hidden="true">
               <li><span class="mono">一</span><span data-i18n="n1">一句话定位与核心痛点</span></li>
               <li><span class="mono">二</span><span data-i18n="n2">方法框架拆解</span></li>
-              <li class="em"><span class="mono">三</span><span data-i18n="n3">实验设置与已核验核心结果</span><b class="mono">27.3 ✓</b></li>
+              <li class="em"><span class="mono">三</span><span data-i18n="n3">实验设置与已核验结果</span><b class="mono">27.3 ✓</b></li>
               <li><span class="mono">四</span><span data-i18n="n4">与你课题的结合点</span></li>
               <li><span class="mono">五</span><span data-i18n="n5">局限性与风险边界</span></li>
             </ol>
+          </article>
+
+          <!-- Local -->
+          <article class="card c-local reveal spot">
+            <div class="card-text">
+              <p class="card-k mono" data-i18n="c5k">本地优先</p>
+              <h3 data-i18n="c5t">模型、画像与数据，都留在你的电脑上。</h3>
+            </div>
+            <div class="chips-stack" aria-hidden="true">
+              <div class="chip-row"><span class="mono">minicpm5-2b</span><span class="mono soft">≈ 1.56 GB</span><span class="meter"><i class="m1"></i></span></div>
+              <div class="chip-row"><span class="mono">minicpm-v4.7:1b</span><span class="mono soft">≈ 1.8 GB</span><span class="meter"><i class="m2"></i></span></div>
+              <div class="chip-total"><span data-i18n="c5total">文本 + 视觉双模型合计约</span><b class="mono">3.4 GB</b></div>
+            </div>
           </article>
 
           <!-- News -->
           <article class="card c-news reveal spot">
             <div class="card-text">
               <p class="card-k mono" data-i18n="c4k">独立研究资讯订阅</p>
-              <h3 data-i18n="c4t">论文之外的动态，单独一条线。</h3>
-              <p data-i18n="c4b">AIHOT、AI 日报与自定义 RSS，可按主题关注或屏蔽；本地模型关闭时照样刷新。</p>
+              <h3 data-i18n="c4t">论文之外的行业动态，单独一条线。</h3>
+              <p data-i18n="c4b" data-glue>AIHOT、AI 日报与自定义 RSS 可按主题关注或屏蔽，本地模型关闭时也照常刷新。</p>
             </div>
             <div class="ticker" aria-hidden="true">
               <div class="ticker-track">
@@ -364,24 +428,11 @@
               </div>
             </div>
           </article>
-
-          <!-- Local -->
-          <article class="card c-local reveal spot">
-            <div class="card-text">
-              <p class="card-k mono" data-i18n="c5k">本地优先</p>
-              <h3 data-i18n="c5t">模型、画像与数据，留在你的电脑上。</h3>
-            </div>
-            <div class="chips-stack" aria-hidden="true">
-              <div class="chip-row"><span class="mono">minicpm5-2b</span><span class="mono dim">≈ 1.56 GB</span><span class="meter"><i class="m1"></i></span></div>
-              <div class="chip-row"><span class="mono">minicpm-v4.7:1b</span><span class="mono dim">≈ 1.8 GB</span><span class="meter"><i class="m2"></i></span></div>
-              <div class="chip-total"><span data-i18n="c5total">文本 + 视觉合计约</span><b class="mono">3.4 GB</b></div>
-            </div>
-          </article>
         </div>
       </div>
     </section>
 
-    <!-- ============ LOOP ============ -->
+    <!-- ============ 03 LOOP ============ -->
     <section class="loop" id="loop">
       <div class="container">
         <div class="section-head center reveal">
@@ -389,15 +440,15 @@
           <h2 class="display">
             <span data-i18n="loopTitleA">一次扫描，</span><em class="ink" data-i18n="loopTitleB">一个闭环。</em>
           </h2>
-          <p class="lead" data-i18n="loopLead">每一步的来源、补查与理由都写进记录。你的反馈再回到画像，下一次推荐更准一点。</p>
+          <p class="lead" data-i18n="loopLead" data-glue>每一步的来源、补查与理由都会写进记录。你的反馈回写画像，下一轮推送就更贴近你的课题。</p>
         </div>
 
         <ol class="pipeline reveal">
-          <li><span class="node mono">01</span><b data-i18n="p1t">目标与画像</b><span data-i18n="p1b">本次研究目标 + 已确认画像</span></li>
+          <li><span class="node mono">01</span><b data-i18n="p1t">画像与目标</b><span data-i18n="p1b">已确认画像 + 本次研究目标</span></li>
           <li><span class="node mono">02</span><b data-i18n="p2t">自主选源</b><span data-i18n="p2b">MiniCPM 选择来源与检索词</span></li>
           <li><span class="node mono">03</span><b data-i18n="p3t">检索与补查</b><span data-i18n="p3b">空命中时按 arXiv 编号补查</span></li>
-          <li><span class="node mono hot">04</span><b data-i18n="p4t">视觉核查</b><span data-i18n="p4b">MiniCPM-V 复读 PDF 原表</span></li>
-          <li><span class="node mono">05</span><b data-i18n="p5t">质检交付</b><span data-i18n="p5b">精读笔记或每日速览</span></li>
+          <li><span class="node mono">04</span><b data-i18n="p4t">视觉核查</b><span data-i18n="p4b">MiniCPM-V 复读 PDF 原表</span></li>
+          <li><span class="node mono hot">05</span><b data-i18n="p5t">精读推送</b><span data-i18n="p5b">精读笔记或每日速览</span></li>
           <li><span class="node mono">06</span><b data-i18n="p6t">归档与反馈</b><span data-i18n="p6b">Zotero 入库 · 手机反馈</span></li>
         </ol>
         <svg class="loop-return reveal" viewBox="0 0 1000 80" preserveAspectRatio="none" aria-hidden="true">
@@ -416,10 +467,10 @@
       <div class="container closing-inner reveal">
         <svg class="closing-mark" aria-hidden="true"><use href="#i-mark" /></svg>
         <h2 class="display">
-          <span data-i18n="closeA">今晚装好，</span><br />
-          <em class="ink" data-i18n="closeB">明早收到第一篇精读。</em>
+          <span class="dl" data-i18n="closeA">今晚建好画像，</span>
+          <em class="ink dl" data-i18n="closeB">明早收到第一批精选文献。</em>
         </h2>
-        <p class="lead" data-i18n="closeSub">免费开源，安装后自动检测本机 Ollama 模型，缺失时可一键下载官方模型。</p>
+        <p class="lead" data-i18n="closeSub" data-glue>免费开源。安装后自动检测本机的 Ollama 模型，缺少的官方模型可以一键下载。</p>
         <div class="hero-cta">
           <a id="btn-download-bottom" class="btn btn-primary js-download" href="https://github.com/Favio8/personaradar/releases/latest" rel="noopener noreferrer">
             <span class="btn-shine" aria-hidden="true"></span>
@@ -447,7 +498,7 @@
       <div class="footer-brand">
         <svg class="brand-mark" aria-hidden="true"><use href="#i-mark" /></svg>
         <span class="brand-name">PersonaRadar</span>
-        <span class="mono dim">Apache-2.0</span>
+        <span class="mono soft">Apache-2.0</span>
       </div>
       <nav class="footer-links" aria-label="Footer">
         <a href="https://github.com/Favio8/personaradar" target="_blank" rel="noopener noreferrer">GitHub</a>
@@ -455,16 +506,15 @@
         <a href="https://github.com/Favio8/personaradar/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" data-i18n="footerChangelog">更新日志</a>
         <a href="https://github.com/Favio8/personaradar/blob/main/desktop/distribution/README.zh.md" target="_blank" rel="noopener noreferrer" data-i18n="footerGuide">使用指南</a>
       </nav>
-      <p class="footer-note" data-i18n="footerNote">展示图由桌面界面配合演示数据渲染。</p>
     </div>
   </footer>
 
   <dialog id="plate-modal" class="lightbox" aria-label="界面大图预览">
     <div class="lightbox-bar">
-      <span id="plate-modal-title" class="mono">01 原表取证</span>
+      <span id="plate-modal-title" class="mono">01 今日推送</span>
       <button id="plate-modal-close" class="lightbox-close mono" type="button" data-i18n="closeBtn">关闭 ESC</button>
     </div>
-    <img id="plate-modal-img" src="./assets/multimodal-evidence-audit.png" alt="PersonaRadar 界面预览" />
+    <img id="plate-modal-img" src="./assets/workbench-feed.png" alt="PersonaRadar 界面预览" />
   </dialog>
 
   <script src="./app.js" defer></script>

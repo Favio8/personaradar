@@ -7,19 +7,19 @@ const AUTOPLAY_MS = 7000;
 
 const I18N = {
   zh: {
-    docTitle: "PersonaRadar · 越用越懂你课题的本地科研雷达",
+    docTitle: "PersonaRadar · 本地动态科研画像，每天追踪最新文献",
     skip: "跳到正文",
-    navEvidence: "原表取证",
-    navCapabilities: "能力",
+    navProfile: "科研画像",
+    navCapabilities: "核心能力",
     navLoop: "闭环",
     navDownload: "下载",
     heroPill: "本地优先 · OpenBMB MiniCPM × Ollama",
-    heroL1: "每一条推荐，",
-    heroL2a: "都能",
-    heroL2b: "回到原文",
-    heroL2c: "核对。",
+    heroL1: "围绕你的科研画像，",
+    heroL2a: "每天",
+    heroL2b: "盯紧最新文献",
+    heroL2c: "。",
     heroSub:
-      "PersonaRadar 在你的电脑上自主规划检索、用视觉模型复读 PDF 原表，再把可追溯到页码的结论写进精读笔记。越用，越懂你的课题。",
+      "PersonaRadar 在你的电脑上|维护一份|会成长的科研画像，|每天自动巡检 |arXiv、|PubMed、|OpenAlex、|Semantic Scholar |与 Crossref，|只把真正贴合你方向的|新论文推到眼前。",
     btnDownload: "下载 Windows 版",
     btnSource: "查看源码",
     btnGuide: "使用指南",
@@ -27,106 +27,120 @@ const I18N = {
     metaChannelMirror: "魔搭国内高速镜像",
     metaChannelGithub: "GitHub 官方源",
     metaGithubAlt: "GitHub Releases",
-    tabAudit: "原表取证",
-    tabFeed: "精读推送",
+    tabFeed: "今日推送",
     tabPlan: "自主规划",
+    tabAudit: "原表取证",
     windowStatus: "端侧模型就绪",
     zoomHint: "点击放大",
     zoomAria: "放大查看界面截图",
-    capAudit: "MiniCPM-V 对裁剪后的 PDF 原表盲读，再与文字层逐格交叉校验，每个数字都回到原文页码。",
-    capFeed: "精读条目在首屏展示模型决策链、已核验读数与表格特写，一键归档 Zotero 或标记偏好。",
-    capPlan: "按研究目标自主选源；首轮未命中时，自动按 arXiv 编号补查，并记录每一步依据。",
-    ecoLabel: "与你已有的科研工具一起工作",
+    capFeed: "每天按画像|筛出最新论文：|匹配分、|推荐理由与|已核验读数，|在首屏一眼看清。",
+    capPlan: "按研究目标|自主选源。|首轮未命中时，|自动按 arXiv 编号补查，|并记录每一步依据。",
+    capAudit: "MiniCPM-V |对裁剪后的 PDF 原表|盲读，|再与文字层|逐格交叉校验，|每个数字都能|回到原文页码。",
+    ecoLabel: "每天替你巡检的学术源与工具",
     ecoFeishu: "飞书 / Lark",
-    evKicker: "多模态原表取证",
-    evTitleA: "两次盲读，",
-    evTitleB: "一层文字，",
-    evTitleC: "一个可信的数字。",
-    evLead:
-      "模型不会只凭摘要下结论。PersonaRadar 先挑出结果表所在页，裁剪表格交给 MiniCPM-V 独立读数，再与 PDF 文字层逐格比对，不一致的读数不会进入推荐。",
-    evFact1: "视觉模型独立盲读，互不参考",
-    evFact2: "与 PDF 文字层按行名、列名、数值对齐",
-    evFact3: "每条依据都能一键定位原文页码",
+    pfKicker: "动态科研画像 × 每日文献追踪",
+    pfTitleA: "一份会成长的画像，",
+    pfTitleB: "每天替你盯新文献。",
+    pfLead:
+      "画像分三层|记录你的研究兴趣。|每天定时巡检|五大学术源，|按画像给新论文|打分排序；|你的每次反馈|只微调推断层，|不会动摇|确认过的方向，|也不会改写|硬排除规则。",
+    pfL1k: "已确认方向",
+    pfL1: "你亲手确认的课题，|反馈不会改动它",
+    pfL2k: "推断偏好",
+    pfL2: "从阅读与收藏中学习，|权重缓慢调整",
+    pfL3k: "临时关注",
+    pfL3: "短期好奇单独记录，|到期自动淡出",
+    pfLxk: "硬排除",
+    trkTitle: "今日巡检",
+    trkWindow: "回溯 30 天",
+    trkScanned: "篇新论文进入画像打分",
+    trkLocked: "锁定",
+    trkExpire: "5 天后淡出",
+    trkRule: "仅来自你写下的规则",
+    trkPicked: "今日入选",
+    trkPushed: "已推送到桌面与飞书",
+    chipSeq: "序列建模",
+    chipAttn: "高效注意力",
+    chipLong: "长上下文",
+    chipEx: "纯综述类",
+    bdgDeep: "精读",
+    bdgDrop: "已过滤",
+    capKicker: "核心能力",
+    capTitleA: "推荐之后的每一步，",
+    capTitleB: "也都替你做好了。",
+    c1k: "多模态原表取证",
+    c1t: "两次视觉盲读，|再对一遍文字层。",
+    c1b: "MiniCPM-V |独立读取|裁剪后的结果表，|再与 PDF 文字层|逐格比对。|读数不一致，|就不进推荐。",
     rdA: "视觉盲读 A",
     rdB: "视觉盲读 B",
     rdC: "PDF 文字层",
     verdict: "三方一致 · 交付精读",
-    capKicker: "为长期科研而设计",
-    capTitleA: "它记得你在研究什么，",
-    capTitleB: "也记得你不想看什么。",
-    c1k: "三层动态科研画像",
-    c1t: "确认的方向、推断的偏好与临时的好奇，分开记。",
-    c1b: "一次“不感兴趣”只会轻微下调推断权重，不会误伤你明确关注的方向。硬排除只来自你亲手写下的规则。",
-    c1l1: "已确认",
-    c1l2: "推断权重",
-    c1l3: "临时关注",
-    c2k: "飞书 / Lark 双向闭环",
-    c2t: "扫一下码，手机上的每次点击都回到本地画像。",
-    c2card: "今日推荐 · 精读",
+    c2k: "飞书 / Lark 扫码双向闭环",
+    c2t: "扫码绑定后，|手机上的反馈|直接回写|本地画像。",
+    c2card: "今日推送 · 精读",
+    c2match: "匹配 94 · 原文已核验",
     c2card2: "研究资讯 · AI 日报",
     c2b1: "感兴趣",
     c2b2: "不相关",
     c2b3: "稍后读",
     c2sync: "已回写本地画像",
     c3k: "Zotero 无损归档",
-    c3t: "一键入库：5 段式精读笔记、推荐理由与 PDF 一起走。",
+    c3t: "5 段式精读笔记与 PDF，|一键同步入库。",
     n1: "一句话定位与核心痛点",
     n2: "方法框架拆解",
-    n3: "实验设置与已核验核心结果",
+    n3: "实验设置与已核验结果",
     n4: "与你课题的结合点",
     n5: "局限性与风险边界",
     c4k: "独立研究资讯订阅",
-    c4t: "论文之外的动态，单独一条线。",
-    c4b: "AIHOT、AI 日报与自定义 RSS，可按主题关注或屏蔽；本地模型关闭时照样刷新。",
+    c4t: "论文之外的行业动态，|单独一条线。",
+    c4b: "AIHOT、|AI 日报与|自定义 RSS |可按主题关注或屏蔽，|本地模型关闭时|也照常刷新。",
     tk1: "开源多模态模型更新",
     tk2: "端侧推理延迟再降一档",
     tk3: "顶会录用结果公布",
     tk4: "新的长上下文评测基准",
     c5k: "本地优先",
-    c5t: "模型、画像与数据，留在你的电脑上。",
-    c5total: "文本 + 视觉合计约",
+    c5t: "模型、画像与数据，|都留在你的电脑上。",
+    c5total: "文本 + 视觉双模型合计约",
     loopKicker: "智能体工作流",
     loopTitleA: "一次扫描，",
     loopTitleB: "一个闭环。",
-    loopLead: "每一步的来源、补查与理由都写进记录。你的反馈再回到画像，下一次推荐更准一点。",
-    p1t: "目标与画像",
-    p1b: "本次研究目标 + 已确认画像",
+    loopLead: "每一步的来源、|补查与理由|都会写进记录。|你的反馈回写画像，|下一轮推送|就更贴近你的课题。",
+    p1t: "画像与目标",
+    p1b: "已确认画像 +|本次研究目标",
     p2t: "自主选源",
-    p2b: "MiniCPM 选择来源与检索词",
+    p2b: "MiniCPM |选择来源与检索词",
     p3t: "检索与补查",
-    p3b: "空命中时按 arXiv 编号补查",
+    p3b: "空命中时|按 arXiv 编号补查",
     p4t: "视觉核查",
-    p4b: "MiniCPM-V 复读 PDF 原表",
-    p5t: "质检交付",
-    p5b: "精读笔记或每日速览",
+    p4b: "MiniCPM-V |复读 PDF 原表",
+    p5t: "精读推送",
+    p5b: "精读笔记|或每日速览",
     p6t: "归档与反馈",
-    p6b: "Zotero 入库 · 手机反馈",
+    p6b: "Zotero 入库 ·|手机反馈",
     loopReturn: "反馈回写画像 · 越用越懂你",
-    closeA: "今晚装好，",
-    closeB: "明早收到第一篇精读。",
-    closeSub: "免费开源。安装后自动检测本机 Ollama 模型，缺失时可一键下载官方模型。",
+    closeA: "今晚建好画像，",
+    closeB: "明早收到第一批精选文献。",
+    closeSub: "免费开源。|安装后自动检测|本机的 Ollama 模型，|缺少的官方模型|可以一键下载。",
     closeVerify: "自动更新全程签名校验",
     footerChangelog: "更新日志",
     footerGuide: "使用指南",
-    footerNote: "展示图由桌面界面配合演示数据渲染。",
     closeBtn: "关闭 ESC",
     modalAria: "界面大图预览",
     langAria: "Switch to English",
   },
   en: {
-    docTitle: "PersonaRadar · The local research radar that learns your topic",
+    docTitle: "PersonaRadar · A local research profile that tracks new papers daily",
     skip: "Skip to content",
-    navEvidence: "Evidence",
+    navProfile: "Profile",
     navCapabilities: "Features",
     navLoop: "Workflow",
     navDownload: "Download",
     heroPill: "Local-first · OpenBMB MiniCPM × Ollama",
-    heroL1: "Every recommendation,",
-    heroL2a: "traceable ",
-    heroL2b: "to the source",
+    heroL1: "Today's new papers,",
+    heroL2a: "picked for ",
+    heroL2b: "your research",
     heroL2c: ".",
     heroSub:
-      "PersonaRadar plans its own searches on your machine, re-reads PDF result tables with a vision model, and writes page-cited findings into your reading notes. It learns your topic as you use it.",
+      "PersonaRadar keeps an evolving research profile on your computer. Every day it scans arXiv, PubMed, OpenAlex, Semantic Scholar and Crossref, and only surfaces the new papers that fit your directions.",
     btnDownload: "Download for Windows",
     btnSource: "View source",
     btnGuide: "Read the guide",
@@ -134,56 +148,71 @@ const I18N = {
     metaChannelMirror: "ModelScope fast mirror",
     metaChannelGithub: "GitHub official",
     metaGithubAlt: "GitHub Releases",
-    tabAudit: "Table audit",
-    tabFeed: "Must-read feed",
+    tabFeed: "Today's feed",
     tabPlan: "Agent planning",
+    tabAudit: "Table audit",
     windowStatus: "On-device model ready",
     zoomHint: "Click to zoom",
     zoomAria: "Zoom into the screenshot",
-    capAudit: "MiniCPM-V reads the cropped PDF table blind, then every cell is cross-checked against the text layer and linked to its page.",
-    capFeed: "Must-read items surface the model's decision trail, verified numbers and table crops above the fold, with one-click Zotero archive.",
+    capFeed: "New papers ranked against your profile each day, with match score, reasoning and verified numbers above the fold.",
     capPlan: "Sources are chosen per research goal. When the first pass misses, it replans with an arXiv ID lookup and logs why.",
-    ecoLabel: "Works with the research tools you already use",
+    capAudit: "MiniCPM-V reads the cropped PDF table blind, then every cell is cross-checked against the text layer and linked to its page.",
+    ecoLabel: "Sources and tools it checks for you every day",
     ecoFeishu: "Feishu / Lark",
-    evKicker: "Multimodal table evidence",
-    evTitleA: "Two blind reads.",
-    evTitleB: "One text layer.",
-    evTitleC: "One number you can trust.",
-    evLead:
-      "No conclusion comes from an abstract alone. PersonaRadar finds the page with the result table, hands the crop to MiniCPM-V for an independent read, and checks it cell by cell against the PDF text layer. Readings that disagree never reach your feed.",
-    evFact1: "Independent blind reads by the vision model",
-    evFact2: "Aligned with the text layer by row, column and value",
-    evFact3: "Every claim jumps to its exact page",
+    pfKicker: "Adaptive profile × daily tracking",
+    pfTitleA: "A profile that grows,",
+    pfTitleB: "scanning new papers daily.",
+    pfLead:
+      "Your interests live in three layers. Each day PersonaRadar scans five academic sources and ranks new papers against the profile. Feedback only tunes the inferred layer. It never overrides confirmed directions or your hard exclusions.",
+    pfL1k: "Confirmed",
+    pfL1: "Topics you confirmed. Feedback never moves them",
+    pfL2k: "Inferred",
+    pfL2: "Learned from reads and saves, adjusted gently",
+    pfL3k: "Temporary",
+    pfL3: "Short-term curiosity that fades on schedule",
+    pfLxk: "Excluded",
+    trkTitle: "Today's scan",
+    trkWindow: "30-day window",
+    trkScanned: "new papers scored against your profile",
+    trkLocked: "Locked",
+    trkExpire: "Fades in 5 days",
+    trkRule: "Only from rules you write",
+    trkPicked: "Picked today",
+    trkPushed: "Sent to desktop and Feishu",
+    chipSeq: "Sequence modeling",
+    chipAttn: "Efficient attention",
+    chipLong: "Long context",
+    chipEx: "Pure surveys",
+    bdgDeep: "Must read",
+    bdgDrop: "Filtered",
+    capKicker: "Core features",
+    capTitleA: "Everything after the pick,",
+    capTitleB: "already handled.",
+    c1k: "Multimodal table evidence",
+    c1t: "Two blind visual reads, then a text-layer check.",
+    c1b: "MiniCPM-V reads the cropped result table on its own, then each cell is matched against the PDF text layer. Numbers that disagree never reach your feed.",
     rdA: "Vision read A",
     rdB: "Vision read B",
     rdC: "PDF text layer",
     verdict: "All three agree · delivered",
-    capKicker: "Built for long-term research",
-    capTitleA: "It remembers what you study,",
-    capTitleB: "and what you'd rather skip.",
-    c1k: "Three-layer adaptive profile",
-    c1t: "Confirmed directions, inferred preferences and passing curiosities, kept apart.",
-    c1b: "A single dislike nudges an inferred weight down. It never blocks a direction you confirmed. Hard exclusions only come from rules you write.",
-    c1l1: "Confirmed",
-    c1l2: "Inferred",
-    c1l3: "Temporary",
     c2k: "Feishu / Lark two-way loop",
     c2t: "Scan once. Every tap on your phone flows back into your local profile.",
     c2card: "Today · Must read",
+    c2match: "Match 94 · verified",
     c2card2: "Research news · AI Daily",
     c2b1: "Interested",
     c2b2: "Not for me",
     c2b3: "Later",
     c2sync: "Synced to local profile",
     c3k: "Lossless Zotero archive",
-    c3t: "One click files a 5-section reading note, the reason and the PDF together.",
+    c3t: "A 5-section reading note and the PDF, filed in one click.",
     n1: "Positioning and core problem",
     n2: "Method breakdown",
     n3: "Setup and verified results",
     n4: "Where it meets your topic",
     n5: "Limitations and risk bounds",
     c4k: "Separate research news",
-    c4t: "News beyond papers, on its own track.",
+    c4t: "Industry news beyond papers, on its own track.",
     c4b: "AIHOT, AI Daily and custom RSS, with topic follow and mute. It still refreshes when local models are off.",
     tk1: "Open multimodal model update",
     tk2: "On-device latency drops again",
@@ -191,31 +220,30 @@ const I18N = {
     tk4: "A new long-context benchmark",
     c5k: "Local-first",
     c5t: "Models, profile and data stay on your computer.",
-    c5total: "Text + vision, about",
+    c5total: "Text + vision models, about",
     loopKicker: "Agent workflow",
     loopTitleA: "One scan, ",
     loopTitleB: "one closed loop.",
-    loopLead: "Sources, retries and reasons are logged at every step. Your feedback returns to the profile, so the next pick lands a little closer.",
-    p1t: "Goal & profile",
-    p1b: "Today's goal + confirmed profile",
+    loopLead: "Sources, retries and reasons are logged at every step. Your feedback returns to the profile, so the next round fits your topic more closely.",
+    p1t: "Profile & goal",
+    p1b: "Confirmed profile + today's goal",
     p2t: "Pick sources",
     p2b: "MiniCPM chooses sources and queries",
     p3t: "Search & retry",
     p3b: "arXiv ID lookup on empty results",
     p4t: "Visual check",
     p4b: "MiniCPM-V re-reads PDF tables",
-    p5t: "Quality gate",
+    p5t: "Deliver",
     p5b: "Reading note or daily brief",
     p6t: "Archive & feedback",
     p6b: "Zotero · mobile feedback",
     loopReturn: "Feedback updates the profile · it learns you",
-    closeA: "Install it tonight.",
-    closeB: "Read your first deep dive tomorrow.",
-    closeSub: "Free and open source. It detects your local Ollama models and can fetch the official ones in one click.",
+    closeA: "Build your profile tonight.",
+    closeB: "Wake up to curated papers.",
+    closeSub: "Free and open source. It detects your local Ollama models and can fetch any missing official model in one click.",
     closeVerify: "Signature-verified auto-updates",
     footerChangelog: "Changelog",
     footerGuide: "Guide",
-    footerNote: "Screenshots are rendered from the desktop UI with demo data.",
     closeBtn: "Close ESC",
     modalAria: "Screenshot preview",
     langAria: "切换到中文",
@@ -223,36 +251,20 @@ const I18N = {
 };
 
 const PLATES = {
-  audit: {
-    src: "./assets/multimodal-evidence-audit.png",
-    tabKey: "tabAudit",
-    capKey: "capAudit",
-    flip: ["n2", "n3"],
-    down: ["n1", "n3"],
-    ok: ["n2"],
-    alt: {
-      zh: "PersonaRadar 多模态取证核验工作台",
-      en: "PersonaRadar multimodal evidence audit drawer",
-    },
-    notes: {
-      zh: { n1t: "27.3", n1b: "视觉读数 · BLEU EN-DE", n2t: "✓ 文字层", n2b: "与 PDF 文字层交叉一致", n3t: "P.8", n3b: "决策轨迹回溯到页码" },
-      en: { n1t: "27.3", n1b: "Visual read · BLEU EN-DE", n2t: "✓ Text layer", n2b: "Matches the PDF text layer", n3t: "P.8", n3b: "Every step traced to a page" },
-    },
-  },
   feed: {
     src: "./assets/workbench-feed.png",
     tabKey: "tabFeed",
     capKey: "capFeed",
-    flip: ["n1", "n2"],
+    flip: ["n2"],
     down: ["n2", "n3"],
-    ok: ["n1"],
+    ok: ["n3"],
     alt: {
-      zh: "PersonaRadar 精读论文推送与首屏取证条",
-      en: "PersonaRadar must-read feed with evidence strip",
+      zh: "PersonaRadar 今日推送：按科研画像筛出的最新论文",
+      en: "PersonaRadar daily feed of new papers ranked by your research profile",
     },
     notes: {
-      zh: { n1t: "27.3 ✓", n1b: "Table 2 第 8 页原文核验", n2t: "94", n2b: "画像匹配分", n3t: "MiniCPM", n3b: "初判 → 选页 → 核验 → 质检" },
-      en: { n1t: "27.3 ✓", n1b: "Checked against Table 2, p.8", n2t: "94", n2b: "Profile match score", n3t: "MiniCPM", n3b: "Screen → page → verify → gate" },
+      zh: { n1t: "推荐理由", n1b: "对齐你的「序列建模」方向", n2t: "94", n2b: "与你的科研画像匹配", n3t: "27.3 ✓", n3b: "原文已核验 · Table 2 P.8" },
+      en: { n1t: "Why it's here", n1b: "Fits your sequence-modeling focus", n2t: "94", n2b: "Match with your profile", n3t: "27.3 ✓", n3b: "Verified · Table 2, p.8" },
     },
   },
   plan: {
@@ -271,13 +283,29 @@ const PLATES = {
       en: { n1t: "0 hits", n1b: "First Crossref pass missed", n2t: "1 hit ✓", n2b: "Replanned via arXiv ID", n3t: "minicpm5-2b", n3b: "On-device planner · 30-day window" },
     },
   },
+  audit: {
+    src: "./assets/multimodal-evidence-audit.png",
+    tabKey: "tabAudit",
+    capKey: "capAudit",
+    flip: ["n2", "n3"],
+    down: ["n1", "n3"],
+    ok: ["n2"],
+    alt: {
+      zh: "PersonaRadar 多模态取证核验工作台",
+      en: "PersonaRadar multimodal evidence audit drawer",
+    },
+    notes: {
+      zh: { n1t: "27.3", n1b: "视觉读数 · BLEU EN-DE", n2t: "✓ 文字层", n2b: "与 PDF 文字层交叉一致", n3t: "P.8", n3b: "决策轨迹回溯到页码" },
+      en: { n1t: "27.3", n1b: "Visual read · BLEU EN-DE", n2t: "✓ Text layer", n2b: "Matches the PDF text layer", n3t: "P.8", n3b: "Every step traced to a page" },
+    },
+  },
 };
 
-const PLATE_ORDER = ["audit", "feed", "plan"];
+const PLATE_ORDER = ["feed", "plan", "audit"];
 
 const state = {
   lang: "zh",
-  plate: "audit",
+  plate: "feed",
   meta: null,
   swapToken: 0,
   autoplayTimer: 0,
@@ -365,6 +393,51 @@ async function loadMetadata() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Orphan guard: keep the last few characters of a paragraph together  */
+/* so a CJK line never ends with a 1–3 character widow.                */
+/* ------------------------------------------------------------------ */
+function gluePoint(text) {
+  if (state.lang === "zh") {
+    let i = Math.max(0, text.length - 6);
+    // never split inside a Latin word or number
+    while (i > 0 && /[A-Za-z0-9.\-]/.test(text[i]) && /[A-Za-z0-9.\-]/.test(text[i - 1])) i--;
+    return i;
+  }
+  const last = text.lastIndexOf(" ");
+  const prev = last > 0 ? text.lastIndexOf(" ", last - 1) : -1;
+  return prev > 0 ? prev + 1 : 0;
+}
+
+function setGlued(el, text) {
+  const i = gluePoint(text);
+  if (i <= 0) {
+    el.textContent = text;
+    return;
+  }
+  const tail = document.createElement("span");
+  tail.className = "nb";
+  tail.textContent = text.slice(i);
+  el.replaceChildren(document.createTextNode(text.slice(0, i)), tail);
+}
+
+/* "|" marks phrase boundaries in CJK copy: each phrase stays on one line,
+   so a line can only break between phrases and never inside a word. */
+function setPhrased(el, text) {
+  const parts = text.split("|").filter(Boolean).map((part) => {
+    const span = document.createElement("span");
+    span.className = "ph";
+    span.textContent = part;
+    return span;
+  });
+  el.replaceChildren(...parts);
+}
+
+function setText(el, text) {
+  if (text.includes("|")) setPhrased(el, text);
+  else if (el.hasAttribute("data-glue")) setGlued(el, text);
+  else el.textContent = text;
+}
+/* ------------------------------------------------------------------ */
 /* Showcase plates                                                     */
 /* ------------------------------------------------------------------ */
 function renderPlateText() {
@@ -388,7 +461,7 @@ function renderPlateText() {
   const img = $("plate-img");
   if (img) img.alt = plate.alt[state.lang];
   const cap = $("plate-caption");
-  if (cap) cap.textContent = dict[plate.capKey];
+  if (cap) setText(cap, dict[plate.capKey]);
   const title = $("window-title");
   if (title) title.textContent = `PersonaRadar — ${dict[plate.tabKey]}`;
 
@@ -610,7 +683,7 @@ function applyLanguage(lang) {
 
   for (const el of document.querySelectorAll("[data-i18n]")) {
     const key = el.getAttribute("data-i18n");
-    if (key && typeof dict[key] === "string") el.textContent = dict[key];
+    if (key && typeof dict[key] === "string") setText(el, dict[key]);
   }
 
   const toggle = $("lang-toggle");
@@ -719,7 +792,7 @@ function buildQr() {
   svg.setAttribute("viewBox", `0 0 ${N} ${N}`);
   svg.setAttribute("shape-rendering", "crispEdges");
   const g = document.createElementNS(NS, "g");
-  g.setAttribute("fill", "#1e1b17");
+  g.setAttribute("fill", "#191715");
 
   const inFinder = (x, y) =>
     (x < 8 && y < 8) || (x >= N - 8 && y < 8) || (x < 8 && y >= N - 8);
