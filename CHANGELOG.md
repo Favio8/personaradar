@@ -2,6 +2,14 @@
 
 All notable changes to **PersonaRadar** are documented in this file.
 
+## [0.2.53] - 2026-12-14
+
+### 官方网站与国内加速更新
+- 上线 PersonaRadar 官方网站（`https://favio8.github.io/personaradar/`），自动同步最新版本说明、Ed25519 签名清单、SHA-256 校验命令及魔搭社区（ModelScope）国内高速下载入口。
+- 修复桌面端应用内更新在 Windows 上忽略系统代理导致超时的问题（为 `reqwest` 启用 `system-proxy` 与 `http2`）。
+- 桌面端更新器新增「魔搭国内镜像 + 官网清单 + GitHub Releases」多源并发查重（防镜像滞后降级）与优先国内镜像、失败自动回退 GitHub 的下载链路；所有源仍强制执行内置 Ed25519 公钥验签与按源隔离的 HTTPS 重定向白名单。
+- 安装包下载新增 HTTP `Range` 断点续传与中途断流自动重试，更新卡片同步展示下载来源并新增「官网下载」快捷入口。
+
 ## [0.2.52] - 2026-12-14
 
 ### 飞书扫码直连与移动端通知

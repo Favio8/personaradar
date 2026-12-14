@@ -117,14 +117,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist/windows | Format-Table Name, Length -AutoSize
 
-      - name: Seed an isolated workspace with the verified 0.2.51 installer
+      - name: Seed an isolated workspace with the verified 0.2.52 installer
         shell: pwsh
         run: |
-          $baseline = "PersonaRadar-0.2.51-Windows-x64-Setup.exe"
+          $baseline = "PersonaRadar-0.2.52-Windows-x64-Setup.exe"
           $exe = Join-Path $env:RUNNER_TEMP $baseline
-          $uri = "https://github.com/Favio8/personaradar/releases/download/v0.2.51/$baseline"
+          $uri = "https://github.com/Favio8/personaradar/releases/download/v0.2.52/$baseline"
           Invoke-WebRequest -Uri $uri -OutFile $exe -MaximumRetryCount 3 -RetryIntervalSec 5
-          if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne "a68d794a510ea47945dc3fe3560f6380c8913cae480d2b6c7cbe897437b3b194") {
+          if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne "4e4a6a7f17c8bbeab6b2de36fcf5424bfb368396f209ed4b2873a1effb0978ac") {
             throw "Baseline installer checksum mismatch"
           }
           $dir = Join-Path $env:RUNNER_TEMP "pr-smoke"
