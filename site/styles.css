@@ -613,8 +613,17 @@ html[lang="zh-CN"] .hero-title {
   display: table;
 }
 
-.section-head.center .display em.dl {
+.section-head.center .display em.dl,
+.closing .display em.dl {
   margin-inline: auto;
+}
+
+/* Optically center large CJK headlines ending in full-width punctuation (， / 。)
+   whose trailing right-hand glyph whitespace otherwise pulls ink visually left. */
+html[lang="zh-CN"] .hero-title,
+html[lang="zh-CN"] .section-head.center .display,
+html[lang="zh-CN"] .closing .display {
+  padding-left: 0.46em;
 }
 
 @media (min-width: 861px) {
