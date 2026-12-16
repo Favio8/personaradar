@@ -562,20 +562,27 @@ def child(role):
 
         interactive = role == "interactive"
         news = role == "news"
-        if interactive or news:
+        if news:
             celery_app.conf.include = ("app.workers.radar_tasks",)
         queues = "desktop_news" if news else (
-            "desktop_interactive" if interactive else "core,llm,topic_research"
+            "desktop_interactive,desktop_maintenance"
+            if interactive
+            else "core,llm,topic_research"
         )
         node = os.environ["PERSONARADAR_WORKER"]
         if interactive:
             node = "interactive-" + node
         if news:
             node = "news-" + node
+        pool_args = (
+            ["--pool=threads", "--concurrency=3"]
+            if interactive
+            else ["--pool=solo"]
+        )
         celery_app.worker_main(
             [
                 "worker",
-                "--pool=solo",
+                *pool_args,
                 "--loglevel=WARNING",
                 "--queues=" + queues,
                 "--without-gossip",
@@ -1281,10 +1288,16 @@ def recover_workspace(redis):
                 mark_job_failed(
                     job, "上次工作台退出时扫描中断。已保存的论文可继续阅读，可以重新扫描。"
                 )
-        if interrupted or cancelled:
-            from app.workers.tasks import personalized_lock_key
+        # Unconditionally clear ephemeral Redis locks/semaphores persisted by AOF across
+        # abrupt exits: zero workers are alive here while holding the exclusive workspace lock.
+        from app.services.llm_concurrency import LLM_SEMAPHORE_KEYS
+        from app.workers.tasks import personalized_lock_key
 
-            redis.delete(personalized_lock_key(LOCAL_CHAT))
+        redis.delete(
+            personalized_lock_key(LOCAL_CHAT),
+            "desktop-news-delivery",
+            *LLM_SEMAPHORE_KEYS,
+        )
         translations = session.scalars(
             select(JobRun).where(
                 JobRun.kind == "abstract_translation",
@@ -1294,6 +1307,15 @@ def recover_workspace(redis):
         )
         for job in translations:
             mark_job_failed(job, "上次退出工作台时翻译中断，请重试。")
+        interrupted_summaries = session.scalars(
+            select(JobRun).where(
+                JobRun.kind == "desktop_news_summary",
+                JobRun.chat_id == LOCAL_CHAT,
+                JobRun.status.in_([JobStatus.PENDING, JobStatus.RUNNING]),
+            )
+        )
+        for job in interrupted_summaries:
+            mark_job_failed(job, "上次退出工作台时 AI 全文速览中断，请重试。")
         interrupted_news = session.scalars(select(JobRun).where(
             JobRun.kind.in_(("desktop_news_digest", "desktop_news_realtime")),
             JobRun.status == JobStatus.RUNNING,
@@ -1363,6 +1385,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
         ARXIV_MAX_CANDIDATES="12",
         DISCOVERY_LLM_SHORTLIST_LIMIT="12",
         LLM_ANALYSIS_CONCURRENCY="1",
+        LLM_ENDPOINT_MAX_CONCURRENCY="1",
         TOPIC_SEARCH_MODE="free",
         ADMIN_API_TOKEN=creds["admin"],
         ADMIN_INITIAL_PASSWORD=creds["admin"],
@@ -1467,7 +1490,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
 
     def refresh_startup_preview(base_url):
         try:
-            response = http.get(base_url + "/api/member/radar/delivery/startup-preview")
+            response = http.get(base_url + "/api/member/radar/delivery/startup-preview", timeout=10)
             if not response.is_success:
                 LOG.warning("Startup preview unavailable (HTTP %s)", response.status_code)
                 return
@@ -1762,13 +1785,24 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                 services[role] = "failed"
 
         def restart_bundled_ollama():
+            nonlocal managed
             try:
-                start("ollama", [ROOT / "ollama/ollama.exe", "serve"], extra={
-                    "OLLAMA_HOST": managed, "OLLAMA_MODELS": str(storage), "OLLAMA_NOPRUNE": "true",
-                    "OLLAMA_MAX_LOADED_MODELS": "1", "OLLAMA_NUM_PARALLEL": "1",
-                }, private=True)
-                services["model"] = "starting"
-                service_deadlines["model"] = time.monotonic() + 60
+                new_port, _proc = start_bundled_ollama(
+                    start,
+                    lambda p: url_ok(f"http://127.0.0.1:{p}/api/version"),
+                    stopping,
+                    storage,
+                    used_ports,
+                    attempts=3,
+                    limit=20,
+                )
+                if new_port is not None:
+                    managed = f"http://127.0.0.1:{new_port}"
+                    os.environ["OLLAMA_BASE_URL"] = managed
+                    os.environ["PERSONARADAR_MODEL_HOST"] = managed
+                    services["model"] = "ready"
+                    return
+                services["model"] = "failed"
             except OSError:
                 LOG.exception("Could not restart the bundled model service")
                 services["model"] = "failed"
@@ -1898,7 +1932,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                 publish()
             if time.monotonic() >= next_preview_refresh:
                 refresh_startup_preview(base)
-                next_preview_refresh = time.monotonic() + 60
+                next_preview_refresh = time.monotonic() + 300
             time.sleep(0.6)
     finally:
         worker_roles = ("worker", "interactive", "news")

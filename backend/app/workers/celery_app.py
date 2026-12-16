@@ -242,7 +242,36 @@ celery_app.conf.update(
         "research_radar.analyze_personalized_paper": {"queue": "llm"},
         "research_radar.prepare_hot_observations": {"queue": "llm"},
         "research_radar.send_hot_delivery": {"queue": "llm"},
-        "research_radar.generate_direction": {"queue": "llm"},
+        "research_radar.generate_direction": {
+            "queue": "desktop_maintenance" if settings.desktop_managed else "llm",
+        },
+        "research_radar.resolve_direction_paper": {
+            "queue": "desktop_maintenance" if settings.desktop_managed else "core",
+        },
+        "research_radar.process_feedback": {
+            "queue": "desktop_maintenance" if settings.desktop_managed else "core",
+        },
+        "research_radar.record_search": {
+            "queue": "desktop_maintenance" if settings.desktop_managed else "core",
+        },
+        "research_radar.reconcile_stuck_jobs": {
+            "queue": "desktop_maintenance" if settings.desktop_managed else "core",
+        },
+        "research_radar.reconcile_research_updates": {
+            "queue": "desktop_maintenance" if settings.desktop_managed else "core",
+        },
+        "research_radar.reconcile_topic_research": {
+            "queue": "desktop_maintenance" if settings.desktop_managed else "core",
+        },
+        "research_radar.expire_direction_tasks": {
+            "queue": "desktop_maintenance" if settings.desktop_managed else "core",
+        },
+        "research_radar.cleanup_direction_files": {
+            "queue": "desktop_maintenance" if settings.desktop_managed else "core",
+        },
+        "research_radar.daily_profile_decay": {
+            "queue": "desktop_maintenance" if settings.desktop_managed else "core",
+        },
         "research_radar.run_paper_abstract_translation": {
             "queue": "desktop_interactive" if settings.desktop_managed else "llm",
         },

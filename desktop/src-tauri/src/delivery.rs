@@ -1,4 +1,8 @@
-use std::{collections::VecDeque, sync::Mutex, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Mutex,
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -19,6 +23,7 @@ struct Notice {
 
 const POPUP: &str = "delivery-popup";
 const MAX_PENDING_POPUPS: usize = 16;
+const MAX_UNACKED_SHOWS_PER_NOTICE: u8 = 2;
 const ACK_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(0),
     Duration::from_secs(1),
@@ -46,6 +51,7 @@ pub struct Popup {
 struct PopupQueue {
     active: Option<Popup>,
     pending: VecDeque<Popup>,
+    unacked_shows: HashMap<i64, u8>,
 }
 
 impl PopupQueue {
@@ -58,6 +64,14 @@ impl PopupQueue {
     }
 
     fn enqueue_or_activate(&mut self, popup: Popup) -> Option<Popup> {
+        if self.unacked_shows.len() > 256 && !self.unacked_shows.contains_key(&popup.id) {
+            self.unacked_shows.clear();
+        }
+        let count = self.unacked_shows.entry(popup.id).or_insert(0);
+        if *count >= MAX_UNACKED_SHOWS_PER_NOTICE {
+            return None;
+        }
+        *count = count.saturating_add(1);
         if self
             .active
             .as_ref()
@@ -115,16 +129,21 @@ impl PopupQueue {
 
     fn finish_ack(&mut self, lease_token: &str, succeeded: bool) -> Option<Popup> {
         let mut advance = false;
+        let mut acked_id = None;
         if let Some(item) = self.active.as_mut() {
             if item.lease_token == lease_token {
                 item.ack_in_flight = false;
                 if succeeded {
                     item.acked = true;
+                    acked_id = Some(item.id);
                 }
                 if item.acked && item.dismissed {
                     advance = true;
                 }
             }
+        }
+        if let Some(id) = acked_id {
+            self.unacked_shows.remove(&id);
         }
         if advance {
             if let Some(queued) = self.pending.pop_front() {

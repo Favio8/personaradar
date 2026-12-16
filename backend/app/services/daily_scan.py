@@ -45,13 +45,15 @@ class DailyScanPreferences(DailyScanInput):
 
 
 def read_preferences(settings: Settings) -> DailyScanPreferences:
-    try:
-        data = (settings.workspace_settings_dir / f"{SECTION}.json").read_text(encoding="utf-8")
-        return DailyScanPreferences.model_validate_json(data)
-    except FileNotFoundError:
+    from app.core.workspace_settings import read_workspace_preferences
+
+    raw = read_workspace_preferences(settings, SECTION)
+    if not raw:
         return DailyScanPreferences()
-    except (OSError, UnicodeError, ValidationError):
-        logger.warning("Daily scan preferences could not be read; schedule is inactive")
+    try:
+        return DailyScanPreferences.model_validate(raw)
+    except ValidationError:
+        logger.warning("Daily scan preferences could not be validated; schedule is inactive")
         return DailyScanPreferences()
 
 
@@ -162,12 +164,41 @@ def preferences_payload(
 def claim_due_scan(session: Session, settings: Settings, now: datetime) -> str | None:
     if not settings.desktop_managed or not settings.single_user_mode:
         return None
-    if not read_preferences(settings).enabled:
+    initial_prefs = read_preferences(settings)
+    if not initial_prefs.enabled:
         return None
+    initial_slot = preparation_slot(now, settings, initial_prefs)
+    lead = PAPER_PREPARE_LEAD if settings.desktop_managed else timedelta()
+    if (
+        initial_slot - lead > now
+        or (initial_prefs.enabled_since and initial_slot < initial_prefs.enabled_since)
+    ):
+        return None
+    preflight_account = session.scalar(
+        select(MemberAccount).where(
+            MemberAccount.open_id == LOCAL_SCHOLAR, MemberAccount.enabled.is_(True)
+        )
+    )
+    if preflight_account is None:
+        return None
+    preflight_existing = slot_job(session, preflight_account.id, initial_slot)
+    preflight_prepared = bool(
+        preflight_existing and scan_status(preflight_existing) == "prepared"
+    )
+    # Probe model readiness BEFORE acquiring the global scan advisory lock, except when
+    # delivery only needs to push an already-prepared batch.
+    if not preflight_prepared:
+        try:
+            if settings.llm_provider == "ollama":
+                probe_ollama_readiness(settings)
+            else:
+                check_llm_config(settings)
+        except (LlmConfigurationError, LlmUnavailableError):
+            return None
+
     lock_workspace_scans(session)
     prefs = read_preferences(settings)
     slot = preparation_slot(now, settings, prefs)
-    lead = PAPER_PREPARE_LEAD if settings.desktop_managed else timedelta()
     if (
         not prefs.enabled or slot - lead > now
         or (prefs.enabled_since and slot < prefs.enabled_since)
@@ -200,13 +231,6 @@ def claim_due_scan(session: Session, settings: Settings, now: datetime) -> str |
         return None
     snapshot = build_profile_input_snapshot(session, account.open_id)
     if not scan_profile_ready(snapshot):
-        return None
-    try:
-        if settings.llm_provider == "ollama":
-            probe_ollama_readiness(settings)
-        else:
-            check_llm_config(settings)
-    except (LlmConfigurationError, LlmUnavailableError):
         return None
 
     if existing is None:

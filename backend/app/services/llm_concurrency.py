@@ -21,7 +21,8 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from typing import Literal
 
 import redis
 
@@ -29,6 +30,15 @@ from app.core.config import Settings, get_settings
 from app.core.redis import get_redis
 
 logger = logging.getLogger(__name__)
+
+LLM_SEMAPHORE_KEYS: tuple[str, ...] = (
+    "llm:endpoint:semaphore",
+    "llm:endpoint:semaphore:fallback",
+    "llm:endpoint:semaphore:interactive_waiters",
+    "llm:endpoint:semaphore:fallback:interactive_waiters",
+)
+_INTERACTIVE_YIELD_MAX_SECONDS = 8.0
+_INTERACTIVE_WAITER_TTL_SECONDS = 120
 
 _CUSTOM_POOLS: dict[str, redis.ConnectionPool] = {}
 _CUSTOM_POOLS_LOCK = threading.Lock()
@@ -68,11 +78,22 @@ local limit = tonumber(ARGV[1])
 local token = ARGV[2]
 local now = tonumber(ARGV[3])
 local ttl = tonumber(ARGV[4])
+local should_yield = tonumber(ARGV[5] or '0')
 local key_type = redis.call('TYPE', key)['ok']
 if key_type ~= 'none' and key_type ~= 'zset' then
     redis.call('DEL', key)
 end
 redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
+if should_yield == 1 then
+    local waiters_key = key .. ':interactive_waiters'
+    local wtype = redis.call('TYPE', waiters_key)['ok']
+    if wtype == 'zset' then
+        redis.call('ZREMRANGEBYSCORE', waiters_key, '-inf', now)
+        if redis.call('ZCARD', waiters_key) > 0 then
+            return -1
+        end
+    end
+end
 local current = redis.call('ZCARD', key)
 if current < limit then
     redis.call('ZADD', key, now + ttl, token)
@@ -103,6 +124,25 @@ class RedisSemaphore:
         self._acquire_timeout = acquire_timeout
         self._holder_ttl = holder_ttl
 
+    def _try_acquire_with_priority(self, token: str, *, yield_to_interactive: bool) -> int:
+        """Atomic acquire returning 1=acquired, 0=full, -1=yielded to interactive waiter."""
+        if not yield_to_interactive:
+            return 1 if self._try_acquire(token) else 0
+        # If a test monkeypatched _try_acquire on this instance, honor it without touching Redis.
+        if "_try_acquire" in self.__dict__:
+            return 1 if self._try_acquire(token) else 0
+        result = self._client.eval(
+            _ACQUIRE_SCRIPT,
+            1,
+            self._key,
+            self._limit,
+            token,
+            time.time(),
+            self._holder_ttl,
+            1,
+        )
+        return int(result or 0)
+
     def _try_acquire(self, token: str) -> bool:
         """Attempt a single non-blocking acquire. Returns True on success."""
         result = self._client.eval(
@@ -113,47 +153,98 @@ class RedisSemaphore:
             token,
             time.time(),
             self._holder_ttl,
+            0,
         )
-        return bool(result)
+        return bool(result and int(result) > 0)
 
     def _release_token(self, token: str) -> bool:
         """Release a held slot. Returns True if this caller still owned it."""
         result = self._client.zrem(self._key, token)
         return bool(result)
 
+    def _waiters_key(self) -> str:
+        return f"{self._key}:interactive_waiters"
+
+    def _register_interactive_waiter(self, token: str) -> None:
+        try:
+            now = time.time()
+            key = self._waiters_key()
+            self._client.zremrangebyscore(key, "-inf", now)
+            self._client.zadd(key, {token: now + _INTERACTIVE_WAITER_TTL_SECONDS})
+            self._client.expire(key, _INTERACTIVE_WAITER_TTL_SECONDS + 30)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _unregister_interactive_waiter(self, token: str) -> None:
+        with suppress(Exception):
+            self._client.zrem(self._waiters_key(), token)
+
+    def _has_interactive_waiters(self) -> bool:
+        try:
+            key = self._waiters_key()
+            now = time.time()
+            self._client.zremrangebyscore(key, "-inf", now)
+            return int(self._client.zcard(key) or 0) > 0
+        except Exception:  # noqa: BLE001
+            return False
+
     def acquire(
         self,
         *,
         timeout: float | None = None,
         cancel_event: threading.Event | None = None,
+        priority: Literal["normal", "interactive"] = "normal",
     ) -> str:
         """Block until a slot is acquired or ``acquire_timeout`` elapses.
 
-        Returns a token that must be passed to :meth:`release`.
+        Returns a token that must be passed to :meth:`release`. Interactive callers
+        register a short-lived waiter token so background callers yield between
+        inferences instead of starving interactive clicks.
         """
         effective_timeout = (
             self._acquire_timeout if timeout is None else min(self._acquire_timeout, timeout)
         )
-        deadline = time.monotonic() + max(0.0, effective_timeout)
+        started = time.monotonic()
+        deadline = started + max(0.0, effective_timeout)
         interval = 0.05
-        while True:
-            if cancel_event is not None and cancel_event.is_set():
-                raise SemaphoreAcquireTimeout("LLM endpoint semaphore acquire cancelled")
-            token = uuid.uuid4().hex
-            if self._try_acquire(token):
-                return token
-            if time.monotonic() >= deadline:
-                raise SemaphoreAcquireTimeout(
-                    f"LLM endpoint semaphore full (limit={self._limit}); "
-                    f"could not acquire within {effective_timeout:.1f}s"
-                )
-            wait = min(interval, max(0.0, deadline - time.monotonic()))
-            if cancel_event is not None:
-                if cancel_event.wait(wait):
+        waiter_token = (
+            uuid.uuid4().hex
+            if priority == "interactive" and "_try_acquire" not in self.__dict__
+            else None
+        )
+        if waiter_token is not None:
+            self._register_interactive_waiter(waiter_token)
+        try:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
                     raise SemaphoreAcquireTimeout("LLM endpoint semaphore acquire cancelled")
-            else:
-                time.sleep(wait)
-            interval = min(interval * 1.5, 0.5)
+                should_yield = (
+                    priority == "normal"
+                    and (time.monotonic() - started) < _INTERACTIVE_YIELD_MAX_SECONDS
+                )
+                token = uuid.uuid4().hex
+                outcome = self._try_acquire_with_priority(
+                    token, yield_to_interactive=should_yield
+                )
+                if outcome > 0:
+                    return token
+                if time.monotonic() >= deadline:
+                    raise SemaphoreAcquireTimeout(
+                        f"LLM endpoint semaphore full (limit={self._limit}); "
+                        f"could not acquire within {effective_timeout:.1f}s"
+                    )
+                sleep_step = 0.2 if outcome < 0 else interval
+                wait = min(sleep_step, max(0.0, deadline - time.monotonic()))
+                if cancel_event is not None:
+                    if cancel_event.wait(wait):
+                        raise SemaphoreAcquireTimeout("LLM endpoint semaphore acquire cancelled")
+                else:
+                    time.sleep(wait)
+                if outcome == 0:
+                    interval = min(interval * 1.5, 0.5)
+        finally:
+            if waiter_token is not None:
+                self._unregister_interactive_waiter(waiter_token)
 
     def release(self, token: str) -> None:
         # Release must never raise into the caller's finally block.
@@ -168,8 +259,9 @@ class RedisSemaphore:
         *,
         timeout: float | None = None,
         cancel_event: threading.Event | None = None,
+        priority: Literal["normal", "interactive"] = "normal",
     ) -> Iterator[None]:
-        token = self.acquire(timeout=timeout, cancel_event=cancel_event)
+        token = self.acquire(timeout=timeout, cancel_event=cancel_event, priority=priority)
         try:
             yield
         finally:

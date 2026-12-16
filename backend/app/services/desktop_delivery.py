@@ -68,15 +68,15 @@ class FeishuConnectionMeta(BaseModel):
 
 
 def read_feishu_meta(settings: Settings) -> FeishuConnectionMeta:
-    try:
-        saved = (settings.workspace_settings_dir / f"{FEISHU_META_SECTION}.json").read_text(
-            encoding="utf-8"
-        )
-        return FeishuConnectionMeta.model_validate_json(saved)
-    except FileNotFoundError:
+    from app.core.workspace_settings import read_workspace_preferences
+
+    raw = read_workspace_preferences(settings, FEISHU_META_SECTION)
+    if not raw:
         return FeishuConnectionMeta()
-    except (OSError, UnicodeError, ValidationError):
-        logger.warning("Feishu connection metadata could not be read")
+    try:
+        return FeishuConnectionMeta.model_validate(raw)
+    except ValidationError:
+        logger.warning("Feishu connection metadata could not be validated")
         return FeishuConnectionMeta()
 
 
@@ -99,32 +99,47 @@ def record_feishu_delivery_status(
     if not settings.single_user_mode:
         return
     try:
-        current = read_feishu_meta(settings)
-        updated = current.model_copy(
-            update={
-                "last_delivery_at": at or datetime.now(UTC),
-                "last_delivery_kind": kind[:32],
-                "last_delivery_status": status[:32],
-                "last_delivery_error_code": error_code[:64],
-                "last_delivery_message_id": message_id[:128],
-            }
-        )
-        write_feishu_meta(settings, updated)
+        from app.core.workspace_settings import update_workspace_preferences
+
+        def _mutate(raw: dict[str, object]) -> dict[str, object]:
+            try:
+                current = (
+                    FeishuConnectionMeta.model_validate(raw) if raw else FeishuConnectionMeta()
+                )
+            except ValidationError:
+                current = FeishuConnectionMeta()
+            updated = current.model_copy(
+                update={
+                    "last_delivery_at": at or datetime.now(UTC),
+                    "last_delivery_kind": kind[:32],
+                    "last_delivery_status": status[:32],
+                    "last_delivery_error_code": error_code[:64],
+                    "last_delivery_message_id": message_id[:128],
+                }
+            )
+            return updated.model_dump(mode="json")
+
+        update_workspace_preferences(settings, FEISHU_META_SECTION, _mutate)
     except Exception:
         logger.warning("Could not persist Feishu delivery receipt metadata", exc_info=True)
 
 
 def read_delivery(settings: Settings) -> DeliveryPreferences:
-    try:
-        saved = (settings.workspace_settings_dir / f"{SECTION}.json").read_text(encoding="utf-8")
-        return DeliveryPreferences.model_validate_json(saved)
-    except FileNotFoundError:
+    from app.core.workspace_settings import read_workspace_preferences
+
+    target = settings.workspace_settings_dir / f"{SECTION}.json"
+    if not target.exists():
         from app.services.daily_scan import read_preferences
 
         legacy = read_preferences(settings)
         return DeliveryPreferences(news_enabled=legacy.enabled and legacy.include_news)
-    except (OSError, UnicodeError, ValidationError):
-        logger.warning("Desktop delivery preferences could not be read")
+    raw = read_workspace_preferences(settings, SECTION)
+    if not raw:
+        return DeliveryPreferences()
+    try:
+        return DeliveryPreferences.model_validate(raw)
+    except ValidationError:
+        logger.warning("Desktop delivery preferences could not be validated")
         return DeliveryPreferences()
 
 

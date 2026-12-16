@@ -3,7 +3,7 @@ import os
 import re
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlparse, urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
@@ -302,12 +302,30 @@ def test_model(
             )
         else:
             check_llm_config(candidate)
+            headers = {"Authorization": "Bearer " + candidate.openai_api_key.get_secret_value()}
+            base_url = candidate.openai_base_url.rstrip("/")
+            host = (urlparse(base_url).hostname or "").lower()
+            use_env_proxy = host not in {"127.0.0.1", "localhost", "::1"}
             response = httpx.get(
-                candidate.openai_base_url.rstrip("/") + "/models",
-                headers={"Authorization": "Bearer " + candidate.openai_api_key.get_secret_value()},
+                base_url + "/models",
+                headers=headers,
                 timeout=8,
-                trust_env=False,
+                trust_env=use_env_proxy,
             )
+            if response.status_code == 404:
+                probe = httpx.post(
+                    base_url + "/chat/completions",
+                    headers=headers,
+                    json={
+                        "model": candidate.openai_model,
+                        "messages": [{"role": "user", "content": "ping"}],
+                        "max_tokens": 1,
+                    },
+                    timeout=10,
+                    trust_env=use_env_proxy,
+                )
+                probe.raise_for_status()
+                return {"detail": "已连接，对话接口响应正常。"}
             response.raise_for_status()
             models = {row["id"] for row in response.json()["data"]}
             if candidate.openai_model not in models:

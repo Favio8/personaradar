@@ -116,7 +116,13 @@ def test_chat_routing(settings, service, vision):
             "format": schema or "json",
             "think": False,
             "stream": False,
-            "options": {"temperature": 0, "repeat_penalty": 1.08, "num_predict": 100},
+            "keep_alive": "10m",
+            "options": {
+                "temperature": 0,
+                "repeat_penalty": 1.08,
+                "num_predict": 100,
+                "num_ctx": 4096,
+            },
         },
     )
     service._primary_semaphore.slot.assert_called_once()
@@ -133,7 +139,7 @@ def test_chat_routing(settings, service, vision):
     "failure,count",
     [
         (httpx.ConnectError("refused"), 2),
-        (httpx.ReadTimeout("timeout"), 2),
+        (httpx.ReadTimeout("timeout"), 1),
         (httpx.RemoteProtocolError("closed"), 2),
         (response(500), 2),
         (response(400), 1),

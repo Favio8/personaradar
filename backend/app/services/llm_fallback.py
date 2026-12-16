@@ -92,10 +92,21 @@ def consecutive_failures() -> int:
     return int(val) if val else 0
 
 
+_INCR_WITH_EXPIRE_SCRIPT = """
+local count = redis.call('INCR', KEYS[1])
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+return count
+"""
+
+
 def increment_failure() -> int:
-    cnt = _client().incr(_KEY_FAILURES)
-    _client().expire(_KEY_FAILURES, 600)
-    return cnt
+    client = _client()
+    try:
+        return int(client.eval(_INCR_WITH_EXPIRE_SCRIPT, 1, _KEY_FAILURES, 600))
+    except AttributeError:
+        cnt = int(client.incr(_KEY_FAILURES))
+        client.expire(_KEY_FAILURES, 600)
+        return cnt
 
 
 def clear_failures() -> None:

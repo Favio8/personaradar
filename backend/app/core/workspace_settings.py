@@ -7,7 +7,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
@@ -120,6 +120,76 @@ def _section_file_lock(directory: Path, section: str) -> Iterator[None]:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
+def _read_json_file_with_retry(path: Path) -> dict[str, object] | None:
+    """Read a JSON dict file with transient Windows PermissionError retries."""
+    for attempt in range(6):
+        try:
+            raw = path.read_text(encoding="utf-8")
+            break
+        except FileNotFoundError:
+            return None
+        except PermissionError as exc:
+            if attempt == 5:
+                logger.warning("Ignoring unreadable workspace preference %s: %s", path.name, exc)
+                return None
+            time.sleep(0.02 * (attempt + 1))
+        except (OSError, UnicodeError) as exc:
+            logger.warning("Ignoring unreadable workspace preference %s: %s", path.name, exc)
+            return None
+    try:
+        values = json.loads(raw)
+    except (ValueError, TypeError) as exc:
+        logger.warning("Ignoring unreadable workspace preference %s: %s", path.name, exc)
+        return None
+    if not isinstance(values, dict):
+        logger.warning("Ignoring malformed workspace preference %s", path.name)
+        return None
+    return values
+
+
+def read_workspace_preferences(settings: Settings, section: str) -> dict[str, object]:
+    """Read an arbitrary workspace preference JSON section safely on Windows/Linux."""
+    path = settings.workspace_settings_dir / f"{section}.json"
+    return _read_json_file_with_retry(path) or {}
+
+
+def update_workspace_preferences(
+    settings: Settings,
+    section: str,
+    mutator: Callable[[dict[str, object]], dict[str, object]],
+) -> dict[str, object]:
+    """Atomically read-modify-write a workspace preference JSON section under lock."""
+    directory = settings.workspace_settings_dir
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = directory / f"{section}.json"
+    with _WRITE_LOCK, _section_file_lock(directory, section):
+        current = _read_json_file_with_retry(target) or {}
+        updated = mutator(dict(current))
+        _atomic_write_json(directory, target, updated)
+        return updated
+
+
+def _atomic_write_json(directory: Path, target: Path, values: dict[str, object]) -> None:
+    fd, filename = tempfile.mkstemp(dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(values, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        for attempt in range(8):
+            try:
+                os.replace(filename, target)
+                break
+            except PermissionError:
+                if attempt == 7:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+        with _SECTION_CACHE_LOCK:
+            _SECTION_CACHE.pop(target, None)
+    finally:
+        Path(filename).unlink(missing_ok=True)
+
+
 def _read_section_cached(path: Path) -> dict[str, object] | None:
     try:
         stat = path.stat()
@@ -137,17 +207,10 @@ def _read_section_cached(path: Path) -> dict[str, object] | None:
         if cached is not None and cached[0] == mtime_ns and cached[1] == size and cached[2] == ino:
             return cached[3]
 
-    try:
-        values = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    values = _read_json_file_with_retry(path)
+    if values is None:
         with _SECTION_CACHE_LOCK:
             _SECTION_CACHE.pop(path, None)
-        return None
-    except (OSError, ValueError, TypeError) as exc:
-        logger.warning("Ignoring unreadable workspace preference %s: %s", path.name, exc)
-        return None
-    if not isinstance(values, dict):
-        logger.warning("Ignoring malformed workspace preference %s", path.name)
         return None
     with _SECTION_CACHE_LOCK:
         _SECTION_CACHE[path] = (mtime_ns, size, ino, values)
@@ -197,21 +260,4 @@ def write_workspace_preferences(
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = directory / f"{section}.json"
     with _WRITE_LOCK, _section_file_lock(directory, section):
-        fd, filename = tempfile.mkstemp(dir=directory)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                json.dump(values, stream)
-                stream.flush()
-                os.fsync(stream.fileno())
-            for attempt in range(8):
-                try:
-                    os.replace(filename, target)
-                    break
-                except PermissionError:
-                    if attempt == 7:
-                        raise
-                    time.sleep(0.05 * (attempt + 1))
-            with _SECTION_CACHE_LOCK:
-                _SECTION_CACHE.pop(target, None)
-        finally:
-            Path(filename).unlink(missing_ok=True)
+        _atomic_write_json(directory, target, values)
