@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -284,6 +285,65 @@ def _clamp_inferred(weight: float) -> float:
     return max(0.0, min(float(W["inferred_cap"]), weight))
 
 
+_ARXIV_BROAD_CATEGORY_RE = re.compile(
+    r"^(?:cs|stat|math|physics|q-bio|q-fin|econ|eess)\.[a-z]{2,4}$",
+    re.IGNORECASE,
+)
+_GENERIC_INFERRED_TOPICS = frozenset(
+    {
+        "ai",
+        "artificial intelligence",
+        "machine learning",
+        "deep learning",
+        "neural network",
+        "neural networks",
+        "large language model",
+        "large language models",
+        "language model",
+        "language models",
+        "llm",
+        "llms",
+        "agent",
+        "agents",
+        "ai agent",
+        "ai agents",
+        "benchmark",
+        "benchmarks",
+        "evaluation",
+        "framework",
+        "system",
+        "systems",
+        "dataset",
+        "datasets",
+        "reasoning",
+        "optimization",
+        "generation",
+        "representation",
+        "training",
+        "inference",
+        "model",
+        "models",
+        "大模型",
+        "大语言模型",
+        "人工智能",
+        "机器学习",
+        "深度学习",
+        "基准测试",
+        "评估",
+    }
+)
+
+
+def is_generic_inferred_topic(term: str) -> bool:
+    """Return True for broad subject codes or generic AI buzzwords that pollute inferred weights."""
+    cleaned = term.strip().casefold()
+    if not cleaned or len(cleaned) < 2:
+        return True
+    if _ARXIV_BROAD_CATEGORY_RE.match(cleaned):
+        return True
+    return cleaned in _GENERIC_INFERRED_TOPICS
+
+
 def update_inferred_profile(session: Session, member_profile_id: int) -> dict[str, Any]:
     profile = _load_profile_for_update(session, member_profile_id)
     if profile is None:
@@ -359,7 +419,10 @@ def update_inferred_profile(session: Session, member_profile_id: int) -> dict[st
         target = neg_topic_weights if is_neg else topic_weights
         labels = neg_topic_labels if is_neg else topic_labels
         seen_in_event: set[str] = set()
-        for topic in topics:
+        # Drop overly broad category codes / generic AI buzzwords when specific topics exist.
+        specific_topics = [t for t in topics if not is_generic_inferred_topic(t)]
+        effective_topics = specific_topics if specific_topics else []
+        for topic in effective_topics:
             key = topic.casefold()
             if key in seen_in_event:
                 continue

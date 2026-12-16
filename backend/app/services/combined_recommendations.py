@@ -19,7 +19,20 @@ def fingerprint(context: MemberContext, *, personal: bool = False) -> str:
     data = context.model_dump()
     if personal:
         data.pop("lab_directions", None)
+        data.pop("soft_negative_topics", None)
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def explicit_constraints_fingerprint(context: MemberContext) -> str:
+    """Stable hash of explicit direction definitions (unaffected by transient feedback)."""
+    payload = {
+        "member_profile_id": context.member_profile_id,
+        "research_direction": context.research_direction,
+        "directions": [d.model_dump() for d in context.directions],
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()
 
 
 def combine(
@@ -92,6 +105,12 @@ def combine(
     evidence = {
         "context_hash": fingerprint(context),
         "personal_hash": fingerprint(context, personal=True),
+        "constraints_hash": explicit_constraints_fingerprint(context),
+        **(
+            {"delivery_direction_ids": [d.direction_id for d in context.directions]}
+            if context.directions
+            else {}
+        ),
         "personal_score": pscore,
         "personal_reason": preason,
         "lab_hits": hits,
@@ -119,12 +138,23 @@ def delivery_result(
     _, _, negatives = build_context_keywords(profile)
     if any(term.strip() and term.casefold() in corpus.casefold() for term in negatives):
         return False, "命中个人排除", 0
-    from app.services.pipeline import to_member_context
+    from app.services.pipeline import scan_direction_context, to_member_context
 
     context = to_member_context(profile, session, settings)
-    personal_ok = int(evidence.get("personal_score") or 0) >= threshold and evidence.get(
-        "personal_hash"
-    ) == fingerprint(context, personal=True)
+    scoped_ids = evidence.get("delivery_direction_ids")
+    scoped_context = (
+        scan_direction_context(context, set(scoped_ids))
+        if isinstance(scoped_ids, list) and scoped_ids and context.directions
+        else context
+    )
+    personal_hash_ok = evidence.get("personal_hash") == fingerprint(scoped_context, personal=True)
+    constraints_hash_ok = bool(
+        evidence.get("constraints_hash")
+        and evidence.get("constraints_hash") == explicit_constraints_fingerprint(scoped_context)
+    )
+    personal_ok = int(evidence.get("personal_score") or 0) >= threshold and (
+        personal_hash_ok or constraints_hash_ok
+    )
     known = {d.direction_id: d for d in context.lab_directions}
     valid: list[dict[str, Any]] = []
     for hit in evidence.get("lab_hits") or []:

@@ -92,6 +92,7 @@ from app.services.follow_service import (
 from app.services.goal_search import goal_source_constraint
 from app.services.jobs import (
     JobCancelledError,
+    ScanTimeoutError,
     mark_job_completed,
     mark_job_failed,
     mark_job_running,
@@ -151,6 +152,7 @@ class CandidateDiscovery:
     fallback_reason: str | None = None
     errors: tuple[str, ...] = ()
     failed_sources: tuple[str, ...] = ()
+    recovered_sources: tuple[str, ...] = ()
     source_failure_details: dict[str, dict[str, str]] = field(default_factory=dict)
     screen_scores: dict[str, dict[int, int]] = field(default_factory=dict)
     search_steps: list[dict[str, object]] = field(default_factory=list)
@@ -468,10 +470,12 @@ def select_screened_with_member_quota(
             if _try_add(paper):
                 taken += 1
 
-    # Phase 2: fill remaining slots by global score order.
-    for paper, _score, _reason in ranked:
+    # Phase 2: fill remaining slots by global score order while respecting screen_floor.
+    for paper, score, _reason in ranked:
         if len(selected) >= limit:
             break
+        if screen_floor > 0 and score < screen_floor:
+            continue
         _try_add(paper)
 
     return selected[:limit]
@@ -573,6 +577,17 @@ def to_member_context(
         for word in (profile.keywords or [])
         if not _is_explicitly_excluded_term(word, explicitly_excluded)
     ]
+    from app.services.profile_learning import build_inferred_negative_topics
+
+    dir_positive_terms: list[str] = []
+    for d in directions:
+        dir_positive_terms.extend(
+            [d.name, *(d.keywords or []), *(d.methods or []), *(d.tasks or [])]
+        )
+    soft_negatives = build_inferred_negative_topics(
+        profile,
+        positive_terms=[*(keywords or fallback_keywords), *dir_positive_terms],
+    )
     return MemberContext(
         member_profile_id=profile.id,
         open_id=profile.open_id,
@@ -580,6 +595,7 @@ def to_member_context(
         # primary explicit input; extra keywords stay as independent preferences.
         research_direction="" if directions else (direction or profile.research_direction),
         keywords=keywords or fallback_keywords,
+        soft_negative_topics=soft_negatives,
         directions=directions,
         lab_directions=lab,
     )
@@ -1225,21 +1241,29 @@ class PipelineService:
             search_steps=steps,
         )
 
+    @staticmethod
+    def _normalized_title_key(title: str) -> str:
+        return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", (title or "").casefold())
+
     def _discover_from_goal_plan(
         self, goal_plan: GoalPlan, contexts: list[MemberContext], candidate_limit: int,
         on_progress: Callable[[int], None] | None = None,
         retry_sources: list[str] | None = None,
         goal: str = "",
+        exclude_identities: set[tuple[str, str]] | None = None,
+        exclude_titles: set[str] | None = None,
     ) -> CandidateDiscovery:
         if retry_sources is None and (goal or uses_visual_followup(self._settings)):
             return self._adaptive_goal_discovery(
                 goal, goal_plan, contexts, candidate_limit, on_progress,
             )
         cutoff = datetime.now(UTC) - timedelta(days=goal_plan.lookback_days)
-        per_query_limit = max(1, math.ceil(candidate_limit / len(goal_plan.queries)))
+        fetch_pool_target = max(candidate_limit * 2, 16) if not retry_sources else candidate_limit
+        per_query_limit = max(6, math.ceil(fetch_pool_target / max(1, len(goal_plan.queries))))
         hits: list[PaperCandidate] = []
         errors: list[str] = []
         failed_sources: set[str] = set()
+        fallback_triggered_for: set[str] = set()
         failure_details: dict[str, dict[str, str]] = {}
         executed_sources: list[str] = []
         rss_categories: list[str] = []
@@ -1259,24 +1283,27 @@ class PipelineService:
                 if name == "arxiv":
                     try:
                         papers = self._arxiv.search(
-                            goal_plan.queries, candidate_limit,
+                            goal_plan.queries, fetch_pool_target,
                             lookback_days=goal_plan.lookback_days,
                         )
                         if not papers:
                             papers = self._arxiv.search(
                                 goal_plan.queries,
-                                candidate_limit,
+                                fetch_pool_target,
                                 lookback_days=goal_plan.lookback_days,
                                 relaxed=True,
                             )
                     except (httpx.HTTPError, OSError, RuntimeError, TimeoutError) as exc:
                         arxiv_failed = True
-                        errors.append(f"{name}: {exc}")
+                        msg = f"{name}: {exc}"
+                        errors.append(msg)
                         failed_sources.add(name)
                         failure_details[name] = classify_source_failure(name, exc)
                 hits.extend(from_arxiv_paper(paper) for paper in papers)
                 if name == "arxiv_rss" or (not papers and not retry_sources):
                     if name == "arxiv":
+                        if arxiv_failed:
+                            fallback_triggered_for.add("arxiv")
                         if "crossref" not in sources:
                             sources.append("crossref")
                         note = (
@@ -1306,11 +1333,12 @@ class PipelineService:
                             rss_papers, key=lambda p: lexical_score(p, search_context), reverse=True
                         )
                         hits.extend(
-                            p for p in ranked_rss[:candidate_limit]
+                            p for p in ranked_rss[:fetch_pool_target]
                             if lexical_score(p, search_context) > 0
                         )
                     except (ArxivRssError, ValueError, RuntimeError) as exc:
-                        errors.append(f"arxiv_rss: {exc}")
+                        msg = f"arxiv_rss: {exc}"
+                        errors.append(msg)
                         failed_sources.add("arxiv_rss")
                         failure_details["arxiv_rss"] = classify_source_failure("arxiv_rss", exc)
                 continue
@@ -1326,7 +1354,8 @@ class PipelineService:
                     source_hits += len(batch)
                 except (httpx.HTTPError, OSError, RuntimeError, TimeoutError, ValueError) as exc:
                     safe_err = re.sub(r"(api_key=)[^&\s]+", r"\1***", str(exc), flags=re.I)
-                    errors.append(f"{name}: {safe_err}")
+                    msg = f"{name}: {safe_err}"
+                    errors.append(msg)
                     failed_sources.add(name)
                     has_key = self._source_has_api_key(name)
                     failure_details[name] = classify_source_failure(
@@ -1348,6 +1377,7 @@ class PipelineService:
                 and source_hits == 0
                 and name in failed_sources
             ):
+                fallback_triggered_for.add("semantic_scholar")
                 added: list[str] = []
                 for backup in ("arxiv", "crossref"):
                     if backup not in sources:
@@ -1362,14 +1392,63 @@ class PipelineService:
                     )
                     if s2_note not in fallback_notes:
                         fallback_notes.append(s2_note)
-        pool = dedupe_by_doi(
-            [p for p in hits if published_since(p, cutoff)]
+        # Dedupe by DOI and normalized title so cross-source copies (arXiv vs Crossref/S2)
+        # do not occupy multiple slots or bypass already-pushed tracking.
+        raw_pool = dedupe_by_doi([p for p in hits if published_since(p, cutoff)])
+        deduped_pool: list[PaperCandidate] = []
+        seen_titles: set[str] = set()
+        for candidate in raw_pool:
+            tkey = self._normalized_title_key(candidate.title)
+            if tkey and len(tkey) >= 12 and tkey in seen_titles:
+                continue
+            if tkey:
+                seen_titles.add(tkey)
+            deduped_pool.append(candidate)
+
+        # Exclude already-pushed and recently-rejected papers BEFORE shortlist truncation
+        # so fresh papers are never crowded out of the top-K window.
+        if exclude_identities or exclude_titles:
+            fresh_pool = [
+                p
+                for p in deduped_pool
+                if _goal_targets_paper(goal, p)
+                or (
+                    (p.source, p.external_id) not in (exclude_identities or set())
+                    and (
+                        not (tk := self._normalized_title_key(p.title))
+                        or len(tk) < 12
+                        or tk not in (exclude_titles or set())
+                    )
+                )
+            ]
+            # Keep original pool only if every single hit was already pushed and we want
+            # accurate "previously_pushed" reporting downstream.
+            pool = fresh_pool if fresh_pool else deduped_pool
+        else:
+            pool = deduped_pool
+
+        # Prefer newer submissions when relevance ties by pre-sorting pool newest-first
+        # (stable sort preserves original source order when timestamps tie or are missing).
+        pool.sort(
+            key=lambda p: p.published_at.timestamp() if p.published_at is not None else 0.0,
+            reverse=True,
         )
+
+        # If a failed source triggered an automatic backup that succeeded and delivered
+        # candidates, keep failed_sources/errors for transparency and optional retry while
+        # recording recovered_sources so routine scans are not falsely marked "partial".
+        recovered_sources: tuple[str, ...] = ()
+        if not retry_sources and pool and fallback_triggered_for:
+            recovered_sources = tuple(sorted(failed_sources & fallback_triggered_for))
+
         selected, scores, screen_errors, count = self._shortlist_and_screen(
             pool, contexts, candidate_limit,
             lite=self._settings.desktop_managed and len(pool) <= candidate_limit,
             allow_rescue=False, on_progress=on_progress,
         )
+        # If LLM screening batch fell back cleanly to lexical shortlist and produced
+        # candidates, avoid tainting the whole scan status with a non-fatal screen error.
+        reported_screen_errors = [] if selected else list(screen_errors)
         return CandidateDiscovery(
             candidates=selected,
             source="goal_plan:" + ",".join(executed_sources),
@@ -1377,8 +1456,9 @@ class PipelineService:
             categories=rss_categories,
             rss_raw_count=len(rss_papers),
             fallback_reason="；".join(fallback_notes) or None,
-            errors=tuple(errors + screen_errors),
+            errors=tuple(errors + reported_screen_errors),
             failed_sources=tuple(sorted(failed_sources)),
+            recovered_sources=recovered_sources,
             source_failure_details=failure_details,
             screen_scores=scores,
             screened_count=count,
@@ -1396,10 +1476,19 @@ class PipelineService:
         goal_plan: GoalPlan | None = None,
         retry_sources: list[str] | None = None,
         goal: str = "",
+        exclude_identities: set[tuple[str, str]] | None = None,
+        exclude_titles: set[str] | None = None,
     ) -> CandidateDiscovery:
         if goal_plan is not None:
             return self._discover_from_goal_plan(
-                goal_plan, contexts, candidate_limit, on_progress, retry_sources, goal,
+                goal_plan,
+                contexts,
+                candidate_limit,
+                on_progress,
+                retry_sources,
+                goal,
+                exclude_identities=exclude_identities,
+                exclude_titles=exclude_titles,
             )
         config = normalize_direction_config(direction_config)
         if query:
@@ -1779,6 +1868,7 @@ class PipelineService:
         allow_deep: bool = True,
         delivery_direction_ids: set[int] | None = None,
         evidence_goal: str = "",
+        precomputed_visual: dict[str, Any] | None = None,
     ) -> list[int]:
         from app.services.recommendation_text import (
             compose_recommendation_reason,
@@ -2078,6 +2168,7 @@ class PipelineService:
                     load_pdf=partial(personal_pdf, self._session, paper, self._settings),
                     confirmed_directions=[d.model_dump() for d in context.directions],
                     allow_deep=allow_deep,
+                    precomputed_visual=precomputed_visual,
                     **decision_kwargs,
                     withdrawn=bool((paper.raw or {}).get("withdrawn")),
                     duplicate=False
@@ -2103,6 +2194,10 @@ class PipelineService:
                 if decision_outcomes is not None and snapshot.get("vision_retryable"):
                     decision_outcomes["vision_unavailable"] = (
                         decision_outcomes.get("vision_unavailable", 0) + 1
+                    )
+                if decision_outcomes is not None and snapshot.get("model_degraded"):
+                    decision_outcomes["model_degraded"] = (
+                        decision_outcomes.get("model_degraded", 0) + 1
                     )
                 if decision_outcomes is not None and wanted_table and (
                     not snapshot["deliverable"] or snapshot["decision"]["tier"] != "must_read"
@@ -3423,6 +3518,7 @@ class PipelineService:
         errors: list[str] = []
         candidate_sources: set[str] = set()
         failed_sources: set[str] = set()
+        recovered_sources: set[str] = set()
         source_failure_details: dict[str, dict[str, str]] = {}
         search_steps: list[dict[str, object]] = []
         selected_categories: list[str] = []
@@ -3485,13 +3581,68 @@ class PipelineService:
                     coverage_target = (
                         len(active_profiles) * self._settings.discovery_per_member_quota
                     )
+                    desktop_floor = 10 if workspace_progress else self._settings.daily_max_papers
                     candidate_limit = min(
                         self._settings.arxiv_max_candidates,
-                        max(self._settings.daily_max_papers, coverage_target),
+                        max(desktop_floor, coverage_target),
                     )
                 chat_direction = (
                     chat.direction_config if isinstance(chat.direction_config, dict) else {}
                 )
+                already_pushed: set[int] = set()
+                exclude_identities: set[tuple[str, str]] = set()
+                exclude_titles: set[str] = set()
+                if workspace_progress:
+                    profile_ids = [profile.id for profile in active_profiles]
+                    pushed_rows = list(
+                        self._session.execute(
+                            select(Paper.id, Paper.source, Paper.external_id, Paper.title)
+                            .join(MemberRecommendation, MemberRecommendation.paper_id == Paper.id)
+                            .where(
+                                MemberRecommendation.chat_id == chat.chat_id,
+                                MemberRecommendation.member_profile_id.in_(profile_ids),
+                                MemberRecommendation.status == "pushed",
+                            )
+                        )
+                    )
+                    for pid, src, ext_id, ptitle in pushed_rows:
+                        already_pushed.add(pid)
+                        exclude_identities.add((src, ext_id))
+                        if tk := self._normalized_title_key(ptitle):
+                            exclude_titles.add(tk)
+                    # Also exclude recently-evaluated low-score papers (14d) and user-dismissed
+                    # not_relevant papers so they do not occupy fresh shortlist slots every day.
+                    if not goal:
+                        from app.db.models import MemberFeedback
+
+                        recent_reject_cutoff = datetime.now(UTC) - timedelta(days=14)
+                        rejected_rows = list(
+                            self._session.execute(
+                                select(Paper.source, Paper.external_id, Paper.title)
+                                .join(PaperMatch, PaperMatch.paper_id == Paper.id)
+                                .where(
+                                    PaperMatch.member_profile_id.in_(profile_ids),
+                                    PaperMatch.score < self._settings.recommendation_threshold,
+                                    PaperMatch.created_at >= recent_reject_cutoff,
+                                )
+                                .limit(400)
+                            )
+                        )
+                        dismissed_rows = list(
+                            self._session.execute(
+                                select(Paper.source, Paper.external_id, Paper.title)
+                                .join(MemberFeedback, MemberFeedback.paper_id == Paper.id)
+                                .where(
+                                    MemberFeedback.member_profile_id.in_(profile_ids),
+                                    MemberFeedback.action == "not_relevant",
+                                )
+                                .limit(400)
+                            )
+                        )
+                        for src, ext_id, ptitle in [*rejected_rows, *dismissed_rows]:
+                            exclude_identities.add((src, ext_id))
+                            if tk := self._normalized_title_key(ptitle):
+                                exclude_titles.add(tk)
                 discovered_at = time.monotonic()
                 progress("discovering")
                 discover_kwargs: dict[str, Any] = {}
@@ -3499,6 +3650,9 @@ class PipelineService:
                     discover_kwargs["retry_sources"] = retry_sources
                 if goal:
                     discover_kwargs["goal"] = goal
+                if exclude_identities or exclude_titles:
+                    discover_kwargs["exclude_identities"] = exclude_identities
+                    discover_kwargs["exclude_titles"] = exclude_titles
                 discovery = self._discover_candidates(
                     job.kind,
                     contexts,
@@ -3512,6 +3666,7 @@ class PipelineService:
                 )
                 search_steps.extend(discovery.search_steps)
                 failed_sources.update(discovery.failed_sources)
+                recovered_sources.update(discovery.recovered_sources)
                 source_failure_details.update(discovery.source_failure_details)
                 if failed_sources:
                     progress(
@@ -3537,19 +3692,6 @@ class PipelineService:
 
                 # Build (candidate, eligible) pairs, persist papers first (DB is not thread-safe)
                 pending: list[tuple[PaperCandidate, list[MemberProfile], Paper]] = []
-                already_pushed: set[int] = set()
-                if workspace_progress:
-                    already_pushed = set(
-                        self._session.scalars(
-                            select(MemberRecommendation.paper_id).where(
-                                MemberRecommendation.chat_id == chat.chat_id,
-                                MemberRecommendation.member_profile_id.in_(
-                                    [profile.id for profile in active_profiles]
-                                ),
-                                MemberRecommendation.status == "pushed",
-                            )
-                        )
-                    )
                 for candidate in candidates:
                     self._check_cancelled()
                     eligible = [
@@ -3681,7 +3823,7 @@ class PipelineService:
                                         previews=previews,
                                         matched=len(analyses),
                                     )
-                            except JobCancelledError:
+                            except (JobCancelledError, ScanTimeoutError):
                                 cancelled_mid_batch = True
                                 self._cancel_event.set()
                                 raise
@@ -3696,7 +3838,7 @@ class PipelineService:
                                 paper_errors.append(
                                     {"id": candidate.external_id, "stage": "analysis"}
                                 )
-                    except JobCancelledError:
+                    except (JobCancelledError, ScanTimeoutError):
                         cancelled_mid_batch = True
                         self._cancel_event.set()
                         raise
@@ -3727,6 +3869,49 @@ class PipelineService:
                         reviewed=0,
                     )
                 review_start = time.monotonic()
+                # Phase-batch 1B visual inspections across all deep candidates in one contiguous
+                # pass BEFORE 2B reviewing/critic/note synthesis so single-slot Ollama swaps
+                # 2B -> 1B -> 2B only twice per scan instead of 2 * N times.
+                precomputed_visuals: dict[int, dict[str, Any]] = {}
+                if (
+                    workspace_progress
+                    and evaluate_decisions
+                    and deep_ids
+                    and self._settings.llm_provider == "ollama"
+                    and bool(self._settings.minicpm_vision_model.strip())
+                    and not uses_visual_followup(self._settings)
+                ):
+                    from app.services.paper_decision import prefetch_visual_evidence_for_paper
+
+                    wanted_table_match = re.search(
+                        r"(?:\btable\s*|表\s*)(\d{1,3}[a-z]?)(?![a-z0-9])", goal, re.I
+                    )
+                    wanted_table_arg = wanted_table_match[1] if wanted_table_match else None
+                    for candidate, _eligible, paper in pending:
+                        if paper.id not in deep_ids or paper.id not in analyses:
+                            continue
+                        self._check_cancelled()
+                        try:
+                            precomputed_visuals[paper.id] = prefetch_visual_evidence_for_paper(
+                                self._llm,
+                                paper=paper,
+                                load_pdf=partial(
+                                    personal_pdf, self._session, paper, self._settings
+                                ),
+                                requested_table=wanted_table_arg,
+                                evidence_focus=goal if wanted_table_arg else "",
+                            )
+                            self._session.commit()
+                        except (JobCancelledError, ScanTimeoutError):
+                            raise
+                        except Exception:  # noqa: BLE001
+                            self._session.rollback()
+                            logger.warning(
+                                "Batched visual prefetch failed for paper %s; falling back inline",
+                                candidate.external_id,
+                                exc_info=True,
+                            )
+
                 # Persist analyses sequentially (DB session is not thread-safe)
                 for candidate, eligible, paper in pending:
                     self._check_cancelled()
@@ -3746,6 +3931,8 @@ class PipelineService:
                             persist_kwargs["evidence_goal"] = goal
                         if delivery_direction_ids:
                             persist_kwargs["delivery_direction_ids"] = delivery_direction_ids
+                        if paper.id in precomputed_visuals:
+                            persist_kwargs["precomputed_visual"] = precomputed_visuals[paper.id]
                         qualifying = self._persist_analysis(
                             paper,
                             analysis,
@@ -3778,7 +3965,7 @@ class PipelineService:
                             reviewed=analysis_successes,
                             eligible=total_prepared,
                         )
-                    except JobCancelledError:
+                    except (JobCancelledError, ScanTimeoutError):
                         raise
                     except Exception as exc:
                         self._session.rollback()
@@ -3861,6 +4048,11 @@ class PipelineService:
                 "screened_count": total_screened,
                 "fallback_reason": "; ".join(fallback_reasons) or None,
                 "failed_sources": sorted(failed_sources),
+                **(
+                    {"recovered_sources": sorted(recovered_sources)}
+                    if recovered_sources
+                    else {}
+                ),
                 **(
                     {"source_failure_details": dict(source_failure_details)}
                     if source_failure_details

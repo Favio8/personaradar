@@ -220,6 +220,9 @@ def test_prepare_reevaluates_already_pushed_paper_when_explicit_goal_targets_it(
     # No confirmed-direction account lookup; already_pushed query returns paper.id=77.
     session.scalar.return_value = None
     session.scalars.return_value = [77]
+    session.execute.return_value = [
+        (77, "arxiv", "1706.03762", "Attention Is All You Need"),
+    ]
     session.get.return_value = None
     profile = MemberProfile(
         id=1,

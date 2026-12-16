@@ -1,12 +1,13 @@
 """Evidence-backed decisions for personal paper scans."""
 
+import logging
 import re
 import unicodedata
 from collections.abc import Callable
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, StrictBool, StrictInt
+from pydantic import BaseModel, Field, StrictBool, StrictInt, ValidationError
 
 from app.core.config import Settings
 from app.db.models import MemberProfile, Paper
@@ -55,6 +56,7 @@ from app.services.text_grounding import (
 )
 
 DECISION_POLICY_VERSION = "minicpm-decision-v5"
+logger = logging.getLogger(__name__)
 MUST_READ_THRESHOLD = 80
 DAILY_DIGEST_THRESHOLD = 65
 
@@ -612,6 +614,99 @@ def _deterministic_text_critic(
     return issues
 
 
+def prefetch_visual_evidence_for_paper(
+    llm: LlmService,
+    *,
+    paper: Paper,
+    load_pdf: Callable[[], tuple[PaperDocument, bytes]],
+    requested_table: str | None = None,
+    evidence_focus: str = "",
+) -> dict[str, Any]:
+    """Run PDF acquisition + 1B vision table inspection in a contiguous batch pass.
+
+    Used by desktop scans to inspect all must_read candidates back-to-back so
+    single-slot Ollama only swaps 2B -> 1B -> 2B twice per scan instead of 2*N times.
+    """
+    failure: str | None = None
+    document_id: str | None = None
+    pdf_bytes: bytes | None = None
+    loaded_segments: list[dict[str, Any]] = []
+    visual_pages: list[int] = []
+    max_pdf_pages: int | None = None
+    try:
+        document, pdf_bytes = load_pdf()
+        document_id = document.id
+        loaded_segments = list(document.segments or [])
+        visual_pages = list(document.coverage.get("visual_pages", []))
+        max_pdf_pages = document.coverage.get("pages")
+        if requested_table:
+            wanted_label = requested_table.strip().casefold()
+            caption_pages = [
+                segment["page"]
+                for segment in document.segments
+                if any(
+                    (lbl := caption_table_label(line)) is not None
+                    and lbl.casefold() == wanted_label
+                    for line in str(segment.get("text") or "").splitlines()
+                )
+            ]
+            mention = re.compile(
+                rf"(?:table\s*|表\s*){re.escape(requested_table)}(?![A-Za-z0-9])",
+                re.I,
+            )
+            mention_pages = [
+                segment["page"]
+                for segment in document.segments
+                if mention.search(str(segment.get("text") or ""))
+            ]
+            matched_pages = list(dict.fromkeys([*caption_pages, *mention_pages]))
+            if matched_pages:
+                visual_pages = matched_pages
+    except paper_documents.FulltextUnavailable as exc:
+        failure = str(exc)
+    except OSError as exc:
+        failure = f"PDF 暂时无法保存：{exc.__class__.__name__}"
+
+    pages = visual_pages or []
+    inspected_pages = list(dict.fromkeys(p for p in pages if p >= 1))[:3]
+    items: list[EvidenceItem] = []
+    note = ""
+    vision_model: str | None = None
+    vision_retryable = False
+    outcome = "insufficient"
+    try:
+        items, note, vision_model = inspect_visual_evidence(
+            llm,
+            paper,
+            pdf_bytes,
+            pages,
+            requested_table=requested_table,
+            focus=evidence_focus,
+        )
+        outcome = "confirmed" if items else "insufficient"
+    except LlmUnavailableError:
+        items, note = [], "视觉服务暂不可用，可重新扫描"
+        vision_retryable = True
+        outcome = "unavailable"
+    except (LlmConfigurationError, ValueError):
+        items, note = [], "当前视觉模型未能完成核查"
+        outcome = "failed"
+    return {
+        "document_id": document_id,
+        "pdf_bytes": pdf_bytes,
+        "loaded_segments": loaded_segments,
+        "visual_pages": pages,
+        "inspected_pages": inspected_pages,
+        "max_pdf_pages": max_pdf_pages,
+        "failure": failure,
+        "items": items,
+        "note": note,
+        "vision_model": vision_model,
+        "vision_retryable": vision_retryable,
+        "outcome": outcome,
+    }
+
+
 def evaluate_paper_decision(
     llm: LlmService,
     *,
@@ -636,6 +731,7 @@ def evaluate_paper_decision(
     allow_deep: bool = True,
     requested_table: str | None = None,
     evidence_focus: str = "",
+    precomputed_visual: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     direction, keywords, negatives = build_context_keywords(profile)
     clean_directions = [
@@ -791,9 +887,32 @@ def evaluate_paper_decision(
     document_id = None
     vision_retryable = False
     model_degraded = False
-    try:
-        draft = llm.assess_paper_decision(context)
-    except LlmUnavailableError:
+    draft: dict[str, Any] | None = None
+    assess_error: Exception | None = None
+    for _assess_attempt in range(2):
+        try:
+            raw_draft = llm.assess_paper_decision(context)
+            if not isinstance(raw_draft, dict):
+                raise ValueError("assess_paper_decision returned non-object payload")
+            raw_rel = raw_draft.get("raw_relevance")
+            if isinstance(raw_rel, float) and not isinstance(raw_rel, bool):
+                raw_draft = {**raw_draft, "raw_relevance": int(round(raw_rel))}
+            draft = raw_draft
+            break
+        except LlmUnavailableError as exc:
+            assess_error = exc
+            break
+        except (ValueError, ValidationError) as exc:
+            assess_error = exc
+            logger.warning(
+                "Paper decision draft validation error (attempt %d/2) paper_id=%s: %s",
+                _assess_attempt + 1,
+                getattr(paper, "id", None),
+                exc,
+            )
+    if draft is None:
+        if not isinstance(assess_error, LlmUnavailableError):
+            raise assess_error if assess_error is not None else ValueError("Invalid draft")
         model_degraded = True
         text_model = (
             getattr(llm, "last_call_metadata", {}).get("model")
@@ -808,6 +927,8 @@ def evaluate_paper_decision(
         )
         downgrade_reason = (
             "模型服务暂不可用，已降级为仅摘要速览"
+            if isinstance(assess_error, LlmUnavailableError) and fallback_evidence
+            else "模型评估输出未通过校验，已降级为仅摘要速览"
             if fallback_evidence
             else "模型服务暂不可用且缺少可核对原文摘要，已丢弃"
         )
@@ -861,7 +982,7 @@ def evaluate_paper_decision(
             "critic_passed": False,
             "critic_reason": "",
         },
-        strict=True,
+        strict=False,
     )
     if any(item.source_id != "abstract" or item.page is not None for item in base.evidence):
         raise ValueError("Draft evidence must reference the supplied abstract")
@@ -928,8 +1049,9 @@ def evaluate_paper_decision(
     # Abstract evidence must quote the abstract verbatim, deduplicated and boilerplate-free.
     base.evidence = abstract_evidence.copy()
     if all_direction_terms and not grounded_dir_terms:
-        # Never allow must_read when zero confirmed-direction terms are grounded in abstract.
-        base.raw_relevance = min(base.raw_relevance, 72 if shared_overlaps else 45)
+        # Never allow must_read or daily_digest solely from broad shared buzzwords
+        # when zero confirmed-direction terms are grounded in the abstract.
+        base.raw_relevance = min(base.raw_relevance, 58 if shared_overlaps else 45)
         base.topic_fit = list(shared_overlaps[:3])
         if tier == "must_read":
             tier = (
@@ -958,75 +1080,100 @@ def evaluate_paper_decision(
         and not (followup_enabled and (withdrawn or duplicate))
     ):
         failure = None
-        if load_pdf and pdf_bytes is None:
-            try:
-                document, pdf_bytes = load_pdf()
-                document_id = document.id
-                loaded_segments = list(document.segments or [])
-                visual_pages = document.coverage.get("visual_pages", [])
-                max_pdf_pages = document.coverage.get("pages")
-                if requested_table:
-                    wanted_label = requested_table.strip().casefold()
-                    caption_pages = [
-                        segment["page"]
-                        for segment in document.segments
-                        if any(
-                            (lbl := caption_table_label(line)) is not None
-                            and lbl.casefold() == wanted_label
-                            for line in str(segment.get("text") or "").splitlines()
+        if precomputed_visual is not None and not followup_enabled:
+            document_id = precomputed_visual.get("document_id")
+            pdf_bytes = precomputed_visual.get("pdf_bytes")
+            loaded_segments = list(precomputed_visual.get("loaded_segments") or [])
+            pages = list(precomputed_visual.get("visual_pages") or [])
+            max_pdf_pages = precomputed_visual.get("max_pdf_pages")
+            failure = precomputed_visual.get("failure")
+            items = list(precomputed_visual.get("items") or [])
+            note = str(precomputed_visual.get("note") or "")
+            vision_model = precomputed_visual.get("vision_model")
+            vision_retryable = bool(precomputed_visual.get("vision_retryable"))
+            inspected_pages = list(precomputed_visual.get("inspected_pages") or [])
+            if pdf_bytes is not None and inspected_pages:
+                step: dict[str, Any] = {
+                    "stage": "inspect",
+                    "pages": inspected_pages,
+                    "model": vision_model,
+                    "outcome": precomputed_visual.get("outcome")
+                    or ("confirmed" if items else "insufficient"),
+                    "reason": note,
+                }
+                if items:
+                    step["observations"] = [item.model_dump() for item in items]
+                visual_review.append(step)
+        else:
+            if load_pdf and pdf_bytes is None:
+                try:
+                    document, pdf_bytes = load_pdf()
+                    document_id = document.id
+                    loaded_segments = list(document.segments or [])
+                    visual_pages = document.coverage.get("visual_pages", [])
+                    max_pdf_pages = document.coverage.get("pages")
+                    if requested_table:
+                        wanted_label = requested_table.strip().casefold()
+                        caption_pages = [
+                            segment["page"]
+                            for segment in document.segments
+                            if any(
+                                (lbl := caption_table_label(line)) is not None
+                                and lbl.casefold() == wanted_label
+                                for line in str(segment.get("text") or "").splitlines()
+                            )
+                        ]
+                        mention = re.compile(
+                            rf"(?:table\s*|表\s*){re.escape(requested_table)}(?![A-Za-z0-9])",
+                            re.I,
                         )
-                    ]
-                    mention = re.compile(
-                        rf"(?:table\s*|表\s*){re.escape(requested_table)}(?![A-Za-z0-9])",
-                        re.I,
+                        mention_pages = [
+                            segment["page"]
+                            for segment in document.segments
+                            if mention.search(str(segment.get("text") or ""))
+                        ]
+                        matched_pages = list(dict.fromkeys([*caption_pages, *mention_pages]))
+                        if matched_pages:
+                            visual_pages = matched_pages
+                except paper_documents.FulltextUnavailable as exc:
+                    failure = str(exc)
+                except OSError as exc:
+                    # A locked or full disk while caching the PDF downgrades instead of dropping it.
+                    failure = f"PDF 暂时无法保存：{exc.__class__.__name__}"
+            pages = visual_pages or []
+            inspected_pages = list(dict.fromkeys(p for p in pages if p >= 1))[:3]
+            direct_step: dict[str, Any] | None = None
+            if not followup_enabled and pdf_bytes is not None and inspected_pages:
+                direct_step = {"stage": "inspect", "pages": inspected_pages}
+                visual_review.append(direct_step)
+            try:
+                if followup_enabled:
+                    items, note, vision_model = inspect_with_followup(
+                        llm, paper, pdf_bytes, pages, max_pdf_pages, visual_review,
+                        requested_table, evidence_focus,
                     )
-                    mention_pages = [
-                        segment["page"]
-                        for segment in document.segments
-                        if mention.search(str(segment.get("text") or ""))
-                    ]
-                    matched_pages = list(dict.fromkeys([*caption_pages, *mention_pages]))
-                    if matched_pages:
-                        visual_pages = matched_pages
-            except paper_documents.FulltextUnavailable as exc:
-                failure = str(exc)
-            except OSError as exc:
-                # A locked or full disk while caching the PDF downgrades instead of dropping it.
-                failure = f"PDF 暂时无法保存：{exc.__class__.__name__}"
-        pages = visual_pages or []
-        inspected_pages = list(dict.fromkeys(p for p in pages if p >= 1))[:3]
-        direct_step: dict[str, Any] | None = None
-        if not followup_enabled and pdf_bytes is not None and inspected_pages:
-            direct_step = {"stage": "inspect", "pages": inspected_pages}
-            visual_review.append(direct_step)
-        try:
-            if followup_enabled:
-                items, note, vision_model = inspect_with_followup(
-                    llm, paper, pdf_bytes, pages, max_pdf_pages, visual_review,
-                    requested_table, evidence_focus,
-                )
-            else:
-                items, note, vision_model = inspect_visual_evidence(
-                    llm, paper, pdf_bytes, pages,
-                    requested_table=requested_table, focus=evidence_focus,
-                )
-                if direct_step is not None:
-                    direct_step.update(
-                        model=vision_model,
-                        outcome="confirmed" if items else "insufficient",
-                        reason=note,
+                else:
+                    items, note, vision_model = inspect_visual_evidence(
+                        llm, paper, pdf_bytes, pages,
+                        requested_table=requested_table, focus=evidence_focus,
                     )
-                    if items:
-                        direct_step["observations"] = [item.model_dump() for item in items]
-        except LlmUnavailableError:
-            items, note = [], "视觉服务暂不可用，可重新扫描"
-            vision_retryable = True
-            if visual_review:
-                visual_review[-1].update(outcome="unavailable", reason=note)
-        except (LlmConfigurationError, ValueError):
-            items, note = [], "当前视觉模型未能完成核查"
-            if visual_review:
-                visual_review[-1].update(outcome="failed", reason=note)
+                    if direct_step is not None:
+                        direct_step.update(
+                            model=vision_model,
+                            outcome="confirmed" if items else "insufficient",
+                            reason=note,
+                        )
+                        if items:
+                            direct_step["observations"] = [item.model_dump() for item in items]
+            except LlmUnavailableError:
+                items, note = [], "视觉服务暂不可用，可重新扫描"
+                vision_retryable = True
+                if visual_review:
+                    visual_review[-1].update(outcome="unavailable", reason=note)
+            except (LlmConfigurationError, ValueError):
+                items, note = [], "当前视觉模型未能完成核查"
+                if visual_review:
+                    visual_review[-1].update(outcome="failed", reason=note)
         note = failure or note
         if items:
             seen_ev = {
@@ -1255,6 +1402,11 @@ def evaluate_paper_decision(
                     page_count=int(sections.get("page_count") or 0),
                 )
             except Exception:  # noqa: BLE001 - deep note enriches must_read; never fail delivery
+                logger.warning(
+                    "Deep reading note synthesis failed for paper_id=%s",
+                    getattr(paper, "id", None),
+                    exc_info=True,
+                )
                 deep_note = None
     decision = PaperDecision.model_validate(
         {**base.model_dump(), "tier": tier, **verdict.model_dump()}
@@ -1272,7 +1424,13 @@ def evaluate_paper_decision(
     )
     if vision_retryable:
         reasons.append("vision_temporarily_unavailable")
-        deliverable = False
+        # When the user didn't request a specific table check and abstract evidence
+        # passed review, deliver as downgraded daily_digest rather than dropping the
+        # highest-scoring paper in the batch.
+        if requested_table or decision.tier != "daily_digest" or not abstract_evidence:
+            deliverable = False
+        else:
+            downgrade_reason = downgrade_reason or "视觉核查服务暂不可用，已先按摘要速览推送"
     return {
         "schema_version": 1,
         "policy_version": DECISION_POLICY_VERSION,

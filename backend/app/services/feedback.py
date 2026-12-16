@@ -40,10 +40,7 @@ def topics_for_paper(session: Session, paper: Paper) -> list[str]:
     topics = [str(item).strip() for item in (paper.categories or []) if str(item).strip()]
     summary = session.scalar(select(PaperSummary).where(PaperSummary.paper_id == paper.id))
     if summary is not None:
-        for keyword in summary.keywords or []:
-            clean = str(keyword).strip()
-            if clean:
-                topics.append(clean)
+        topics.extend(str(item).strip() for item in (summary.keywords or []) if str(item).strip())
     return list(dict.fromkeys(topics))
 
 

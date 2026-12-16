@@ -24,7 +24,51 @@ _STOP = {
     "models",
     "learning",
     "network",
+    "networks",
+    "large",
+    "language",
+    "llm",
+    "llms",
+    "agent",
+    "agents",
+    "benchmark",
+    "benchmarks",
+    "evaluation",
+    "system",
+    "systems",
+    "data",
+    "dataset",
+    "datasets",
+    "reasoning",
+    "ai",
+    "framework",
+    "method",
+    "methods",
+    "approach",
+    "paper",
+    "study",
+    "task",
+    "tasks",
+    "neural",
+    "deep",
+    "machine",
 }
+
+
+def _extract_tokens(parts: list[str]) -> set[str]:
+    tokens: set[str] = set()
+    for part in parts:
+        lowered = part.casefold().strip()
+        if not lowered:
+            continue
+        if len(lowered) >= 2 and lowered not in _STOP:
+            tokens.add(lowered)
+        for match in _TOKEN_RE.findall(lowered):
+            token = match.casefold()
+            if token in _STOP or len(token) < 2:
+                continue
+            tokens.add(token)
+    return tokens
 
 
 def tokenize_profile(context: MemberContext) -> set[str]:
@@ -35,36 +79,51 @@ def tokenize_profile(context: MemberContext) -> set[str]:
         parts.extend(direction.methods or [])
         parts.extend(direction.tasks or [])
         parts.extend(direction.keywords or [])
-    tokens: set[str] = set()
-    for part in parts:
-        lowered = part.casefold().strip()
-        if not lowered:
-            continue
-        if len(lowered) >= 2:
-            tokens.add(lowered)
-        for match in _TOKEN_RE.findall(lowered):
-            token = match.casefold()
-            if token in _STOP or len(token) < 2:
-                continue
-            tokens.add(token)
-    return tokens
+    return _extract_tokens(parts)
 
 
 def lexical_score(paper: PaperCandidate, context: MemberContext) -> int:
-    """High-recall overlap score in 0-100. A single real token hit is enough."""
-    tokens = tokenize_profile(context)
-    if not tokens:
+    """High-recall overlap score in 0-100, weighting confirmed directions over inferred keywords."""
+    direction_parts: list[str] = []
+    for direction in (*(context.directions or []), *(context.lab_directions or [])):
+        direction_parts.append(direction.name)
+        direction_parts.append(direction.overview)
+        direction_parts.extend(direction.methods or [])
+        direction_parts.extend(direction.tasks or [])
+        direction_parts.extend(direction.keywords or [])
+    dir_tokens = _extract_tokens(direction_parts)
+    kw_tokens = (
+        _extract_tokens([context.research_direction or "", *list(context.keywords or [])])
+        - dir_tokens
+    )
+    if not dir_tokens and not kw_tokens:
         return 0
     haystack = f"{paper.title}\n{paper.abstract}".casefold()
-    hits = 0
+    dir_hits = 0
+    kw_hits = 0
     weighted = 0
-    for token in tokens:
+    for token in dir_tokens:
         if token in haystack:
-            hits += 1
+            dir_hits += 1
+            weighted += min(len(token), 12) * 2
+    for token in kw_tokens:
+        if token in haystack:
+            kw_hits += 1
             weighted += min(len(token), 12)
-    if hits == 0:
+    if dir_hits == 0 and kw_hits == 0:
         return 0
-    return min(100, 20 + hits * 15 + weighted)
+    base_score = min(100, 20 + dir_hits * 20 + kw_hits * 10 + weighted)
+    # Apply a soft penalty for inferred negative topics from "not_relevant" feedback.
+    soft_negatives = getattr(context, "soft_negative_topics", None) or []
+    if soft_negatives:
+        neg_hits = sum(
+            1
+            for term in soft_negatives
+            if len(term.strip()) >= 2 and term.strip().casefold() in haystack
+        )
+        if neg_hits:
+            base_score = max(1, base_score - min(30, neg_hits * 12))
+    return base_score
 
 
 @dataclass(frozen=True, slots=True)

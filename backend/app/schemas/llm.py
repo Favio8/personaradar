@@ -65,6 +65,7 @@ class MemberContext(BaseModel):
     open_id: str
     research_direction: str
     keywords: list[str]
+    soft_negative_topics: list[str] = Field(default_factory=list)
     directions: list[DirectionContext] = Field(default_factory=list)
     lab_directions: list[LabDirectionContext] = Field(default_factory=list)
 

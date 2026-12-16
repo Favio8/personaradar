@@ -247,7 +247,7 @@ def test_feedback_corrections_survive_worker_reordering_and_redelivery(monkeypat
 
     engine, factory = _sqlite_session_factory(MemberProfile, Paper, MemberFeedback, ProfileEvent)
     monkeypatch.setattr(tasks, "SessionLocal", factory)
-    monkeypatch.setattr("app.services.feedback.topics_for_paper", lambda _s, _p: ["cs.AI"])
+    monkeypatch.setattr("app.services.feedback.topics_for_paper", lambda _s, _p: ["KV Cache"])
     now = datetime.now(UTC)
     try:
         with factory() as db:
@@ -273,7 +273,7 @@ def test_feedback_corrections_survive_worker_reordering_and_redelivery(monkeypat
             ]
             learned = db.get(MemberProfile, 1).profile_data["inferred"]
             assert learned["negative_topics"] == []
-            assert learned["directions"] == [{"name": "cs.AI", "weight": 0.3}]
+            assert learned["directions"] == [{"name": "KV Cache", "weight": 0.3}]
     finally:
         engine.dispose()
 
@@ -327,7 +327,7 @@ def test_process_feedback_and_process_comment_are_idempotent(monkeypatch) -> Non
             session.commit()
 
         monkeypatch.setattr(tasks, "SessionLocal", factory)
-        monkeypatch.setattr("app.services.feedback.topics_for_paper", lambda _s, _p: ["cs.AI"])
+        monkeypatch.setattr("app.services.feedback.topics_for_paper", lambda _s, _p: ["KV Cache"])
 
         # Redelivered process_feedback must only create ONE ProfileEvent.
         first_fb = tasks.process_feedback(1, 10, "interested")

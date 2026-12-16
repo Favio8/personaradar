@@ -1,4 +1,5 @@
 import threading
+import time
 from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Annotated, Literal
@@ -370,7 +371,11 @@ def regenerate_reading_note(
         )
 
     try:
-        llm = LlmService(settings)
+        llm = LlmService(
+            settings,
+            deadline_monotonic=time.monotonic() + 180.0,
+            priority="interactive",
+        )
         updated_snapshot = regenerate_deep_reading_note(
             llm,
             paper=paper,
@@ -388,8 +393,15 @@ def regenerate_reading_note(
     except (LlmConfigurationError, LlmUnavailableError) as exc:
         raise HTTPException(503, f"重新生成笔记失败：{exc}") from exc
 
-    rec.combined_evidence = {
-        **(rec.combined_evidence or {}),
+    locked_rec = session.scalar(
+        select(MemberRecommendation)
+        .where(MemberRecommendation.id == rec.id)
+        .with_for_update()
+    )
+    if locked_rec is None:
+        raise HTTPException(404, "推荐记录不存在")
+    locked_rec.combined_evidence = {
+        **(locked_rec.combined_evidence or {}),
         "decision_snapshot": updated_snapshot,
     }
     session.commit()
@@ -501,6 +513,18 @@ def cancel_scan(scan_id: str, principal: Member, session: Db) -> dict[str, objec
 
 @router.post("/scans/{scan_id}/retry", status_code=202)
 def retry_scan(scan_id: str, principal: Member, session: Db) -> dict[str, object]:
+    settings = get_settings()
+    try:
+        if settings.llm_provider == "ollama":
+            probe_ollama_readiness(settings)
+        else:
+            check_llm_config(settings)
+    except (LlmConfigurationError, LlmUnavailableError) as exc:
+        if settings.desktop_managed:
+            raise HTTPException(
+                503, "请在「设置 → 连接」确认本地模型已就绪，然后重试扫描。"
+            ) from exc
+        raise HTTPException(503, str(exc)) from exc
     previous = find_scan(session, principal.account_id, scan_id)
     if previous is None:
         raise HTTPException(404, "扫描任务不存在。")

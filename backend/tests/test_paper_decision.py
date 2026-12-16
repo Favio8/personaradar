@@ -345,9 +345,18 @@ def test_unconfirmed_visual_cell_is_not_presented_as_evidence(llm):
 def test_temporary_vision_outage_does_not_publish_duplicate_blocking_digest(llm):
     llm.inspect_paper_visuals.side_effect = LlmUnavailableError("offline")
     with patch("app.services.paper_documents.page_image_pairs", return_value=[(8, "png")]):
+        # Routine profile scans degrade gracefully to abstract-backed daily_digest
+        # instead of dropping high-scoring papers when 1B vision is transiently offline.
         result = evaluate(llm, pdf_bytes=b"pdf", visual_pages=[8])
-    assert result["vision_retryable"] and not result["deliverable"]
-    assert "vision_temporarily_unavailable" in result["gate_reasons"]
+        # Explicit table-targeted goals still hold back delivery when the table cannot be verified.
+        table_result = evaluate(
+            llm, pdf_bytes=b"pdf", visual_pages=[8], requested_table="2"
+        )
+    assert result["vision_retryable"] and result["deliverable"]
+    assert result["decision"]["tier"] == "daily_digest"
+    assert result["decision"]["evidence"] == [abstract()]
+    assert table_result["vision_retryable"] and not table_result["deliverable"]
+    assert "vision_temporarily_unavailable" in table_result["gate_reasons"]
 
 
 def test_invalid_decision_only_removes_the_affected_paper(llm, monkeypatch):

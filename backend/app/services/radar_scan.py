@@ -482,10 +482,30 @@ def _scan_papers(
                 job.parameters = {**job.parameters, "delivery_direction_ids": sorted(direction_ids)}
             deadline = scan_deadline_monotonic(scan)
             cancel_event = threading.Event()
+
+            def _guard_scan_active() -> None:
+                if cancel_event.is_set():
+                    raise JobCancelledError("Scan cancellation requested")
+                if scan_deadline_reached(scan):
+                    cancel_event.set()
+                    raise ScanTimeoutError("已达到扫描时间上限")
+                if _cancel_requested(session, scan):
+                    cancel_event.set()
+                    raise JobCancelledError("Scan cancellation requested")
+
             llm = (
-                LlmService(settings, deadline_monotonic=deadline, cancel_event=cancel_event)
+                LlmService(
+                    settings,
+                    deadline_monotonic=deadline,
+                    cancel_event=cancel_event,
+                    request_guard=_guard_scan_active,
+                )
                 if deadline is not None
-                else LlmService(settings, cancel_event=cancel_event)
+                else LlmService(
+                    settings,
+                    cancel_event=cancel_event,
+                    request_guard=_guard_scan_active,
+                )
             )
             planning = time.monotonic()
             key = (
@@ -518,6 +538,7 @@ def _scan_papers(
                         JobRun.chat_id == LOCAL_CHAT,
                         JobRun.id != scan.id,
                         JobRun.status == JobStatus.COMPLETED,
+                        JobRun.result["partial"].as_boolean().is_not(True),
                         JobRun.created_at >= datetime.now(UTC) - timedelta(hours=8),
                         JobRun.result["plan"]["cache_key"].as_string() == key,
                         JobRun.result["papers"]["candidates"].as_integer() > 0,
@@ -646,63 +667,66 @@ def _scan_papers(
         if scan is not None:
             _begin_publication(session, scan, "papers")
         result = service.push(job, prepared)
-        # The papers are delivered once push returns. A later notification, export or
-        # notice failure must not mark the phase failed, which would schedule a re-run
-        # of the same slot and deliver a second batch.
-        followup_failures: list[str] = []
-
-        def follow_up(label: str, action: Callable[[], Any]) -> Any:
-            try:
-                return action()
-            except Exception:
-                session.rollback()
-                logger.exception("Paper follow-up step failed after publishing: %s", label)
-                followup_failures.append(label)
-                return None
-
-        is_scheduled = bool(scan and scan.scheduled_for is not None)
-        should_notify_feishu = settings.feishu_notification_mode != "off"
-        if should_notify_feishu and settings.desktop_managed:
-            delivery_prefs = read_delivery(settings)
-            should_notify_feishu = bool(
-                getattr(delivery_prefs, "paper_feishu", True)
-                if is_scheduled
-                else getattr(delivery_prefs, "manual_scan_feishu", False)
-            )
-        notification: dict[str, Any] | None = None
-        feishu_failed = False
-        if should_notify_feishu:
-            try:
-                notification = notify_single_user_scan_results(session, settings, job_id=job.id)
-                if notification and (notification.get("failed") or notification.get("unknown")):
-                    feishu_failed = True
-                    if "hint" not in notification:
-                        notification = {
-                            **notification,
-                            "hint": feishu_error_hint(
-                                notification.get("error_code"),
-                                fallback="部分论文未能推送到飞书，请检查飞书连接状态或稍后重试。",
-                            ),
-                        }
-            except Exception:
-                session.rollback()
-                logger.exception("Paper follow-up step failed after publishing: 飞书通知")
-                feishu_failed = True
-                notification = {
-                    "mode": settings.feishu_notification_mode,
-                    "sent": 0,
-                    "skipped": 0,
-                    "failed": 1,
-                    "unknown": 0,
-                    "error": "FeishuNotificationError",
-                    "hint": feishu_error_hint(
-                        None,
-                        fallback="飞书推送失败，但论文已同步到工作台，请检查飞书连接状态。",
-                    ),
-                }
     finally:
+        # Release the workspace paper lock right after local publishing so external
+        # Feishu/Zotero follow-up HTTP I/O never blocks the next scan.
         with suppress(LockError):
             lock.release()
+
+    # The papers are delivered once push returns. A later notification, export or
+    # notice failure must not mark the phase failed, which would schedule a re-run
+    # of the same slot and deliver a second batch.
+    followup_failures: list[str] = []
+
+    def follow_up(label: str, action: Callable[[], Any]) -> Any:
+        try:
+            return action()
+        except Exception:
+            session.rollback()
+            logger.exception("Paper follow-up step failed after publishing: %s", label)
+            followup_failures.append(label)
+            return None
+
+    is_scheduled = bool(scan and scan.scheduled_for is not None)
+    should_notify_feishu = settings.feishu_notification_mode != "off"
+    if should_notify_feishu and settings.desktop_managed:
+        delivery_prefs = read_delivery(settings)
+        should_notify_feishu = bool(
+            getattr(delivery_prefs, "paper_feishu", True)
+            if is_scheduled
+            else getattr(delivery_prefs, "manual_scan_feishu", False)
+        )
+    notification: dict[str, Any] | None = None
+    feishu_failed = False
+    if should_notify_feishu:
+        try:
+            notification = notify_single_user_scan_results(session, settings, job_id=job.id)
+            if notification and (notification.get("failed") or notification.get("unknown")):
+                feishu_failed = True
+                if "hint" not in notification:
+                    notification = {
+                        **notification,
+                        "hint": feishu_error_hint(
+                            notification.get("error_code"),
+                            fallback="部分论文未能推送到飞书，请检查飞书连接状态或稍后重试。",
+                        ),
+                    }
+        except Exception:
+            session.rollback()
+            logger.exception("Paper follow-up step failed after publishing: 飞书通知")
+            feishu_failed = True
+            notification = {
+                "mode": settings.feishu_notification_mode,
+                "sent": 0,
+                "skipped": 0,
+                "failed": 1,
+                "unknown": 0,
+                "error": "FeishuNotificationError",
+                "hint": feishu_error_hint(
+                    None,
+                    fallback="飞书推送失败，但论文已同步到工作台，请检查飞书连接状态。",
+                ),
+            }
 
     def queue_auto_exports() -> None:
         auto_export_ids = enqueue_auto_must_read_exports(session, settings, job_id=job.id)
@@ -736,7 +760,9 @@ def _scan_papers(
     if prepared.get("analysis_failures"):
         notes.append(f"{prepared['analysis_failures']} 篇候选未能完成分析，可再次扫描")
     if prepared.get("vision_unavailable"):
-        notes.append("部分精读候选的视觉核查服务暂不可用")
+        notes.append("部分精读候选的视觉核查服务暂不可用，已自动按摘要速览处理")
+    if prepared.get("model_degraded"):
+        notes.append("部分论文分析时本地模型波动，已按摘要降级处理")
     if prepared.get("table_target_unconfirmed"):
         notes.append("未能核验研究目标指定的图表读数")
     already_pushed = _as_dict(prepared.get("performance")).get("previously_pushed", 0)
@@ -764,6 +790,27 @@ def _scan_papers(
             "first_candidate_seconds": paper_progress.get("first_candidate_seconds"),
         }
     goal_unmet = goal and not published and not prepared.get("prepared") and not already_pushed
+    vision_blocked = bool(prepared.get("vision_unavailable")) and (
+        bool(prepared.get("table_target_unconfirmed")) or not published
+    )
+    raw_failed_sources = prepared.get("failed_sources")
+    failed_sources_list = (
+        [str(src) for src in raw_failed_sources]
+        if isinstance(raw_failed_sources, (list, tuple))
+        else []
+    )
+    raw_recovered_sources = prepared.get("recovered_sources")
+    recovered_sources_set = (
+        {str(src) for src in raw_recovered_sources}
+        if isinstance(raw_recovered_sources, (list, tuple, set))
+        else set()
+    )
+    unrecovered_failed_sources = [
+        src for src in failed_sources_list if src not in recovered_sources_set
+    ]
+    sources_incomplete = bool(unrecovered_failed_sources) or (
+        bool(failed_sources_list) and not published
+    )
     return {
         **({"executed_sources": executed_sources} if scan is not None else {}),
         **({"feishu": notification} if notification is not None else {}),
@@ -771,7 +818,7 @@ def _scan_papers(
         "candidates": candidates,
         "analysis_failures": prepared.get("analysis_failures", 0),
         "paper_errors": prepared.get("paper_errors", []),
-        "failed_sources": prepared.get("failed_sources", []),
+        "failed_sources": failed_sources_list,
         **(
             {"source_failure_details": prepared["source_failure_details"]}
             if prepared.get("source_failure_details")
@@ -781,8 +828,9 @@ def _scan_papers(
         "retrieval_note": "。".join(notes) or None,
         "status": "partial"
         if goal_unmet or prepared.get("table_target_unconfirmed")
-        or result.get("errors") or prepared.get("vision_unavailable")
-        or prepared.get("failed_sources") or prepared.get("analysis_failures")
+        or result.get("errors") or vision_blocked
+        or prepared.get("model_degraded")
+        or sources_incomplete or prepared.get("analysis_failures")
         or followup_failures
         else "completed",
     }
