@@ -57,7 +57,7 @@ export default function PaperAbstractDrawer({ recId, title, original, sourceUrl,
   const source = query.data?.original ?? original
   const safeSourceUrl = safeHttpUrl(sourceUrl)
   const waiting = start.isPending || status === 'queued' || status === 'running'
-  return <Drawer title="完整摘要" open size="min(1040px, 100vw)" onClose={onClose}>
+  return <Drawer title="完整摘要" open size="min(1040px, 100vw)" push={false} onClose={onClose}>
     <h3 className="abstract-paper-title">{title}</h3>
     {source ? <div className="abstract-columns">
       <section aria-label="摘要原文">

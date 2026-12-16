@@ -252,6 +252,7 @@ export function EvidenceAuditDrawer({
       open={open}
       onClose={onClose}
       size="min(1060px, 100vw)"
+      push={false}
       rootClassName="ink-audit-drawer-root"
       extra={
         <Space wrap size={8}>

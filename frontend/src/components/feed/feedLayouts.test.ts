@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { PortalRecommendation, ZoteroExportReceipt } from '../../types'
 import { collectionOptions, dayLabel, formatIsoDayLabel, mastheadDate, tierOptions, zoteroActionText } from './feedModel'
+import { NEWS_VIEWS } from './useNewsFeed'
 import { evidenceOf, receiptView, tierLabel, type RecommendationFeed } from './useRecommendationFeed'
 
 const receipt = (patch: Partial<ZoteroExportReceipt>): ZoteroExportReceipt => ({
@@ -118,5 +119,11 @@ describe('dates', () => {
   it('formats ISO calendar dates for fallback banners', () => {
     expect(formatIsoDayLabel('2026-12-09')).toContain('12月9日')
     expect(formatIsoDayLabel(null)).toBe('')
+  })
+})
+
+describe('NEWS_VIEWS', () => {
+  it('exposes archive directly in the primary view switcher instead of a nested drawer', () => {
+    expect(NEWS_VIEWS.map(v => v.value)).toEqual(['latest', 'unread', 'interested', 'archive'])
   })
 })

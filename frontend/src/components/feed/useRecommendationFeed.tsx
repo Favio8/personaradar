@@ -157,6 +157,11 @@ export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defa
   const [auditItem, setAuditItem] = useState<PortalRecommendation | null>(null)
   const [zoteroTarget, setZoteroTarget] = useState<ZoteroTarget | null>(null)
 
+  const activeReading = enabled ? reading : null
+  const activeAbstract = enabled ? abstractItem : null
+  const activeAudit = enabled ? auditItem : null
+  const activeZotero = enabled ? zoteroTarget : null
+
   const [page, setPage] = useState(1)
 
   // Filters that also scope "mark all as read", so the bulk action matches what is listed.
@@ -366,28 +371,28 @@ export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defa
   const total = list.data?.total ?? 0
 
   const overlays = <>
-    {abstractItem && <PaperAbstractDrawer key={abstractItem.id} recId={abstractItem.id}
-      title={abstractItem.paper.title} original={abstractItem.paper.abstract}
-      sourceUrl={abstractItem.paper.url} onClose={() => setAbstractItem(null)} />}
-    {zoteroTarget && <ZoteroSaveModal key={zoteroTarget.paperId} target={zoteroTarget} onClose={() => setZoteroTarget(null)} />}
-    <Drawer title={reading?.title} open={!!reading}
+    {activeAbstract && <PaperAbstractDrawer key={activeAbstract.id} recId={activeAbstract.id}
+      title={activeAbstract.paper.title} original={activeAbstract.paper.abstract}
+      sourceUrl={activeAbstract.paper.url} onClose={() => setAbstractItem(null)} />}
+    {activeZotero && <ZoteroSaveModal key={activeZotero.paperId} target={activeZotero} onClose={() => setZoteroTarget(null)} />}
+    <Drawer title={activeReading?.title} open={!!activeReading}
       onClose={() => setReading(null)}
-      extra={reading?.asset === 'note' && (
+      extra={activeReading?.asset === 'note' && (
         <Button size="small" icon={<ReloadOutlined />} loading={isRegenerating} disabled={isRegenerating}
-          onClick={() => { if (!isRegenerating && reading) regenerateNote.mutate(reading.recId) }}>
+          onClick={() => { if (!isRegenerating && activeReading) regenerateNote.mutate(activeReading.recId) }}>
           {isRegenerating ? '正在重新生成…' : '重新生成笔记'}
         </Button>
       )}
-      size="min(960px, 100vw)" zIndex={1010} destroyOnHidden>
-      {reading && <iframe key={reading.url} className="radar-reading-frame" title={reading.title} src={reading.url} sandbox={reading.asset === 'note' ? '' : undefined} />}
+      size="min(960px, 100vw)" zIndex={1010} push={false} destroyOnHidden>
+      {activeReading && <iframe key={activeReading.url} className="radar-reading-frame" title={activeReading.title} src={activeReading.url} sandbox={activeReading.asset === 'note' ? '' : undefined} />}
     </Drawer>
-    {auditItem?.decision && <EvidenceAuditDrawer key={auditItem.id} open recId={auditItem.id}
-      paperTitle={auditItem.paper.title} snapshot={auditItem.decision} embedded
+    {activeAudit?.decision && <EvidenceAuditDrawer key={activeAudit.id} open recId={activeAudit.id}
+      paperTitle={activeAudit.paper.title} snapshot={activeAudit.decision} embedded
       onClose={() => setAuditItem(null)}
-      onOpenPdf={page => setReading({ recId: auditItem.id, asset: 'pdf', title: auditItem.paper.title,
-        url: resolveApiUrl(`/api/member/radar/readings/${auditItem.id}/pdf`) + (page ? `#page=${page}` : '') })}
-      onOpenNote={() => setReading({ recId: auditItem.id, asset: 'note', title: auditItem.paper.title,
-        url: resolveApiUrl(`/api/member/radar/readings/${auditItem.id}/note`) })} />}
+      onOpenPdf={page => setReading({ recId: activeAudit.id, asset: 'pdf', title: activeAudit.paper.title,
+        url: resolveApiUrl(`/api/member/radar/readings/${activeAudit.id}/pdf`) + (page ? `#page=${page}` : '') })}
+      onOpenNote={() => setReading({ recId: activeAudit.id, asset: 'note', title: activeAudit.paper.title,
+        url: resolveApiUrl(`/api/member/radar/readings/${activeAudit.id}/note`) })} />}
   </>
 
   return {
@@ -408,7 +413,7 @@ export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defa
     range, setRange: (value: [string, string] | null) => { setRangeValue(value); resetPage() },
     markAllRead, readingState, feedback, regenerateNote,
     receiptFor: (item: PortalRecommendation) => receiptView(byPaper[item.paper.id]),
-    overlayOpen: Boolean(reading || abstractItem || auditItem || zoteroTarget),
+    overlayOpen: Boolean(activeReading || activeAbstract || activeAudit || activeZotero),
     markRead,
     sendFeedback: (item: PortalRecommendation, action: FeedbackAction) => {
       if (feedback.isPending) return

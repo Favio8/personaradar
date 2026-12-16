@@ -247,7 +247,7 @@ function ZoteroPreferences() {
     {!!library?.items.length && <Collapse ghost expandIcon={({isActive}) => <RightOutlined rotate={isActive ? 90 : 0} />}
       items={[{ key: 'folders', label: '查看文件夹', children: <ul>{library.items.map(item => <li key={item.key}>{item.path}</li>)}</ul> }]} />}
     {library?.mode === 'local' && library.can_read && (library.can_write || library.reason_code === 'unauthorized') &&
-      <Space direction="vertical">
+      <Space orientation="vertical">
         <Button loading={authorize.isPending} onClick={() => authorize.mutate()}>
           {library.can_write ? '重新授权本地写入' : '授权本地写入'}
         </Button>
@@ -489,6 +489,12 @@ function PaperSourceToggles() {
       void message.success('已保存联网检索论文源开关')
     },
   })
+  if (prefs.isError) {
+    return <div className="paper-source-toggles">
+      <Alert type="warning" showIcon title="无法读取联网检索论文源开关" description={prefs.error.message}
+        action={<Button size="small" onClick={() => void prefs.refetch()}>重试</Button>} />
+    </div>
+  }
   if (!items) return null
   const current = draft ?? {
     semantic_scholar: items.semantic_scholar,

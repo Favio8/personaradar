@@ -6,6 +6,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { serviceWaitText } from '../desktopBridge'
 import Markdown from './Markdown'
+import { useModelReadiness } from './modelReadiness'
 import { formatArchiveDateHeading, normalizeTopicKey, topicRuleFor, type TopicRule } from './newsArchiveHelpers'
 import { safeHttpUrl } from './safeUrl'
 import { useWorkspaceRuntime } from './workspaceRuntime'
@@ -29,7 +30,7 @@ type Page = {
   timezone?: string
   topics: TopicRule[]
 }
-type HistoryDateBucket = {
+export type HistoryDateBucket = {
   date: string
   total: number
   unread: number
@@ -38,7 +39,7 @@ type HistoryDateBucket = {
   sources: string[]
   preview_titles: string[]
 }
-type HistoryDatesPage = {
+export type HistoryDatesPage = {
   timezone: string
   total_days: number
   total_items: number
@@ -51,27 +52,51 @@ type Summary = {
   summary?: string
   scope?: SummaryScope
   stale?: boolean
+  stage?: string | null
+  error?: string | null
+}
+
+function summaryStageText(stage?: string | null): string {
+  if (stage === 'fetching') return '正在抓取原文网页…'
+  if (stage === 'generating') return '正在生成简体中文速览…'
+  return '正在排队等待模型…'
 }
 
 /** Summary, AI digest and source excerpt of one story; shared by the drawer and the compact news reader. */
 export function StoryBody({ item, showMeta = true }: { item: Story; showMeta?: boolean }) {
   const client = useQueryClient()
-  const summaryWait = serviceWaitText(useWorkspaceRuntime(), 'interactive')
+  const runtime = useWorkspaceRuntime()
+  const { readiness } = useModelReadiness()
+  const interactiveWait = serviceWaitText(runtime, 'interactive')
+  const modelWait = readiness.state !== 'not_managed' && readiness.state !== 'checking' && !readiness.canRunModel
+    ? '模型尚未就绪，请在「设置 → 连接」检查模型状态'
+    : undefined
+  const summaryWait = interactiveWait || modelWait
   const route = `${root}/news/${item.id}/summary`
   const key = ['subscription-summary', item.id]
   const [regenerating, setRegenerating] = useState(false)
+  const wasPendingRef = useRef(false)
   const summary = useQuery({
     queryKey: key,
     queryFn: () => api<Summary>(route),
     enabled: item.can_summarize && (!item.ai_summary || regenerating),
     retry: false,
-    refetchInterval: query => query.state.data?.status === 'pending' ? 2500 : false,
+    refetchInterval: query => query.state.data?.status === 'pending' ? 2000 : false,
   })
   const start = useMutation({
     mutationFn: (force?: boolean) => api<Summary>(force ? `${route}?force=true` : route, { method: 'POST' }),
     onSuccess: result => {
       setRegenerating(true)
+      wasPendingRef.current = result.status === 'pending'
       client.setQueryData(key, result)
+    },
+  })
+  const cancel = useMutation({
+    mutationFn: () => api<{ status: string }>(route, { method: 'DELETE' }),
+    onSuccess: () => {
+      wasPendingRef.current = false
+      setRegenerating(false)
+      client.setQueryData<Summary>(key, { status: 'idle' })
     },
   })
   const introduction = useMutation({
@@ -86,9 +111,22 @@ export function StoryBody({ item, showMeta = true }: { item: Story; showMeta?: b
   const sourceSummary = item.summary.trim()
   const readingText = sourceSummary || introduction.data?.introduction
   const safeUrl = safeHttpUrl(item.url)
+  const summaryError = start.error?.message
+    ?? cancel.error?.message
+    ?? summary.error?.message
+    ?? (summary.data?.status === 'failed'
+      ? (summary.data.error || 'AI 全文速览暂未完成，可点击重试或直接阅读下方来源摘录。')
+      : null)
+
   useEffect(() => {
-    if (summary.data?.status === 'completed' && summary.data.summary) {
+    if (summary.data?.status === 'pending') {
+      wasPendingRef.current = true
+    } else if (wasPendingRef.current && summary.data?.status === 'completed' && summary.data.summary) {
+      wasPendingRef.current = false
+      setRegenerating(false)
       void client.invalidateQueries({ queryKey })
+    } else if (summary.data?.status === 'failed' || summary.data?.status === 'idle') {
+      wasPendingRef.current = false
     }
   }, [summary.data?.status, summary.data?.summary, client])
 
@@ -117,7 +155,7 @@ export function StoryBody({ item, showMeta = true }: { item: Story; showMeta?: b
               type="link"
               disabled={Boolean(summaryWait) || pending}
               title={summaryWait}
-              onClick={() => start.mutate(true)}
+              onClick={() => { cancel.reset(); start.mutate(true) }}
             >
               重新生成全文速览
             </Button>
@@ -126,23 +164,31 @@ export function StoryBody({ item, showMeta = true }: { item: Story; showMeta?: b
           <Markdown>{value}</Markdown>
         </Card>
       ) : item.can_summarize && (
-        <Space wrap>
+        <Space wrap align="center">
           <Button
             type="primary"
             disabled={Boolean(summaryWait)}
             title={summaryWait}
             loading={pending}
-            onClick={() => start.mutate(false)}
+            onClick={() => { cancel.reset(); start.mutate(false) }}
           >
-            {summary.data?.status === 'failed' ? '重试生成 AI 全文速览' : '生成 AI 全文速览'}
+            {pending
+              ? summaryStageText(summary.data?.stage)
+              : (summary.data?.status === 'failed' || summary.isError)
+                ? '重试生成 AI 全文速览'
+                : '生成 AI 全文速览'}
           </Button>
-          <Typography.Text type="secondary">自动抓取整篇原文并生成简体中文要点总结</Typography.Text>
+          {pending && (
+            <Button size="small" loading={cancel.isPending} onClick={() => cancel.mutate()}>
+              取消
+            </Button>
+          )}
+          <Typography.Text type="secondary">
+            {summaryWait || (pending ? '已优先调度模型，通常在 15–60 秒内完成' : '自动抓取整篇原文并生成简体中文要点总结')}
+          </Typography.Text>
         </Space>
       )}
-      {start.error && <Alert type="warning" title={start.error.message} />}
-      {summary.data?.status === 'failed' && !start.error && (
-        <Alert type="warning" title="AI 全文速览暂未完成，可点击重试或直接阅读下方来源摘录。" />
-      )}
+      {summaryError && !pending && <Alert type="warning" showIcon title={summaryError} />}
 
       {readingText ? <div>
         <Typography.Text strong>{sourceSummary ? '来源摘录' : '原文简介'}</Typography.Text>
@@ -161,8 +207,10 @@ export function StoryBody({ item, showMeta = true }: { item: Story; showMeta?: b
     </Space>
 }
 
-function StoryDetail({ item, close }: { item: Story; close: () => void }) {
-  return <Drawer title={item.title} open onClose={close} size="min(720px, 100vw)"><StoryBody item={item} /></Drawer>
+function StoryDetail({ item, close }: { item: Story | null | undefined; close: () => void }) {
+  return <Drawer title={item?.title} open={Boolean(item)} onClose={close} size="min(720px, 100vw)" push={false} destroyOnHidden>
+    {item && <StoryBody key={item.id} item={item} />}
+  </Drawer>
 }
 
 export default function SubscriptionNews() {
@@ -223,7 +271,7 @@ export default function SubscriptionNews() {
     onSuccess: (_, variables) => {
       if (variables.deferRefresh) {
         const stamp = variables.read ? new Date().toISOString() : null
-        client.setQueryData<Page>(activeListKey, old => old ? {
+        client.setQueriesData<Page>({ queryKey }, old => old && Array.isArray(old.items) ? {
           ...old,
           items: old.items.map(item => item.id === variables.id ? { ...item, read_at: stamp } : item),
         } : old)
@@ -283,7 +331,11 @@ export default function SubscriptionNews() {
   }
   const close = () => {
     setSelected(null)
-    if (linked > 0) setParams({ tab: 'news' }, { replace: true })
+    if (linked > 0) {
+      const next = new URLSearchParams(params)
+      next.delete('news')
+      setParams(next, { replace: true })
+    }
     const opener = trigger.current
     trigger.current = null
     if (opener) requestAnimationFrame(() => {
@@ -592,9 +644,9 @@ export default function SubscriptionNews() {
       </>
     )}
 
-    {active && <StoryDetail key={active.id} item={active} close={close} />}
+    <StoryDetail item={active} close={close} />
     {linked > 0 && detail.isError && <Alert type="warning" title="无法打开这条资讯" closable onClose={close} />}
-    <Drawer title="资讯主题" open={showRules} onClose={() => setShowRules(false)}>
+    <Drawer title="资讯主题" open={showRules} onClose={() => setShowRules(false)} size="min(420px, 100vw)" push={false}>
       <List dataSource={allRules} locale={{ emptyText: '还没有关注或屏蔽的主题' }}
         renderItem={rule => <List.Item actions={[<Button key="clear" onClick={() => topic.mutate({ label: rule.label, preference: 'clear' })}>取消</Button>]}>
           <Tag color={rule.preference === 'blocked' ? 'default' : 'cyan'}>{rule.preference === 'blocked' ? '已屏蔽' : '已关注'}</Tag>{rule.label}

@@ -133,7 +133,8 @@
 .radar-workspace .page-title h2.ant-typography { font-family: var(--ink-serif); font-weight: 600; }
 .radar-footer { padding: 14px 24px 22px; text-align: center; color: var(--ink-muted); font-family: var(--ink-serif); letter-spacing: 1px; }
 .radar-panel { display: grid; gap: 16px; min-width: 0; }
-.radar-body .desktop-reading-card[data-read].ant-card {
+.radar-body .desktop-reading-card[data-read].ant-card,
+html[data-radar-shell] .ant-drawer .desktop-reading-card[data-read].ant-card {
   background: color-mix(in srgb, var(--ink-paper) 75%, var(--ink-surface));
   border-color: var(--ink-line);
 }
@@ -611,7 +612,8 @@ a.ink-paper-title.ant-typography:hover { color: var(--ink-indigo); }
 .radar-shell .ink-layer.ant-card, .radar-shell .ink-paper.ant-card { background: var(--ink-surface); }
 .radar-reading-frame { height: 100%; min-height: 50vh; width: 100%; border: 0; }
 button.ink-evidence-pill { border: 0; cursor: pointer; color: var(--ink-indigo); text-decoration: underline; text-underline-offset: 3px; }
-.radar-body .ink-card.ant-card, .radar-body .ink-paper.ant-card, .radar-body .ink-layer.ant-card { border-radius: 10px; }
+.radar-body .ink-card.ant-card, .radar-body .ink-paper.ant-card, .radar-body .ink-layer.ant-card,
+html[data-radar-shell] .ant-drawer .ink-card.ant-card { border-radius: 10px; }
 body:has(.desktop-controls) .radar-workspace { padding-top: 42px; }
 @keyframes radar-enter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
 @media (prefers-reduced-motion: no-preference) {

@@ -1,14 +1,14 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { App } from 'antd'
 import { api } from '../../api'
 import { serviceWaitText } from '../../desktopBridge'
 import { topicRuleFor, type TopicRule } from '../newsArchiveHelpers'
-import type { Story } from '../SubscriptionNews'
+import type { HistoryDatesPage, Story } from '../SubscriptionNews'
 import { useWorkspaceRuntime } from '../workspaceRuntime'
 
-export type NewsView = 'unread' | 'latest' | 'interested'
+export type NewsView = 'unread' | 'latest' | 'interested' | 'archive'
 type NewsPage = { items: Story[]; has_more: boolean; timezone?: string; topics: TopicRule[] }
 
 const root = '/api/member/radar/delivery'
@@ -16,7 +16,10 @@ const root = '/api/member/radar/delivery'
 const newsKey = ['subscription-news'] as const
 
 export const NEWS_VIEWS: { value: NewsView; label: string }[] = [
-  { value: 'latest', label: '最新' }, { value: 'unread', label: '未读' }, { value: 'interested', label: '感兴趣' },
+  { value: 'latest', label: '最新' },
+  { value: 'unread', label: '未读' },
+  { value: 'interested', label: '感兴趣' },
+  { value: 'archive', label: '归档' },
 ]
 
 /** Data and actions for the compact news layouts; endpoints and messages match SubscriptionNews. */
@@ -27,21 +30,41 @@ export function useNewsFeed({ enabled = true }: { enabled?: boolean } = {}) {
   const linked = Number(params.get('news'))
   const [view, setViewValue] = useState<NewsView>('latest')
   const [query, setQueryValue] = useState('')
+  const [selectedDate, setSelectedDateValue] = useState<string | null>(null)
+  const [datesPage, setDatesPageValue] = useState(1)
+  const markingReadRef = useRef<Set<number>>(new Set())
   const refreshWait = serviceWaitText(useWorkspaceRuntime(), 'news')
 
-  const listKey = [...newsKey, 'compact', view, query] as const
+  const showingDateIndex = view === 'archive' && selectedDate === null
+  const apiView = view === 'archive' ? 'history' : view
+
+  const historyDates = useQuery({
+    queryKey: [...newsKey, 'history-dates', datesPage, query],
+    enabled: enabled && view === 'archive',
+    queryFn: () => {
+      const search = new URLSearchParams({ page: String(datesPage), page_size: '30' })
+      if (query) search.set('q', query)
+      return api<HistoryDatesPage>(`${root}/news/history-dates?${search.toString()}`)
+    },
+    placeholderData: keepPreviousData,
+    refetchInterval: showingDateIndex ? 30_000 : false,
+    refetchIntervalInBackground: false,
+  })
+
+  const listKey = [...newsKey, 'compact', apiView, query, view === 'archive' ? (selectedDate ?? '') : ''] as const
   const list = useInfiniteQuery({
     queryKey: listKey,
-    enabled,
+    enabled: enabled && !showingDateIndex,
     initialPageParam: 1,
     queryFn: ({ pageParam }) => {
-      const search = new URLSearchParams({ view, page: String(pageParam) })
+      const search = new URLSearchParams({ view: apiView, page: String(pageParam) })
       if (query) search.set('q', query)
+      if (view === 'archive' && selectedDate) search.set('date', selectedDate)
       return api<NewsPage>(`${root}/news?${search.toString()}`)
     },
     getNextPageParam: (last, pages) => last.has_more ? pages.length + 1 : undefined,
     placeholderData: keepPreviousData,
-    refetchInterval: q => (q.state.data?.pages.length ?? 0) > 1 ? false : 20_000,
+    refetchInterval: q => (q.state.data?.pages.length ?? 0) > 1 ? 60_000 : 20_000,
     refetchIntervalInBackground: false,
   })
   const linkedStory = useQuery({
@@ -75,19 +98,23 @@ export function useNewsFeed({ enabled = true }: { enabled?: boolean } = {}) {
       if (variables.feedback !== undefined) {
         patch(variables.id, { feedback: variables.feedback === 'clear' ? null : variables.feedback }, variables.linkedId)
         if (variables.feedback === 'interested') void message.success('已标记为感兴趣，可在「感兴趣」查看')
-        else if (variables.feedback === 'hidden') void message.success('已隐藏这条资讯，可在「主题与日期归档」的历史中恢复')
+        else if (variables.feedback === 'hidden') void message.success('已隐藏这条资讯，可在「归档」按日期恢复')
         else void message.success('已更新标记')
       }
       // Keep the visible list stable; other news views refetch when shown.
       void client.invalidateQueries({ queryKey: newsKey, refetchType: variables.quiet ? 'none' : 'active' })
       void client.invalidateQueries({ queryKey: [...newsKey, 'badge'] })
     },
+    onSettled: (_, __, variables) => {
+      markingReadRef.current.delete(variables.id)
+    },
     onError: error => void message.error(error.message),
   })
   const markAllRead = useMutation({
     mutationFn: () => {
-      const search = new URLSearchParams({ view })
+      const search = new URLSearchParams({ view: apiView })
       if (query) search.set('q', query)
+      if (view === 'archive' && selectedDate) search.set('date', selectedDate)
       return api<{ marked: number }>(`${root}/news/read-all?${search.toString()}`, { method: 'POST' })
     },
     onSuccess: res => {
@@ -114,18 +141,46 @@ export function useNewsFeed({ enabled = true }: { enabled?: boolean } = {}) {
   })
 
   const pages = list.data?.pages ?? []
-  const items = pages.flatMap(page => page.items)
-  const rules = pages[0]?.topics ?? []
+  const items = showingDateIndex ? [] : pages.flatMap(page => page.items)
+  const rules = pages[0]?.topics ?? historyDates.data?.topics ?? []
   const linkedItem = linked > 0 ? linkedStory.data?.items[0] : undefined
+  const archiveDates = historyDates.data?.dates ?? []
+  const selectedDateIndex = selectedDate ? archiveDates.findIndex(row => row.date === selectedDate) : -1
+  const newerDate = selectedDateIndex > 0 ? archiveDates[selectedDateIndex - 1].date : null
+  const olderDate = selectedDateIndex >= 0 && selectedDateIndex < archiveDates.length - 1 ? archiveDates[selectedDateIndex + 1].date : null
+  const selectedBucket = selectedDateIndex >= 0 ? archiveDates[selectedDateIndex] : null
+
   return {
     list, items, rules, view, query, refreshWait, linkedItem,
+    historyDates, archiveDates, showingDateIndex, selectedDate, datesPage,
+    selectedBucket, newerDate, olderDate,
+    timezone: pages[0]?.timezone ?? historyDates.data?.timezone,
     linkedFailed: linked > 0 && linkedStory.isError,
-    clearLink: () => { if (linked > 0) setParams({ tab: 'news' }, { replace: true }) },
-    setView: (value: NewsView) => setViewValue(value),
-    setQuery: (value: string) => setQueryValue(value.trim()),
+    clearLink: () => {
+      if (linked > 0) {
+        const next = new URLSearchParams(params)
+        next.delete('news')
+        setParams(next, { replace: true })
+      }
+    },
+    setView: (value: NewsView) => {
+      setViewValue(value)
+      if (value !== 'archive') setSelectedDateValue(null)
+      if (value === 'archive') setDatesPageValue(1)
+    },
+    setSelectedDate: (value: string | null) => setSelectedDateValue(value),
+    setDatesPage: (value: number) => setDatesPageValue(value),
+    setQuery: (value: string) => {
+      setQueryValue(value.trim())
+      setDatesPageValue(1)
+    },
     hasUnread: items.some(item => !item.read_at),
     markAllRead, refresh, topic, reading,
-    markRead: (item: Story) => { if (!item.read_at) reading.mutate({ id: item.id, read: true, quiet: true, linkedId: linked }) },
+    markRead: (item: Story) => {
+      if (item.read_at || markingReadRef.current.has(item.id)) return
+      markingReadRef.current.add(item.id)
+      reading.mutate({ id: item.id, read: true, quiet: true, linkedId: linked })
+    },
     toggleRead: (item: Story) => reading.mutate({ id: item.id, read: !item.read_at, linkedId: linked }),
     toggleFeedback: (item: Story, feedback: 'interested' | 'hidden') =>
       reading.mutate({ id: item.id, feedback: item.feedback === feedback ? 'clear' : feedback, linkedId: linked }),

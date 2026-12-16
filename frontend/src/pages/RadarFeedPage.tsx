@@ -1,6 +1,6 @@
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckOutlined, DownOutlined, RadarChartOutlined, UpOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, CheckOutlined, DownOutlined, RadarChartOutlined, UpOutlined } from '@ant-design/icons'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import DeliveryInbox from '../components/DeliveryInbox'
 import { deliveryKey, deliveryTime, type DeliveryStatus } from '../components/deliveryHelpers'
@@ -28,6 +28,8 @@ import { formatShortTime, type FeedChrome } from '../components/feed/feedModel'
 interface ScanPhase {
   status: string; progress?: number; retrieval_note?: string; candidates?: number; published?: number; source_failures?: number; error?: string
   stage?: 'discovering' | 'matching' | 'reviewing' | 'publishing'; matched?: number; reviewed?: number; eligible?: number
+  analysis_failures?: number
+  paper_errors?: { id?: string; stage?: string }[]
   failed_sources?: string[]
   source_failure_details?: Record<string, { code?: string; message?: string }>
   first_candidate_seconds?: number | null
@@ -100,7 +102,7 @@ function ScanTaskBar({ scan, history, actions }: { scan: Scan; history?: boolean
   const papers = scan.phases.papers
   const performance = papers.performance
   const [open, setOpen] = useState<boolean | null>(null)
-  const expanded = running || scan.status === 'prepared' || failed || (open ?? scan.phases.papers.published === 0)
+  const expanded = running || scan.status === 'prepared' || failed || (open ?? (Boolean(history) || scan.phases.papers.published === 0))
   const planStep: StepState = plan ? 'done' : running ? 'active' : failed ? 'error' : 'pending'
   const tagGroup = (label: string, values: string[]) => <div className="ink-step-field">
     <span className="ink-step-muted">{label}</span>
@@ -203,6 +205,11 @@ function ScanTaskBar({ scan, history, actions }: { scan: Scan; history?: boolean
     {expanded && notes.length > 0 && <div className="ink-scan-notes">
       {notes.map((note, index) => <div key={index} data-tone={note.tone}>{note.text}</div>)}
     </div>}
+    {expanded && Boolean(papers.analysis_failures) && !papers.retrieval_note?.includes('未能完成分析') && (
+      <div className="ink-scan-notes">
+        <span>{papers.analysis_failures} 篇候选在分析或评估阶段未能完成</span>
+      </div>
+    )}
     {expanded && !!papers.failed_sources?.length && <div className="ink-scan-notes">
       <span>可重试来源</span>
       {papers.failed_sources.map(source => {
@@ -265,9 +272,9 @@ function FirstRunGuide({ setup, profileReady }: { setup: ReturnType<typeof useMo
 }
 
 type SeenScan = { id: string; paperStatus?: string; newsStatus?: string }
-let lastSeenScan: SeenScan | null = null
 
 export default function RadarFeedPage() {
+  const lastSeenScanRef = useRef<SeenScan | null>(null)
   const runtime = useWorkspaceRuntime()
   const { feedLayout: layout } = useAppearance()
   const client = useQueryClient()
@@ -289,7 +296,7 @@ export default function RadarFeedPage() {
     queryFn: () => api<PortalProfileBundle>('/api/member/profile') })
   const personal = profile.data?.profile
   const needsProfile = managed && !!personal && !personal.has_confirmed_directions
-    && !personal.research_direction.trim() && !personal.keywords.length
+    && !(personal.research_direction ?? '').trim() && !personal.keywords.length
   const scan = useQuery({
     queryKey: ['radar-scan'],
     queryFn: () => api<Scan | null>('/api/member/radar/scans/latest'),
@@ -330,8 +337,8 @@ export default function RadarFeedPage() {
   const newsStatus = scan.data?.phases.news.status
   useEffect(() => {
     if (!scanId) return
-    const prev = lastSeenScan
-    lastSeenScan = { id: scanId, paperStatus, newsStatus }
+    const prev = lastSeenScanRef.current
+    lastSeenScanRef.current = { id: scanId, paperStatus, newsStatus }
     if (!prev) return
     const isDone = (state?: string) => state === 'completed' || state === 'partial'
     const newScan = prev.id !== scanId
@@ -370,22 +377,45 @@ export default function RadarFeedPage() {
   </Space>
 
   const historyDrawer = (
-    <Drawer title="扫描记录" width="min(760px, 100vw)" open={historyOpen} onClose={() => setHistoryOpen(false)}>
+    <Drawer
+      title={displayedScan ? (
+        <Space size={8}>
+          <Button size="small" type="text" icon={<ArrowLeftOutlined />} onClick={() => setSelectedScan(undefined)}>
+            返回列表
+          </Button>
+          <span>扫描详情</span>
+        </Space>
+      ) : '扫描记录'}
+      size="min(760px, 100vw)"
+      push={false}
+      open={historyOpen}
+      onClose={() => { setSelectedScan(undefined); setHistoryOpen(false) }}
+    >
       {history.error && <Alert type="error" title="无法读取扫描记录"
         action={<Button onClick={() => void history.refetch()}>重试</Button>} />}
       {scanAction.error && <Alert type="error" title={scanAction.error.message} />}
-      <List itemLayout="horizontal" loading={history.isPending} dataSource={history.data?.items ?? []}
-        locale={{ emptyText: '暂无扫描记录' }} renderItem={item => <List.Item
-          actions={[<Button key="details" type="link" onClick={() => setSelectedScan(item.id)}>查看详情</Button>]}>
-          <List.Item.Meta title={item.goal || '按科研画像扫描'}
-            description={item.created_at && new Date(item.created_at).toLocaleString()} />
-          <Tag>{labels[item.status] ?? item.status}</Tag>
-        </List.Item>} />
-      <Space wrap>
-        {historyPage > 1 && <Button onClick={() => { setSelectedScan(undefined); setHistoryPage(page => page - 1) }}>上一页</Button>}
-        {history.data?.has_more && <Button onClick={() => { setSelectedScan(undefined); setHistoryPage(page => page + 1) }}>下一页</Button>}
-      </Space>
-      {displayedScan && <ScanTaskBar key={displayedScan.id} scan={displayedScan} history actions={actionsFor(displayedScan)} />}
+      {displayedScan ? (
+        <ScanTaskBar key={displayedScan.id} scan={displayedScan} history actions={actionsFor(displayedScan)} />
+      ) : (
+        <>
+          <List itemLayout="horizontal" loading={history.isPending} dataSource={history.data?.items ?? []}
+            locale={{ emptyText: '暂无扫描记录' }} renderItem={item => <List.Item
+              actions={[<Button key="details" type="link" onClick={() => setSelectedScan(item.id)}>查看详情</Button>]}>
+              <List.Item.Meta title={item.goal || '按科研画像扫描'}
+                description={<>
+                  {item.created_at && <span>{new Date(item.created_at).toLocaleString()}</span>}
+                  {item.phases.papers.retrieval_note && <span style={{ display: 'block', marginTop: 2 }}>{item.phases.papers.retrieval_note}</span>}
+                </>} />
+              <Tag color={item.status === 'completed' ? 'green' : item.status === 'partial' ? 'gold' : terminalFailure(item.status) ? 'red' : undefined}>
+                {labels[item.status] ?? item.status}
+              </Tag>
+            </List.Item>} />
+          <Space wrap style={{ marginTop: 12 }}>
+            {historyPage > 1 && <Button onClick={() => { setSelectedScan(undefined); setHistoryPage(page => page - 1) }}>上一页</Button>}
+            {history.data?.has_more && <Button onClick={() => { setSelectedScan(undefined); setHistoryPage(page => page + 1) }}>下一页</Button>}
+          </Space>
+        </>
+      )}
     </Drawer>
   )
 

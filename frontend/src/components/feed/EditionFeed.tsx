@@ -1,12 +1,13 @@
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
-import { Alert, Button, DatePicker, Drawer, Empty, Input, Popover, Select, Spin } from 'antd'
-import { CheckCircleOutlined, CloseOutlined, WarningOutlined } from '@ant-design/icons'
+import { Alert, Button, DatePicker, Drawer, Empty, Input, List, Popover, Select, Spin, Tag } from 'antd'
+import { ArrowLeftOutlined, CalendarOutlined, CheckCircleOutlined, CloseOutlined, LeftOutlined, RightOutlined, WarningOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { api } from '../../api'
 import InkSealMark from '../BrandMark'
 import { useModelReadiness } from '../modelReadiness'
+import { formatArchiveDateHeading } from '../newsArchiveHelpers'
 import { deduplicateReasonAgainstSummary, isSameProse, readableMethod } from '../paperDecisionDisplay'
 import { safeHttpUrl } from '../safeUrl'
 import { StoryBody, type Story } from '../SubscriptionNews'
@@ -307,15 +308,17 @@ function Front({ mode, feed, chrome, onPromote, leadId }: {
 
 function NewsDesk({ news, chrome }: { news: NewsFeed; chrome: FeedChrome }) {
   const [readingRef, setReadingRef] = useState<{ id: number; fallback: Story } | null>(null)
-  const [manager, setManager] = useState(false)
+  const [rulesOpen, setRulesOpen] = useState(false)
   const [searchDraft, setSearchDraft] = useState<{ base: string; value: string }>(() => ({ base: news.query, value: news.query }))
   const search = searchDraft.base === news.query ? searchDraft.value : news.query
   const setSearch = (value: string) => setSearchDraft({ base: news.query, value })
   const items = news.items
+  const timezone = news.timezone ?? chrome.timezone
   const readingItem = readingRef ? (items.find(item => item.id === readingRef.id) ?? readingRef.fallback) : null
   const active = news.linkedItem ?? readingItem
   const open = (story: Story) => { news.clearLink(); setReadingRef({ id: story.id, fallback: story }); news.markRead(story) }
   const [lead, ...rest] = items
+  const formattedDate = news.selectedDate ? formatArchiveDateHeading(news.selectedDate, timezone) : null
   const story = (item: Story, size: 'lead' | 'col') => {
     const url = safeHttpUrl(item.url)
     return <article key={item.id} className="fe-story" data-size={size} data-read={Boolean(item.read_at) || undefined}
@@ -341,34 +344,81 @@ function NewsDesk({ news, chrome }: { news: NewsFeed; chrome: FeedChrome }) {
       <div className="fe-filters">
         <div className="fe-seg" role="group" aria-label="资讯视图">
           {NEWS_VIEWS.map(option => <button key={option.value} type="button" aria-pressed={news.view === option.value}
-            onClick={() => news.setView(option.value)}>{option.label}</button>)}
+            onClick={() => { news.clearLink(); news.setView(option.value) }}>{option.label}</button>)}
         </div>
         <Input variant="underlined" allowClear aria-label="搜索资讯" placeholder="搜索资讯…" value={search} className="fe-search"
           onChange={event => { setSearch(event.target.value); if (!event.target.value) news.setQuery('') }}
           onPressEnter={() => news.setQuery(search)} />
         <div className="fe-seg">
           <button type="button" onClick={() => news.refresh.mutate()} disabled={Boolean(news.refreshWait) || news.refresh.isPending}>立即检查</button>
-          {news.hasUnread && <button type="button" onClick={() => news.markAllRead.mutate()}>{news.query || news.view === 'interested' ? '当前结果标为已读' : '全部标为已读'}</button>}
-          <button type="button" onClick={() => { news.clearLink(); setManager(true) }}>主题与日期归档</button>
+          {news.hasUnread && <button type="button" onClick={() => news.markAllRead.mutate()}>
+            {news.view === 'archive' && news.selectedDate ? '当日标为已读' : (news.query || news.view === 'interested' ? '当前结果标为已读' : '全部标为已读')}
+          </button>}
+          <button type="button" onClick={() => setRulesOpen(true)}>主题规则{news.rules.length > 0 ? ` (${news.rules.length})` : ''}</button>
         </div>
       </div>
     </header>
+    {news.view === 'archive' && news.selectedDate && formattedDate && (
+      <div className="news-archive-bar" style={{ marginBottom: 14 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <Button size="small" icon={<ArrowLeftOutlined />} onClick={() => news.setSelectedDate(null)}>返回日期归档</Button>
+          <strong className="news-archive-bar-title"><CalendarOutlined /> {formattedDate.heading}</strong>
+          {formattedDate.weekday && <Tag>{formattedDate.weekday}</Tag>}
+          {formattedDate.relative && <Tag color="blue">{formattedDate.relative}</Tag>}
+        </div>
+        <div style={{ display: 'flex', gap: 6 }}>
+          <Button size="small" icon={<LeftOutlined />} disabled={!news.newerDate}
+            onClick={() => news.newerDate && news.setSelectedDate(news.newerDate)}>较新一天</Button>
+          <Button size="small" icon={<RightOutlined />} iconPlacement="end" disabled={!news.olderDate}
+            onClick={() => news.olderDate && news.setSelectedDate(news.olderDate)}>较早一天</Button>
+        </div>
+      </div>
+    )}
     {news.linkedFailed && <Alert type="warning" title="无法打开这条资讯" closable onClose={news.clearLink} />}
-    {news.list.isPending ? <div className="fe-state"><Spin /></div>
+    {news.showingDateIndex ? (
+      news.historyDates.isPending ? <div className="fe-state"><Spin /></div>
+        : news.historyDates.isError ? <Alert type="error" showIcon title="无法读取日期归档" action={<Button onClick={() => void news.historyDates.refetch()}>重试</Button>} />
+        : news.archiveDates.length === 0 ? <div className="fe-state"><Empty description={news.query ? `没有找到包含「${news.query}」的历史资讯` : '暂无历史归档资讯'} /></div>
+        : <>
+          <div className="news-archive-grid">
+            {news.archiveDates.map(bucket => {
+              const formatted = formatArchiveDateHeading(bucket.date, timezone)
+              return <button key={bucket.date} type="button" className="fe-card" onClick={() => news.setSelectedDate(bucket.date)}>
+                <span className="fe-card-kicker">{formatted.heading}{formatted.weekday ? ` · ${formatted.weekday}` : ''}{formatted.relative ? ` · ${formatted.relative}` : ''}</span>
+                <span className="fe-card-title">{bucket.total} 条归档{bucket.unread > 0 ? ` · ${bucket.unread} 未读` : ''}{bucket.interested > 0 ? ` · ★ ${bucket.interested}` : ''}</span>
+                {bucket.preview_titles[0] && <span className="fe-card-summary">{bucket.preview_titles[0]}</span>}
+              </button>
+            })}
+          </div>
+          {(news.datesPage > 1 || news.historyDates.data?.has_more) && <footer className="fe-rest-foot">
+            <Button size="small" type="text" disabled={news.datesPage === 1} onClick={() => news.setDatesPage(news.datesPage - 1)}>上一页</Button>
+            <span className="feed-muted">第 {news.datesPage} 页</span>
+            <Button size="small" type="text" disabled={!news.historyDates.data?.has_more} onClick={() => news.setDatesPage(news.datesPage + 1)}>下一页</Button>
+          </footer>}
+        </>
+    ) : news.list.isPending ? <div className="fe-state"><Spin /></div>
       : news.list.isError ? <Alert type="error" showIcon title="无法读取订阅资讯" action={<Button onClick={() => void news.list.refetch()}>重试</Button>} />
       : !lead ? <div className="fe-state"><Empty description={news.view === 'unread' ? '当前未读资讯已全部看完'
-        : news.view === 'interested' ? '暂无感兴趣的内容' : '近 30 天暂无资讯'}>
-        {news.view !== 'latest' && <Button size="small" onClick={() => news.setView('latest')}>查看全部最新</Button>}
-        <Button size="small" onClick={() => setManager(true)}>按日期查看历史</Button></Empty></div>
+        : news.view === 'interested' ? '暂无感兴趣的内容' : news.view === 'archive' ? '这一天没有符合条件的归档资讯' : '近 30 天暂无资讯'}>
+        {news.view === 'archive' && news.selectedDate
+          ? <Button size="small" onClick={() => news.setSelectedDate(null)}>返回日期归档</Button>
+          : <>
+            {news.view !== 'latest' && <Button size="small" onClick={() => news.setView('latest')}>查看全部最新</Button>}
+            <Button size="small" onClick={() => news.setView('archive')}>按日期查看归档</Button>
+          </>}</Empty></div>
       : <div className="fe-news-grid" data-loading={news.list.isPlaceholderData || undefined} aria-busy={news.list.isPlaceholderData || undefined}>{story(lead, 'lead')}<div className="fe-news-cols">{rest.map(item => story(item, 'col'))}</div></div>}
-    {news.list.hasNextPage && <footer className="fe-rest-foot"><Button size="small" type="text" loading={news.list.isFetchingNextPage}
+    {!news.showingDateIndex && news.list.hasNextPage && <footer className="fe-rest-foot"><Button size="small" type="text" loading={news.list.isFetchingNextPage}
       onClick={() => void news.list.fetchNextPage()}>加载更多</Button></footer>}
-    <Drawer title={active?.title} open={Boolean(active)} size="min(720px, 100vw)" destroyOnHidden
+    <Drawer title={active?.title} open={Boolean(active)} size="min(720px, 100vw)" push={false} destroyOnHidden
       onClose={() => { setReadingRef(null); news.clearLink() }}>
       {active && <StoryBody key={active.id} item={active} />}
     </Drawer>
-    <Drawer title="研究资讯 · 主题与日期归档" open={manager} onClose={() => setManager(false)} size="min(980px, 100vw)" destroyOnHidden>
-      {chrome.newsManager}
+    <Drawer title="资讯主题规则" open={rulesOpen} onClose={() => setRulesOpen(false)} size="min(420px, 100vw)" push={false} destroyOnHidden>
+      <List dataSource={news.rules} locale={{ emptyText: '还没有关注或屏蔽的主题' }}
+        renderItem={rule => <List.Item actions={[<Button key="clear" size="small" onClick={() => news.topic.mutate({ label: rule.label, preference: 'clear' })}>取消</Button>]}>
+          <Tag color={rule.preference === 'blocked' ? 'default' : 'cyan'}>{rule.preference === 'blocked' ? '已屏蔽' : '已关注'}</Tag>
+          <span>{rule.label}</span>
+        </List.Item>} />
     </Drawer>
   </section>
 }

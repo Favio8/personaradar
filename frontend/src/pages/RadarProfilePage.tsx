@@ -103,6 +103,7 @@ function PreferenceCard({ profile }: { profile: EditableProfile }) {
 }
 
 function LearningPanels({ data }: { data: ProfileEvents }) {
+  const [nowMs] = useState(() => Date.now())
   const layers = Object.entries(layerNames).map(([key, title]) => {
     const layer = data.layers[key as keyof ProfileEvents['layers']]
     const rows = [
@@ -122,7 +123,7 @@ function LearningPanels({ data }: { data: ProfileEvents }) {
         <ul className="ink-weights">{rows.map(interest => {
           const expiresAtMs = interest.expires_at ? Date.parse(interest.expires_at) : Number.NaN
           const daysLeft = Number.isFinite(expiresAtMs)
-            ? Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 86_400_000))
+            ? Math.max(0, Math.ceil((expiresAtMs - nowMs) / 86_400_000))
             : null
           return <li key={`${interest.name}:${interest.negative}`}
             data-negative={interest.negative} title={interest.expires_at ? `到期于 ${interest.expires_at}` : undefined}>
