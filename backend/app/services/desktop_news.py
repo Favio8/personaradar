@@ -146,7 +146,13 @@ def _filter_items_since(
 
 
 def _daily(
-    session: Session, settings: Settings, prefs: DeliveryPreferences, now: datetime, usable: bool
+    session: Session,
+    settings: Settings,
+    prefs: DeliveryPreferences,
+    now: datetime,
+    usable: bool,
+    *,
+    has_failures: bool = False,
 ) -> None:
     if not prefs.news_enabled:
         return
@@ -164,6 +170,9 @@ def _daily(
         return
     with closing(_eligible(session, current, now)) as rows:
         items = list(islice(rows, 20))
+    if not items and has_failures:
+        # Leave today's daily digest pending so a transient feed outage can recover on next tick.
+        return
     if job is None:
         job = create_job(
             session,
@@ -275,17 +284,22 @@ def refresh_news(session: Session, settings: Settings, *, force: bool = False) -
         return
     try:
         service = NewsPipelineService(session, settings=settings)
+        ingest_started = datetime.now(UTC)
         result = service.ingest(open_id=LOCAL_SCHOLAR, desktop_delivery=True, force=force)
         now = datetime.now(UTC)
         prefs = read_delivery(settings)
         failed, feeds = result["failed"], result["feeds"]
+        has_failures = isinstance(failed, list) and len(failed) > 0
         usable = (
             isinstance(failed, list)
             and isinstance(feeds, int)
             and (feeds == 0 or len(failed) < feeds)
         )
-        _realtime(session, settings, prefs, now)
-        _daily(session, settings, prefs, now, usable)
+        _realtime(session, settings, prefs, ingest_started)
+        if has_failures:
+            _daily(session, settings, prefs, now, usable, has_failures=True)
+        else:
+            _daily(session, settings, prefs, now, usable)
     finally:
         try:
             if lock.owned():

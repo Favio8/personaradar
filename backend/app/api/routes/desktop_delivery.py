@@ -163,16 +163,15 @@ def get_delivery(principal: Local, session: Db) -> dict[str, object]:
 @router.put("")
 def update_delivery(values: DeliveryInput, principal: Local, session: Db) -> dict[str, object]:
     settings = get_settings()
-    lock_workspace_scans(session)
-    previous = read_delivery(settings)
-    valid = {
-        row["direction_id"] for row in direction_contexts_for_open_id(session, principal.open_id)
-    }
-    if not set(values.paper_directions) <= valid:
-        raise HTTPException(422, "请选择已确认的科研方向")
+    # Validate Zotero collections over outbound HTTP BEFORE acquiring the global scan advisory lock.
+    preflight_previous = read_delivery(settings)
     rule = values.archive_rule
-    if rule and rule != previous.archive_rule:
-        if rule.direction_id not in valid:
+    if rule and rule != preflight_previous.archive_rule:
+        preflight_valid = {
+            row["direction_id"]
+            for row in direction_contexts_for_open_id(session, principal.open_id)
+        }
+        if rule.direction_id not in preflight_valid:
             raise HTTPException(422, "请选择已确认的归档方向")
         profile = profile_for_open_id(session, principal.open_id)
         if profile is None:
@@ -190,6 +189,16 @@ def update_delivery(values: DeliveryInput, principal: Local, session: Db) -> dic
             )
         ):
             raise HTTPException(422, "请选择当前 Zotero 库中的可写分类")
+
+    lock_workspace_scans(session)
+    previous = read_delivery(settings)
+    valid = {
+        row["direction_id"] for row in direction_contexts_for_open_id(session, principal.open_id)
+    }
+    if not set(values.paper_directions) <= valid:
+        raise HTTPException(422, "请选择已确认的科研方向")
+    if rule and rule.direction_id not in valid:
+        raise HTTPException(422, "请选择已确认的归档方向")
     now = datetime.now(UTC)
     news_since = previous.news_enabled_since
     if values.news_enabled and (
@@ -614,40 +623,113 @@ def news_summary(
     summary = raw.get("desktop_summary")
     scope = raw.get("desktop_summary_scope")
     stale = bool(summary and raw.get("desktop_summary_version") != 2)
-    if summary and (request.method == "GET" or not force):
-        return {"status": "completed", "summary": summary, "scope": scope, "stale": stale}
     key = summary_key(item)
     article_url = item.original_url or item.url
-    if request.method == "POST":
-        if not get_settings().desktop_managed or not (item.summary.strip() or article_url):
-            raise HTTPException(422, "这条资讯没有可用于 AI 摘要的原文内容")
-        session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
-    job = session.scalar(select(JobRun).where(JobRun.dedupe_key == key))
     now = datetime.now(UTC)
-    pending = (
+
+    # Check active job BEFORE returning a cached summary so force=true regeneration
+    # keeps polling until the new attempt completes instead of immediately returning stale text.
+    if request.method == "GET":
+        job = session.scalar(select(JobRun).where(JobRun.dedupe_key == key))
+        pending = bool(
+            job
+            and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
+            and now - job.created_at < timedelta(minutes=3)
+        )
+        if pending and job is not None:
+            result_meta = job.result if isinstance(job.result, dict) else {}
+            return {
+                "status": "pending",
+                "stage": result_meta.get("stage") or "queued",
+                "scope": result_meta.get("scope"),
+            }
+        if summary:
+            return {"status": "completed", "summary": summary, "scope": scope, "stale": stale}
+        if job is not None:
+            if job.status == JobStatus.CANCELLED:
+                return {"status": "idle"}
+            err = (
+                job.error
+                if job.status == JobStatus.FAILED and job.error
+                else "AI 全文速览超时未完成，请重试或直接阅读来源摘录。"
+                if job.status in (JobStatus.PENDING, JobStatus.RUNNING)
+                else "AI 全文速览暂未完成，仍可阅读来源摘录。"
+            )
+            return {"status": "failed", "error": err}
+        return {"status": "idle"}
+
+    if summary and not force:
+        return {"status": "completed", "summary": summary, "scope": scope, "stale": stale}
+
+    settings = get_settings()
+    if not settings.desktop_managed:
+        raise HTTPException(422, "当前模式未启用桌面端 AI 资讯速览。")
+    if not (item.summary.strip() or article_url):
+        raise HTTPException(422, "这条资讯没有可用于 AI 摘要的原文内容")
+
+    # Fast pre-flight model check BEFORE taking the advisory lock (no HTTP inside DB lock).
+    from app.services.llm_service import (
+        LlmConfigurationError,
+        LlmUnavailableError,
+        check_llm_config,
+        probe_ollama_readiness,
+    )
+
+    try:
+        if settings.llm_provider == "ollama":
+            probe_ollama_readiness(settings)
+        else:
+            check_llm_config(settings)
+    except (LlmConfigurationError, LlmUnavailableError) as exc:
+        raise HTTPException(503, f"模型尚未就绪：{exc}") from exc
+
+    session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
+    job = session.scalar(select(JobRun).where(JobRun.dedupe_key == key))
+    pending = bool(
         job
         and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
-        and now - job.created_at < timedelta(minutes=6)
+        and now - job.created_at < timedelta(minutes=3)
     )
-    if request.method == "GET" or pending:
-        return {"status": "pending" if pending else "failed" if job else "idle"}
+    if pending and job is not None:
+        result_meta = job.result if isinstance(job.result, dict) else {}
+        return {"status": "pending", "stage": result_meta.get("stage") or "queued"}
+
     from app.workers.radar_tasks import run_subscription_news_summary
 
     if job is None:
         job = create_job(session, "desktop_news_summary", LOCAL_CHAT, dedupe_key=key)
     job.status = JobStatus.PENDING
     job.created_at = now
+    job.started_at = None
+    job.finished_at = None
+    job.progress = 0
+    job.error = None
+    job.result = {"stage": "queued"}
     job.parameters = {"item_id": item.id, "attempt": uuid4().hex}
     session.commit()
     try:
         run_subscription_news_summary.apply_async(
-            args=[job.id, job.parameters["attempt"]], expires=300, retry=False
+            args=[job.id, job.parameters["attempt"]], expires=180, retry=False
         )
     except (OperationalError, OSError) as exc:
         mark_job_failed(job, "资讯摘要任务未能排队")
         session.commit()
         raise HTTPException(503, "资讯摘要任务未能排队") from exc
-    return {"status": "pending"}
+    return {"status": "pending", "stage": "queued"}
+
+
+@router.delete("/news/{item_id}/summary")
+def cancel_news_summary(item_id: int, _: Local, session: Db) -> dict[str, str]:
+    item, _feed, _state = _news_row(session, item_id)
+    key = summary_key(item)
+    session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
+    job = session.scalar(select(JobRun).where(JobRun.dedupe_key == key).with_for_update())
+    if job is not None and job.status in (JobStatus.PENDING, JobStatus.RUNNING):
+        from app.services.jobs import mark_job_cancelled
+
+        mark_job_cancelled(job)
+        session.commit()
+    return {"status": "cancelled"}
 
 
 @router.post("/news/read-all")

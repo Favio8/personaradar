@@ -463,19 +463,25 @@ def fetch_public_http(
     headers: dict[str, str],
     timeout: float,
     max_bytes: int = MAX_BODY_BYTES,
+    max_redirects: int = MAX_REDIRECTS,
+    max_total_seconds: float | None = None,
     allow_not_modified: bool = False,
     validate_url: Callable[[str], str] | None = None,
 ) -> httpx.Response:
     """GET a public URL with redirect, address, size and wall-clock limits.
 
     ``timeout`` bounds each network operation and, multiplied by
-    ``TOTAL_TIMEOUT_FACTOR``, the whole request including redirects, so a
-    server that trickles bytes cannot hold a worker indefinitely.
+    ``TOTAL_TIMEOUT_FACTOR`` (or capped by ``max_total_seconds``), the whole
+    request including redirects, so a server that trickles bytes cannot hold a
+    worker indefinitely.
     """
     current = url.strip()
-    deadline = time.monotonic() + timeout * TOTAL_TIMEOUT_FACTOR
+    total_budget = (
+        max_total_seconds if max_total_seconds is not None else timeout * TOTAL_TIMEOUT_FACTOR
+    )
+    deadline = time.monotonic() + max(0.5, total_budget)
     with _client(timeout) as client:
-        for _ in range(MAX_REDIRECTS + 1):
+        for _ in range(max_redirects + 1):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise httpx.ReadTimeout("请求总耗时超限")

@@ -147,6 +147,12 @@ def subscribed_news(
     )
     if item_id is not None:
         base = base.where(NewsItem.id == item_id)
+    elif published_since is not None:
+        from datetime import timedelta
+
+        # Bound the inner window sort to a generous lookback margin while preserving
+        # cross-day republication deduplication.
+        base = base.where(NewsItem.published_at >= published_since - timedelta(days=14))
     if not history:
         base = base.where(
             NewsFeed.enabled.is_(True),
@@ -238,36 +244,129 @@ def summary_key(item: NewsItem) -> str:
     return f"desktop-news-summary:v2:{item.id}:{digest}"
 
 
+_ARTICLE_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+_ANTI_BOT_RE = re.compile(
+    r"(?:当前环境异常|环境异常.{0,30}验证|完成验证即可继续访问|请前往微信客户端|"
+    r"just a moment\.{0,3}|checking your browser|enable javascript and cookies|"
+    r"verify you are human|attention required!\s*\|\s*cloudflare|"
+    r"javascript is not available|something went wrong, but don't fret|"
+    r"访问过于频繁|安全验证|人机验证|登录后即可查看全文|请先登录)",
+    re.IGNORECASE,
+)
+_CHARSET_META_RE = re.compile(
+    r'<meta[^>]+charset=["\']?\s*([a-zA-Z0-9_-]{3,24})',
+    re.IGNORECASE,
+)
+_SCRIPT_STYLE_RE = re.compile(
+    r"<(?:script|style|noscript|svg|nav|footer|header)\b[^>]*>[\s\S]*?</(?:script|style|noscript|svg|nav|footer|header)>",
+    re.IGNORECASE,
+)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _decode_html(response: object) -> str:
+    """Decode HTML bytes respecting declared charset and GBK/GB18030 meta tags."""
+    content = getattr(response, "content", None)
+    headers = getattr(response, "headers", {}) or {}
+    content_type = str(headers.get("content-type", ""))
+    if (
+        isinstance(content, (bytes, bytearray))
+        and content
+        and "charset=" not in content_type.lower()
+    ):
+        head = bytes(content[:4096]).decode("ascii", errors="ignore")
+        match = _CHARSET_META_RE.search(head)
+        if match:
+            enc = match.group(1).strip().lower()
+            if enc in {"gb2312", "gbk", "gb18030", "utf-8", "utf8", "big5"}:
+                try:
+                    return bytes(content).decode(
+                        "gb18030" if enc in {"gb2312", "gbk"} else enc,
+                        errors="replace",
+                    )
+                except LookupError:
+                    pass
+    return str(getattr(response, "text", "") or "")
+
+
+def _extract_html_body_text(html_text: str) -> str:
+    """Lightweight plain-text fallback when trafilatura cannot parse an article."""
+    from html import unescape
+
+    cleaned = _SCRIPT_STYLE_RE.sub(" ", html_text)
+    cleaned = re.sub(
+        r"</?(?:p|div|br|li|h[1-6]|article|section|blockquote)\b[^>]*>",
+        "\n",
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = _HTML_TAG_RE.sub(" ", cleaned)
+    cleaned = unescape(cleaned)
+    lines = [re.sub(r"[ \t\r]+", " ", line).strip() for line in cleaned.splitlines()]
+    # Keep substantive lines and discard tiny nav/button fragments.
+    kept = [line for line in lines if len(line) >= 12]
+    return "\n\n".join(kept).strip()
+
+
+def is_anti_bot_page(text: str) -> bool:
+    """Return True when extracted text looks like a captcha, JS wall, or login gate."""
+    sample = (text or "").strip()
+    if not sample:
+        return True
+    head = sample[:1200]
+    return bool(_ANTI_BOT_RE.search(head) and len(sample) < 1600)
+
+
 def fetch_news_article_text(url: str, user_agent: str) -> str | None:
     """Fetch and extract readable full-article text from a publisher page."""
     import trafilatura
 
     from app.services.lab_ingestion import parse_html
 
+    effective_ua = (
+        _ARTICLE_BROWSER_UA
+        if not user_agent or "research-radar" in user_agent.lower()
+        else user_agent
+    )
     response = fetch_public_http(
         assert_public_http_shape(url),
-        headers={"User-Agent": user_agent, "Accept": "text/html,application/xhtml+xml"},
-        timeout=12,
+        headers={
+            "User-Agent": effective_ua,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        },
+        timeout=4.5,
+        max_total_seconds=10.0,
+        max_redirects=5,
+        max_bytes=4 * 1024 * 1024,
         validate_url=assert_public_http_shape,
     )
     content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if content_type and content_type not in ("text/html", "application/xhtml+xml"):
         return None
+    html_text = _decode_html(response)
     extracted: object = trafilatura.extract(
-        response.text,
+        html_text,
         include_comments=False,
         include_tables=False,
-        favor_precision=True,
+        favor_precision=False,
     )
-    if not extracted:
-        parsed = parse_html(response.text)
-        extracted = parsed.get("text") or parsed.get("description")
+    if not extracted or (isinstance(extracted, str) and len(extracted.strip()) < 180):
+        fallback_body = _extract_html_body_text(html_text)
+        if len(fallback_body) >= 180:
+            extracted = fallback_body
+        else:
+            parsed = parse_html(html_text)
+            extracted = parsed.get("description")
     if not isinstance(extracted, str):
         return None
     cleaned = re.sub(r"\n{3,}", "\n\n", extracted.strip())
-    if len(cleaned) < 180:
+    if len(cleaned) < 180 or is_anti_bot_page(cleaned):
         return None
-    return cleaned[:6000]
+    return cleaned[:3600]
 
 
 def fetch_news_introduction(url: str, user_agent: str) -> str | None:

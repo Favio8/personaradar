@@ -1,3 +1,5 @@
+import logging
+import time
 from datetime import UTC, datetime
 
 from app.core.config import get_settings
@@ -5,6 +7,9 @@ from app.db.session import SessionLocal
 from app.services.abstract_translation import ABSTRACT_RUN_TIMEOUT
 from app.services.radar_scan import SCAN_TIMEOUT
 from app.workers.celery_app import celery_app
+
+logger = logging.getLogger(__name__)
+NEWS_SUMMARY_BUDGET_SECONDS = 85.0
 
 
 @celery_app.task(
@@ -42,15 +47,46 @@ def run_desktop_news(force: bool = False) -> None:
         refresh_news(session, get_settings(), force=force)
 
 
+def _news_summary_error_message(exc: Exception) -> str:
+    from app.services.jobs import JobCancelledError, ScanTimeoutError
+    from app.services.llm_concurrency import SemaphoreAcquireTimeout
+    from app.services.llm_service import LlmConfigurationError, LlmUnavailableError
+
+    if isinstance(exc, JobCancelledError):
+        return "已取消本次 AI 全文速览。"
+    if isinstance(exc, LlmConfigurationError):
+        return f"模型配置未就绪：{exc}"
+    if isinstance(exc, SemaphoreAcquireTimeout):
+        return "本地模型当前正忙（可能有扫描任务在运行），请稍后重试。"
+    if isinstance(exc, ScanTimeoutError):
+        return "AI 全文速览生成超时，请稍后重试或直接阅读来源摘录。"
+    if isinstance(exc, LlmUnavailableError):
+        detail = str(exc).strip()
+        if "超时" in detail or "timeout" in detail.lower():
+            return "本地模型响应超时，可能正在加载模型或原文较长，请稍后重试。"
+        return f"本地模型暂不可用：{detail}" if detail else "本地模型暂不可用，请检查模型服务状态。"
+    if isinstance(exc, ValueError) and "No readable news content" in str(exc):
+        return "原文页面限制抓取且订阅源未提供摘录，建议点击「打开原文」直接阅读。"
+    if isinstance(exc, ValueError) and "Chinese summary" in str(exc):
+        return "模型未能输出合格的中文速览，可点击重试。"
+    return "AI 摘要暂未完成，仍可阅读来源摘要。"
+
+
 @celery_app.task(
-    name="research_radar.run_subscription_news_summary", soft_time_limit=150, time_limit=180,
+    name="research_radar.run_subscription_news_summary", soft_time_limit=180, time_limit=210,
 )
 def run_subscription_news_summary(job_id: str, attempt: str) -> None:
     from sqlalchemy import select
 
     from app.db.models import JobRun, JobStatus, NewsItem
     from app.services.desktop_reading import fetch_news_article_text, summary_key
-    from app.services.jobs import mark_job_completed, mark_job_failed, mark_job_running
+    from app.services.jobs import (
+        JobCancelledError,
+        mark_job_cancelled,
+        mark_job_completed,
+        mark_job_failed,
+        mark_job_running,
+    )
     from app.services.llm_service import LlmService
 
     with SessionLocal() as session:
@@ -59,22 +95,45 @@ def run_subscription_news_summary(job_id: str, attempt: str) -> None:
             return
         item = session.get(NewsItem, job.parameters.get("item_id"))
         if not item or summary_key(item) != job.dedupe_key:
-            mark_job_failed(job, "资讯内容已更新")
+            mark_job_failed(job, "资讯内容已更新，请重新生成。")
             session.commit()
             return
         title = item.title
         rss_summary = (item.summary or "").strip()
         article_url = item.original_url or item.url
         mark_job_running(job)
+        job.result = {"stage": "fetching"}
         session.commit()
+
+        def _check_not_cancelled() -> None:
+            session.expire_all()
+            current = session.get(JobRun, job_id)
+            if (
+                current is None
+                or current.status == JobStatus.CANCELLED
+                or current.parameters.get("attempt") != attempt
+            ):
+                raise JobCancelledError("News summary cancelled or superseded")
+
         try:
             settings = get_settings()
             article_text: str | None = None
+            fetch_fallback_reason: str | None = None
             if article_url:
                 try:
                     article_text = fetch_news_article_text(article_url, settings.news_user_agent)
-                except Exception:
+                    if article_text is None:
+                        fetch_fallback_reason = "原文页未提取出有效正文（可能受反爬或登录限制）"
+                except Exception as fetch_exc:
+                    logger.info(
+                        "News article fetch fallback item_id=%s url=%s: %s",
+                        item.id,
+                        article_url,
+                        fetch_exc,
+                    )
                     article_text = None
+                    fetch_fallback_reason = "原文链接抓取超时或受限"
+            _check_not_cancelled()
             if article_text and len(article_text) >= max(360, len(rss_summary) + 120):
                 content, scope = article_text, "full_article"
             elif rss_summary:
@@ -83,7 +142,28 @@ def run_subscription_news_summary(job_id: str, attempt: str) -> None:
                 content, scope = article_text, "full_article"
             else:
                 raise ValueError("No readable news content")
-            summary = LlmService(settings).summarize_subscription_news(
+
+            stage_job = session.scalar(select(JobRun).where(JobRun.id == job_id).with_for_update())
+            if stage_job and stage_job.parameters.get("attempt") == attempt:
+                stage_job.result = {
+                    **(stage_job.result or {}),
+                    "stage": "generating",
+                    "scope": scope,
+                    **(
+                        {"fetch_fallback_reason": fetch_fallback_reason}
+                        if fetch_fallback_reason and scope != "full_article"
+                        else {}
+                    ),
+                }
+                session.commit()
+
+            llm = LlmService(
+                settings,
+                deadline_monotonic=time.monotonic() + NEWS_SUMMARY_BUDGET_SECONDS,
+                priority="interactive",
+                request_guard=_check_not_cancelled,
+            )
+            summary = llm.summarize_subscription_news(
                 title, content, full_article=(scope == "full_article")
             )
             session.expire_all()
@@ -93,6 +173,8 @@ def run_subscription_news_summary(job_id: str, attempt: str) -> None:
             locked_job = session.scalar(select(JobRun).where(JobRun.id == job_id).with_for_update())
             if locked is None or locked_job is None or summary_key(locked) != locked_job.dedupe_key:
                 raise ValueError("News source changed")
+            if locked_job.status == JobStatus.CANCELLED:
+                return
             if locked_job.parameters.get("attempt") == attempt:
                 locked.raw = {
                     **(locked.raw or {}),
@@ -100,13 +182,37 @@ def run_subscription_news_summary(job_id: str, attempt: str) -> None:
                     "desktop_summary_scope": scope,
                     "desktop_summary_version": 2,
                 }
-                mark_job_completed(locked_job, {"scope": scope})
+                mark_job_completed(
+                    locked_job,
+                    {
+                        "stage": "completed",
+                        "scope": scope,
+                        **(
+                            {"fetch_fallback_reason": fetch_fallback_reason}
+                            if fetch_fallback_reason and scope != "full_article"
+                            else {}
+                        ),
+                    },
+                )
                 session.commit()
-        except Exception:
+        except JobCancelledError:
             session.rollback()
             locked_job = session.scalar(select(JobRun).where(JobRun.id == job_id).with_for_update())
             if locked_job and locked_job.parameters.get("attempt") == attempt:
-                mark_job_failed(locked_job, "AI 摘要暂未完成，仍可阅读来源摘要")
+                mark_job_cancelled(locked_job)
+                session.commit()
+        except Exception as exc:
+            logger.warning(
+                "Subscription news summary failed job_id=%s item_id=%s: %s",
+                job_id,
+                job.parameters.get("item_id"),
+                exc,
+                exc_info=True,
+            )
+            session.rollback()
+            locked_job = session.scalar(select(JobRun).where(JobRun.id == job_id).with_for_update())
+            if locked_job and locked_job.parameters.get("attempt") == attempt:
+                mark_job_failed(locked_job, _news_summary_error_message(exc))
                 session.commit()
 
 
