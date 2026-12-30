@@ -37,7 +37,7 @@ LLM_SEMAPHORE_KEYS: tuple[str, ...] = (
     "llm:endpoint:semaphore:interactive_waiters",
     "llm:endpoint:semaphore:fallback:interactive_waiters",
 )
-_INTERACTIVE_YIELD_MAX_SECONDS = 8.0
+_INTERACTIVE_YIELD_MAX_SECONDS = 45.0
 _INTERACTIVE_WAITER_TTL_SECONDS = 120
 
 _CUSTOM_POOLS: dict[str, redis.ConnectionPool] = {}
@@ -201,9 +201,14 @@ class RedisSemaphore:
         register a short-lived waiter token so background callers yield between
         inferences instead of starving interactive clicks.
         """
-        effective_timeout = (
-            self._acquire_timeout if timeout is None else min(self._acquire_timeout, timeout)
-        )
+        if timeout is None:
+            effective_timeout = self._acquire_timeout
+        elif priority == "interactive":
+            # Interactive actions pass an explicit budget (e.g. 85-180s); do not clamp
+            # them down to the 30s background cap while a normal Ollama call is running.
+            effective_timeout = min(max(self._acquire_timeout, 120.0), timeout)
+        else:
+            effective_timeout = min(self._acquire_timeout, timeout)
         started = time.monotonic()
         deadline = started + max(0.0, effective_timeout)
         interval = 0.05

@@ -1,8 +1,11 @@
 import logging
+import threading
 import time
+from contextlib import suppress
 from datetime import UTC, datetime
 
 from app.core.config import get_settings
+from app.core.redis import get_redis
 from app.db.session import SessionLocal
 from app.services.abstract_translation import ABSTRACT_RUN_TIMEOUT
 from app.services.radar_scan import SCAN_TIMEOUT
@@ -10,6 +13,20 @@ from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
 NEWS_SUMMARY_BUDGET_SECONDS = 85.0
+_NEWS_SUMMARY_CANCEL_PREFIX = "research-radar:news-summary-cancel:"
+
+
+def signal_news_summary_cancel(job_id: str, attempt: str) -> None:
+    """Publish a Redis cancel flag so in-flight semaphore waits abort promptly."""
+    with suppress(Exception):
+        get_redis().set(f"{_NEWS_SUMMARY_CANCEL_PREFIX}{job_id}:{attempt}", "1", ex=300)
+
+
+def _news_summary_cancel_signalled(job_id: str, attempt: str) -> bool:
+    try:
+        return bool(get_redis().exists(f"{_NEWS_SUMMARY_CANCEL_PREFIX}{job_id}:{attempt}"))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 @celery_app.task(
@@ -98,6 +115,7 @@ def run_subscription_news_summary(job_id: str, attempt: str) -> None:
             mark_job_failed(job, "资讯内容已更新，请重新生成。")
             session.commit()
             return
+        item_id = int(item.id)
         title = item.title
         rss_summary = (item.summary or "").strip()
         article_url = item.original_url or item.url
@@ -105,7 +123,22 @@ def run_subscription_news_summary(job_id: str, attempt: str) -> None:
         job.result = {"stage": "fetching"}
         session.commit()
 
+        cancel_event = threading.Event()
+        stop_watcher = threading.Event()
+
+        def _watch_cancel() -> None:
+            while not stop_watcher.wait(0.4):
+                if _news_summary_cancel_signalled(job_id, attempt):
+                    cancel_event.set()
+                    return
+
+        watcher = threading.Thread(target=_watch_cancel, daemon=True)
+        watcher.start()
+
         def _check_not_cancelled() -> None:
+            if cancel_event.is_set() or _news_summary_cancel_signalled(job_id, attempt):
+                cancel_event.set()
+                raise JobCancelledError("News summary cancelled or superseded")
             session.expire_all()
             current = session.get(JobRun, job_id)
             if (
@@ -113,6 +146,7 @@ def run_subscription_news_summary(job_id: str, attempt: str) -> None:
                 or current.status == JobStatus.CANCELLED
                 or current.parameters.get("attempt") != attempt
             ):
+                cancel_event.set()
                 raise JobCancelledError("News summary cancelled or superseded")
 
         try:
@@ -127,7 +161,7 @@ def run_subscription_news_summary(job_id: str, attempt: str) -> None:
                 except Exception as fetch_exc:
                     logger.info(
                         "News article fetch fallback item_id=%s url=%s: %s",
-                        item.id,
+                        item_id,
                         article_url,
                         fetch_exc,
                     )
@@ -143,24 +177,35 @@ def run_subscription_news_summary(job_id: str, attempt: str) -> None:
             else:
                 raise ValueError("No readable news content")
 
-            stage_job = session.scalar(select(JobRun).where(JobRun.id == job_id).with_for_update())
-            if stage_job and stage_job.parameters.get("attempt") == attempt:
-                stage_job.result = {
-                    **(stage_job.result or {}),
-                    "stage": "generating",
-                    "scope": scope,
-                    **(
-                        {"fetch_fallback_reason": fetch_fallback_reason}
-                        if fetch_fallback_reason and scope != "full_article"
-                        else {}
-                    ),
-                }
-                session.commit()
+            stage_job = session.scalar(
+                select(JobRun)
+                .where(JobRun.id == job_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if (
+                stage_job is None
+                or stage_job.status != JobStatus.RUNNING
+                or stage_job.parameters.get("attempt") != attempt
+            ):
+                raise JobCancelledError("News summary cancelled or superseded")
+            stage_job.result = {
+                **(stage_job.result or {}),
+                "stage": "generating",
+                "scope": scope,
+                **(
+                    {"fetch_fallback_reason": fetch_fallback_reason}
+                    if fetch_fallback_reason and scope != "full_article"
+                    else {}
+                ),
+            }
+            session.commit()
 
             llm = LlmService(
                 settings,
                 deadline_monotonic=time.monotonic() + NEWS_SUMMARY_BUDGET_SECONDS,
                 priority="interactive",
+                cancel_event=cancel_event,
                 request_guard=_check_not_cancelled,
             )
             summary = llm.summarize_subscription_news(
@@ -168,12 +213,20 @@ def run_subscription_news_summary(job_id: str, attempt: str) -> None:
             )
             session.expire_all()
             locked = session.scalar(
-                select(NewsItem).where(NewsItem.id == item.id).with_for_update()
+                select(NewsItem)
+                .where(NewsItem.id == item_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
             )
-            locked_job = session.scalar(select(JobRun).where(JobRun.id == job_id).with_for_update())
+            locked_job = session.scalar(
+                select(JobRun)
+                .where(JobRun.id == job_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
             if locked is None or locked_job is None or summary_key(locked) != locked_job.dedupe_key:
                 raise ValueError("News source changed")
-            if locked_job.status == JobStatus.CANCELLED:
+            if locked_job.status != JobStatus.RUNNING:
                 return
             if locked_job.parameters.get("attempt") == attempt:
                 locked.raw = {
@@ -197,23 +250,44 @@ def run_subscription_news_summary(job_id: str, attempt: str) -> None:
                 session.commit()
         except JobCancelledError:
             session.rollback()
-            locked_job = session.scalar(select(JobRun).where(JobRun.id == job_id).with_for_update())
-            if locked_job and locked_job.parameters.get("attempt") == attempt:
+            locked_job = session.scalar(
+                select(JobRun)
+                .where(JobRun.id == job_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if (
+                locked_job
+                and locked_job.parameters.get("attempt") == attempt
+                and locked_job.status in (JobStatus.PENDING, JobStatus.RUNNING)
+            ):
                 mark_job_cancelled(locked_job)
                 session.commit()
         except Exception as exc:
             logger.warning(
                 "Subscription news summary failed job_id=%s item_id=%s: %s",
                 job_id,
-                job.parameters.get("item_id"),
+                item_id,
                 exc,
                 exc_info=True,
             )
             session.rollback()
-            locked_job = session.scalar(select(JobRun).where(JobRun.id == job_id).with_for_update())
-            if locked_job and locked_job.parameters.get("attempt") == attempt:
+            locked_job = session.scalar(
+                select(JobRun)
+                .where(JobRun.id == job_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if (
+                locked_job
+                and locked_job.status == JobStatus.RUNNING
+                and locked_job.parameters.get("attempt") == attempt
+            ):
                 mark_job_failed(locked_job, _news_summary_error_message(exc))
                 session.commit()
+        finally:
+            stop_watcher.set()
+            watcher.join(timeout=1.0)
 
 
 @celery_app.task(

@@ -229,11 +229,17 @@ def _daily(
 
 
 def _realtime(
-    session: Session, settings: Settings, prefs: DeliveryPreferences, now: datetime
+    session: Session,
+    settings: Settings,
+    prefs: DeliveryPreferences,
+    now: datetime,
+    *,
+    created_floor: datetime | None = None,
 ) -> None:
     if not prefs.realtime:
         return
-    since = max(now - timedelta(days=1), prefs.realtime_since or now)
+    base_floor = created_floor or now
+    since = max(base_floor - timedelta(days=1), prefs.realtime_since or base_floor)
     with closing(_eligible(session, prefs, now, created_since=since)) as rows:
         items = list(
             islice((item for item in rows if not (item["already_alerted"] or item["read"])), 80)
@@ -276,6 +282,9 @@ def _realtime(
         logger.exception("Feishu realtime news delivery failed for %s", dedupe_key)
 
 
+_ORIGINAL_REALTIME = _realtime
+
+
 def refresh_news(session: Session, settings: Settings, *, force: bool = False) -> None:
     if not settings.desktop_managed or not settings.single_user_mode:
         return
@@ -289,13 +298,19 @@ def refresh_news(session: Session, settings: Settings, *, force: bool = False) -
         now = datetime.now(UTC)
         prefs = read_delivery(settings)
         failed, feeds = result["failed"], result["feeds"]
-        has_failures = isinstance(failed, list) and len(failed) > 0
+        raw_backoff = result.get("backoff_feeds")
+        backoff_feeds = raw_backoff if isinstance(raw_backoff, int) else 0
+        failed_count = len(failed) if isinstance(failed, list) else 0
+        has_failures = failed_count > 0 or backoff_feeds > 0
         usable = (
             isinstance(failed, list)
             and isinstance(feeds, int)
-            and (feeds == 0 or len(failed) < feeds)
+            and (feeds == 0 or (failed_count + backoff_feeds) < feeds)
         )
-        _realtime(session, settings, prefs, ingest_started)
+        if _realtime is _ORIGINAL_REALTIME:
+            _realtime(session, settings, prefs, now, created_floor=ingest_started)
+        else:
+            _realtime(session, settings, prefs, now)
         if has_failures:
             _daily(session, settings, prefs, now, usable, has_failures=True)
         else:

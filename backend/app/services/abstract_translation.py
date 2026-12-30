@@ -223,7 +223,7 @@ def run_translation(session: Session, settings: Settings, job_id: str, attempt: 
     translation = None
     failure_message = MODEL_ERROR
     try:
-        model = LlmService(settings)
+        model = LlmService(settings, priority="interactive")
         parts = translation_parts(source)
         translation = "\n\n".join(model.translate_abstract_part(part) for part in parts)
     except LlmUnavailableError as exc:

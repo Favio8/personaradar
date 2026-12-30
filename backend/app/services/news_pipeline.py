@@ -67,6 +67,10 @@ from app.services.single_user import LOCAL_CHAT, LOCAL_SCHOLAR, is_local_deliver
 logger = logging.getLogger(__name__)
 
 
+class NewsBudgetExhaustedError(RuntimeError):
+    """Raised when news preparation reaches its model call or time budget."""
+
+
 def _to_digest(
     item: NewsItem,
     feed: NewsFeed,
@@ -258,7 +262,7 @@ class NewsPipelineService:
             self._model_calls >= self._settings.news_prepare_max_calls
             or time.monotonic() >= self._prepare_deadline
         ):
-            raise RuntimeError("News preparation model budget exhausted")
+            raise NewsBudgetExhaustedError("News preparation model budget exhausted")
         self._model_calls += 1
         self._checkpoint(self._phase)
 
@@ -288,6 +292,7 @@ class NewsPipelineService:
         fetched = 0
         stored = 0
         skipped_old = 0
+        backoff_feeds = 0
         failed: list[str] = []
         feed_results: list[dict[str, object]] = []
         now = datetime.now(UTC)
@@ -312,6 +317,9 @@ class NewsPipelineService:
                 and feed.next_fetch_at > now
                 and (aihot or not force)
             ):
+                if int(feed.fetch_failures or 0) > 0:
+                    stats["status"] = "backoff"
+                    backoff_feeds += 1
                 continue
             interval = timedelta(
                 minutes=self._settings.aihot_rss_min_interval_minutes
@@ -368,6 +376,7 @@ class NewsPipelineService:
             "stored": stored,
             "skipped_old": skipped_old,
             "failed": failed,
+            "backoff_feeds": backoff_feeds,
             "feed_results": feed_results,
         }
 
@@ -768,6 +777,8 @@ class NewsPipelineService:
                                 follow_keys=follow_keys,
                             )
                         )
+                    except (JobCancelledError, NewsBudgetExhaustedError):
+                        raise
                     except Exception:
                         self._analysis_failures += 1
                         logger.exception("news LLM failed item=%s batch=%s", item.id, offset)

@@ -644,6 +644,19 @@ def news_summary(
                 "scope": result_meta.get("scope"),
             }
         if summary:
+            if (
+                job is not None
+                and job.status == JobStatus.FAILED
+                and isinstance(job.parameters, dict)
+                and job.parameters.get("force")
+            ):
+                return {
+                    "status": "failed",
+                    "error": job.error or "重新生成 AI 全文速览失败，已保留旧版速览。",
+                    "summary": summary,
+                    "scope": scope,
+                    "stale": stale,
+                }
             return {"status": "completed", "summary": summary, "scope": scope, "stale": stale}
         if job is not None:
             if job.status == JobStatus.CANCELLED:
@@ -705,7 +718,7 @@ def news_summary(
     job.progress = 0
     job.error = None
     job.result = {"stage": "queued"}
-    job.parameters = {"item_id": item.id, "attempt": uuid4().hex}
+    job.parameters = {"item_id": item.id, "attempt": uuid4().hex, "force": bool(force)}
     session.commit()
     try:
         run_subscription_news_summary.apply_async(
@@ -726,9 +739,13 @@ def cancel_news_summary(item_id: int, _: Local, session: Db) -> dict[str, str]:
     job = session.scalar(select(JobRun).where(JobRun.dedupe_key == key).with_for_update())
     if job is not None and job.status in (JobStatus.PENDING, JobStatus.RUNNING):
         from app.services.jobs import mark_job_cancelled
+        from app.workers.radar_tasks import signal_news_summary_cancel
 
+        attempt = (job.parameters or {}).get("attempt")
         mark_job_cancelled(job)
         session.commit()
+        if isinstance(attempt, str) and attempt:
+            signal_news_summary_cancel(job.id, attempt)
     return {"status": "cancelled"}
 
 

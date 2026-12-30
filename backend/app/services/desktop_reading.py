@@ -260,8 +260,12 @@ _CHARSET_META_RE = re.compile(
     r'<meta[^>]+charset=["\']?\s*([a-zA-Z0-9_-]{3,24})',
     re.IGNORECASE,
 )
+_SELF_CLOSING_SKIP_RE = re.compile(
+    r"<(?:script|style|noscript|svg|nav|footer|header)\b[^>]*/>",
+    re.IGNORECASE,
+)
 _SCRIPT_STYLE_RE = re.compile(
-    r"<(?:script|style|noscript|svg|nav|footer|header)\b[^>]*>[\s\S]*?</(?:script|style|noscript|svg|nav|footer|header)>",
+    r"<(script|style|noscript|svg|nav|footer|header)\b[^>]*(?<!/)>[\s\S]*?</\1\s*>",
     re.IGNORECASE,
 )
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -296,7 +300,8 @@ def _extract_html_body_text(html_text: str) -> str:
     """Lightweight plain-text fallback when trafilatura cannot parse an article."""
     from html import unescape
 
-    cleaned = _SCRIPT_STYLE_RE.sub(" ", html_text)
+    cleaned = _SELF_CLOSING_SKIP_RE.sub(" ", html_text)
+    cleaned = _SCRIPT_STYLE_RE.sub(" ", cleaned)
     cleaned = re.sub(
         r"</?(?:p|div|br|li|h[1-6]|article|section|blockquote)\b[^>]*>",
         "\n",

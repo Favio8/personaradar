@@ -188,12 +188,13 @@ def test_probe_connection_and_run_now(settings):
         patch.object(radar, "get_settings", return_value=settings),
         patch.object(radar, "request_scan") as scan,
     ):
-        with pytest.raises(LlmUnavailableError, match="refused"):
+        with pytest.raises(LlmUnavailableError, match="无法连接到 Ollama 服务"):
             probe_ollama_readiness(settings)
         with pytest.raises(HTTPException) as error:
             radar.run_now(Mock(), Mock())
     assert error.value.status_code == 503
-    assert "refused" in error.value.detail
+    assert "无法连接到 Ollama 服务" in error.value.detail
+    assert "refused" not in error.value.detail
     scan.assert_not_called()
 def test_native_screening_preserves_long_identifiers(service):
     ids = ["a" * 40, "10.1234/a-long-doi-that-does-not-fit-in-32-characters"]

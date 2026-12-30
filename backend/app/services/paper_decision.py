@@ -14,6 +14,7 @@ from app.db.models import MemberProfile, Paper
 from app.db.models_paper_insights import PaperDocument
 from app.schemas.llm import EvidenceItem, PaperDecision
 from app.services import paper_documents
+from app.services.jobs import JobCancelledError, ScanTimeoutError
 from app.services.llm_service import LlmConfigurationError, LlmService, LlmUnavailableError
 from app.services.pdf_sections import extract_pdf_sections
 from app.services.pdf_table_evidence import (
@@ -932,9 +933,18 @@ def evaluate_paper_decision(
             if fallback_evidence
             else "模型服务暂不可用且缺少可核对原文摘要，已丢弃"
         )
+        fallback_raw_relevance = raw_relevance
+        if all_direction_terms and not grounded_dir_terms:
+            has_checkable_dir_terms = bool(_ungrounded_dir_terms)
+            if has_checkable_dir_terms:
+                fallback_raw_relevance = min(
+                    fallback_raw_relevance, 58 if shared_overlaps else 45
+                )
+            else:
+                fallback_raw_relevance = min(fallback_raw_relevance, 72)
         decision = PaperDecision(
             tier=fallback_tier,
-            raw_relevance=raw_relevance,
+            raw_relevance=fallback_raw_relevance,
             summary_zh=fallback_summary,
             core_method="",
             key_results=[],
@@ -1049,9 +1059,14 @@ def evaluate_paper_decision(
     # Abstract evidence must quote the abstract verbatim, deduplicated and boilerplate-free.
     base.evidence = abstract_evidence.copy()
     if all_direction_terms and not grounded_dir_terms:
-        # Never allow must_read or daily_digest solely from broad shared buzzwords
-        # when zero confirmed-direction terms are grounded in the abstract.
-        base.raw_relevance = min(base.raw_relevance, 58 if shared_overlaps else 45)
+        # Distinguish checkable terms that failed to ground (clamp to 58/45) from
+        # uncheckable non-lexicon CJK terms when offline alias translation was unavailable
+        # (prevent must_read by capping at 72 without blind-dropping all English papers to 45).
+        has_checkable_dir_terms = bool(_ungrounded_dir_terms)
+        if has_checkable_dir_terms:
+            base.raw_relevance = min(base.raw_relevance, 58 if shared_overlaps else 45)
+        else:
+            base.raw_relevance = min(base.raw_relevance, 72)
         base.topic_fit = list(shared_overlaps[:3])
         if tier == "must_read":
             tier = (
@@ -1401,6 +1416,8 @@ def evaluate_paper_decision(
                     figure_captions=list(sections.get("figure_captions") or []),
                     page_count=int(sections.get("page_count") or 0),
                 )
+            except (JobCancelledError, ScanTimeoutError):
+                raise
             except Exception:  # noqa: BLE001 - deep note enriches must_read; never fail delivery
                 logger.warning(
                     "Deep reading note synthesis failed for paper_id=%s",

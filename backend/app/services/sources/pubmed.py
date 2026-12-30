@@ -253,12 +253,15 @@ class PubMedSource(PaperSource):
             if article_id.attrib.get("IdType") == "doi" and article_id.text:
                 doi = article_id.text.strip()
                 break
-        published_at = self._parse_pub_date(
+        published_at, date_precision = self._parse_pub_date(
             article.find("./MedlineCitation/Article/Journal/JournalIssue/PubDate")
         )
         venue = self._text(article.find("./MedlineCitation/Article/Journal/Title")) or self._text(
             article.find("./MedlineCitation/Article/Journal/ISOAbbreviation")
         )
+        raw_meta: dict[str, object] = {"pmid": pmid, "venue": venue}
+        if date_precision is not None:
+            raw_meta["date_precision"] = date_precision
         return PaperCandidate(
             source="pubmed",
             external_id=pmid,
@@ -268,7 +271,7 @@ class PubMedSource(PaperSource):
             url=f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
             doi=doi,
             published_at=published_at,
-            raw={"pmid": pmid, "venue": venue},
+            raw=raw_meta,
         )
 
     @staticmethod
@@ -278,18 +281,18 @@ class PubMedSource(PaperSource):
         return "".join(node.itertext()).strip()
 
     @staticmethod
-    def _parse_pub_date(node: ET.Element | None) -> datetime | None:
+    def _parse_pub_date(node: ET.Element | None) -> tuple[datetime | None, str | None]:
         if node is None:
-            return None
+            return None, None
         year_text = "".join(node.findtext("Year") or "").strip()
         if not year_text.isdigit():
             medline = "".join(node.findtext("MedlineDate") or "").strip()
             if medline[:4].isdigit():
                 year_text = medline[:4]
             else:
-                return None
-        month_text = "".join(node.findtext("Month") or "1").strip()
-        day_text = "".join(node.findtext("Day") or "1").strip()
+                return None, None
+        raw_month = "".join(node.findtext("Month") or "").strip()
+        raw_day = "".join(node.findtext("Day") or "").strip()
         month_map = {
             "jan": 1,
             "feb": 2,
@@ -304,12 +307,19 @@ class PubMedSource(PaperSource):
             "nov": 11,
             "dec": 12,
         }
-        if month_text.isdigit():
-            month = int(month_text)
+        has_month = False
+        if raw_month.isdigit():
+            month = int(raw_month)
+            has_month = True
+        elif raw_month and raw_month[:3].lower() in month_map:
+            month = month_map[raw_month[:3].lower()]
+            has_month = True
         else:
-            month = month_map.get(month_text[:3].lower(), 1)
-        day = int(day_text) if day_text.isdigit() else 1
+            month = 1
+        has_day = raw_day.isdigit()
+        day = int(raw_day) if has_day else 1
+        precision = "day" if (has_month and has_day) else ("month" if has_month else "year")
         try:
-            return datetime(int(year_text), month, day, tzinfo=UTC)
+            return datetime(int(year_text), month, day, tzinfo=UTC), precision
         except ValueError:
-            return None
+            return None, None

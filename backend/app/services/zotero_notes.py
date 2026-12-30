@@ -516,7 +516,7 @@ def prepare_reading_note_with_artifact(
                     )
                 }
             )
-            model = LlmService(limits)
+            model = LlmService(limits, priority="interactive")
             comparisons = _clean_table_comparisons(context.get("table_comparisons"))
             directions = _clean_list(context.get("directions"), limit=4)
             topic_fit = _clean_list(context.get("topic_fit"), limit=6)

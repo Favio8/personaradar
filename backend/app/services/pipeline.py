@@ -4,6 +4,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -1095,6 +1096,8 @@ class PipelineService:
         contexts: list[MemberContext],
         limit: int,
         on_progress: Callable[[int], None] | None,
+        exclude_identities: set[tuple[str, str]] | None = None,
+        exclude_titles: set[str] | None = None,
     ) -> CandidateDiscovery:
         cutoff = datetime.now(UTC) - timedelta(days=plan.lookback_days)
         match = re.search(
@@ -1158,6 +1161,18 @@ class PipelineService:
             pool = dedupe_by_doi(
                 [p for p in hits if published_since(p, cutoff)]
             )
+            if exclude_identities or exclude_titles:
+                fresh_pool = [
+                    p
+                    for p in pool
+                    if (p.source, p.external_id) not in (exclude_identities or set())
+                    and (
+                        not exclude_titles
+                        or self._normalized_title_key(p.title) not in exclude_titles
+                    )
+                ]
+                if fresh_pool:
+                    pool = fresh_pool
             return self._shortlist_and_screen(
                 pool, contexts, limit, lite=len(pool) <= limit, allow_rescue=False,
                 on_progress=on_progress,
@@ -1255,7 +1270,13 @@ class PipelineService:
     ) -> CandidateDiscovery:
         if retry_sources is None and (goal or uses_visual_followup(self._settings)):
             return self._adaptive_goal_discovery(
-                goal, goal_plan, contexts, candidate_limit, on_progress,
+                goal,
+                goal_plan,
+                contexts,
+                candidate_limit,
+                on_progress,
+                exclude_identities=exclude_identities,
+                exclude_titles=exclude_titles,
             )
         cutoff = datetime.now(UTC) - timedelta(days=goal_plan.lookback_days)
         fetch_pool_target = max(candidate_limit * 2, 16) if not retry_sources else candidate_limit
@@ -1336,6 +1357,8 @@ class PipelineService:
                             p for p in ranked_rss[:fetch_pool_target]
                             if lexical_score(p, search_context) > 0
                         )
+                    except (JobCancelledError, ScanTimeoutError):
+                        raise
                     except (ArxivRssError, ValueError, RuntimeError) as exc:
                         msg = f"arxiv_rss: {exc}"
                         errors.append(msg)
@@ -1656,6 +1679,8 @@ class PipelineService:
                         )
                     ),
                 )
+            except (JobCancelledError, ScanTimeoutError):
+                raise
             except Exception as exc:
                 logger.warning("LLM screening failed; using lexical shortlist: %s", exc)
                 screening = PaperScreeningOutcome(
@@ -1848,6 +1873,8 @@ class PipelineService:
                 )
                 if isinstance(translated, dict):
                     aliases.update(translated)
+            except (JobCancelledError, ScanTimeoutError):
+                raise
             except Exception:  # noqa: BLE001 - conservative fallback when translator unavailable
                 pass
         return aliases
@@ -2089,6 +2116,12 @@ class PipelineService:
                 relevance_policy_version=RELEVANCE_POLICY_VERSION,
                 raw_relevance_score=raw_score,
                 paper_input_hash=paper_input_hash(paper),
+                **({"constraints_version": constraints_version} if constraints_version else {}),
+                **(
+                    {"delivery_direction_ids": sorted(delivery_direction_ids)}
+                    if delivery_direction_ids
+                    else {}
+                ),
             )
             if (
                 self._settings.member_follows_enabled
@@ -3610,39 +3643,79 @@ class PipelineService:
                         exclude_identities.add((src, ext_id))
                         if tk := self._normalized_title_key(ptitle):
                             exclude_titles.add(tk)
-                    # Also exclude recently-evaluated low-score papers (14d) and user-dismissed
-                    # not_relevant papers so they do not occupy fresh shortlist slots every day.
+                    # Also exclude recently-evaluated low-score papers (14d) matching the
+                    # current direction constraints, and user-dismissed not_relevant papers
+                    # (only when not_relevant is still the latest interest action).
                     if not goal:
                         from app.db.models import MemberFeedback
 
                         recent_reject_cutoff = datetime.now(UTC) - timedelta(days=14)
-                        rejected_rows = list(
-                            self._session.execute(
-                                select(Paper.source, Paper.external_id, Paper.title)
-                                .join(PaperMatch, PaperMatch.paper_id == Paper.id)
-                                .where(
-                                    PaperMatch.member_profile_id.in_(profile_ids),
-                                    PaperMatch.score < self._settings.recommendation_threshold,
-                                    PaperMatch.created_at >= recent_reject_cutoff,
+                        if not delivery_direction_ids:
+                            rejected_rows = list(
+                                self._session.execute(
+                                    select(
+                                        Paper.source,
+                                        Paper.external_id,
+                                        Paper.title,
+                                        PaperMatch.combined_evidence,
+                                    )
+                                    .join(PaperMatch, PaperMatch.paper_id == Paper.id)
+                                    .where(
+                                        PaperMatch.member_profile_id.in_(profile_ids),
+                                        PaperMatch.score < self._settings.recommendation_threshold,
+                                        PaperMatch.created_at >= recent_reject_cutoff,
+                                    )
+                                    .order_by(PaperMatch.created_at.desc(), PaperMatch.id.desc())
+                                    .limit(400)
                                 )
-                                .limit(400)
                             )
-                        )
-                        dismissed_rows = list(
+                            for src, ext_id, ptitle, ev in rejected_rows:
+                                ev_dict = ev if isinstance(ev, dict) else {}
+                                if ev_dict.get("delivery_direction_ids"):
+                                    continue
+                                recorded_cv = str(ev_dict.get("constraints_version") or "")
+                                if (
+                                    constraints_version
+                                    and recorded_cv
+                                    and recorded_cv != constraints_version
+                                ):
+                                    continue
+                                exclude_identities.add((src, ext_id))
+                                if tk := self._normalized_title_key(ptitle):
+                                    exclude_titles.add(tk)
+
+                        interest_rows = list(
                             self._session.execute(
-                                select(Paper.source, Paper.external_id, Paper.title)
+                                select(
+                                    Paper.source,
+                                    Paper.external_id,
+                                    Paper.title,
+                                    MemberFeedback.member_profile_id,
+                                    MemberFeedback.paper_id,
+                                    MemberFeedback.action,
+                                )
                                 .join(MemberFeedback, MemberFeedback.paper_id == Paper.id)
                                 .where(
                                     MemberFeedback.member_profile_id.in_(profile_ids),
-                                    MemberFeedback.action == "not_relevant",
+                                    MemberFeedback.action.in_(("interested", "not_relevant")),
                                 )
-                                .limit(400)
+                                .order_by(
+                                    MemberFeedback.created_at.desc(),
+                                    MemberFeedback.id.desc(),
+                                )
+                                .limit(800)
                             )
                         )
-                        for src, ext_id, ptitle in [*rejected_rows, *dismissed_rows]:
-                            exclude_identities.add((src, ext_id))
-                            if tk := self._normalized_title_key(ptitle):
-                                exclude_titles.add(tk)
+                        seen_interest_pairs: set[tuple[int, int]] = set()
+                        for src, ext_id, ptitle, mp_id, pid, action in interest_rows:
+                            pair = (int(mp_id), int(pid))
+                            if pair in seen_interest_pairs:
+                                continue
+                            seen_interest_pairs.add(pair)
+                            if action == "not_relevant":
+                                exclude_identities.add((src, ext_id))
+                                if tk := self._normalized_title_key(ptitle):
+                                    exclude_titles.add(tk)
                 discovered_at = time.monotonic()
                 progress("discovering")
                 discover_kwargs: dict[str, Any] = {}
@@ -3851,9 +3924,60 @@ class PipelineService:
                 workspace_metrics["match_seconds"] += round(time.monotonic() - match_start, 2)
                 deep_ids: set[int] = set()
                 if workspace_progress:
+                    paper_by_id = {p.id: p for _, _, p in pending}
+
+                    def _effective_pre_visual_score(
+                        paper_id: int,
+                        *,
+                        _analyses: dict[int, Any] = analyses,
+                        _contexts: dict[int, list[MemberContext]] = analysis_contexts,
+                        _papers: dict[int, Paper] = paper_by_id,
+                    ) -> int:
+                        entry = _analyses.get(paper_id)
+                        if entry is None:
+                            return 0
+                        cand_obj, _eligible, analysis_obj = entry
+                        paper_obj = _papers.get(paper_id)
+                        raw_meta = (
+                            (paper_obj.raw if paper_obj is not None else None)
+                            or getattr(cand_obj, "raw", None)
+                            or {}
+                        )
+                        if isinstance(raw_meta, dict) and raw_meta.get("withdrawn"):
+                            return 0
+                        title_text = (
+                            paper_obj.title if paper_obj is not None else cand_obj.title
+                        ) or ""
+                        abstract_text = (
+                            paper_obj.abstract if paper_obj is not None else cand_obj.abstract
+                        ) or ""
+                        haystack = f"{title_text}\n{abstract_text}".casefold()
+                        ctx_by_id = {
+                            c.member_profile_id: c for c in _contexts.get(paper_id, [])
+                        }
+                        best = 0
+                        for match in analysis_obj.matches:
+                            ctx = ctx_by_id.get(match.member_profile_id)
+                            if ctx is not None and ctx.directions:
+                                dir_map = {d.direction_id: d for d in ctx.directions}
+                                kept_scores = [
+                                    hit.score
+                                    for hit in match.direction_hits
+                                    if (d := dir_map.get(hit.direction_id)) is not None
+                                    and hit.direction_version_id == d.version_id
+                                    and not any(
+                                        topic.strip() and topic.casefold() in haystack
+                                        for topic in d.excluded_topics
+                                    )
+                                ]
+                                best = max(best, max(kept_scores, default=0))
+                            else:
+                                best = max(best, match.score)
+                        return best
+
                     scores = {
-                        paper_id: max((match.score for match in analysis.matches), default=0)
-                        for paper_id, (_, _, analysis) in analyses.items()
+                        paper_id: _effective_pre_visual_score(paper_id)
+                        for paper_id in analyses
                     }
                     pending.sort(
                         key=lambda entry: scores.get(entry[2].id, 0), reverse=True
@@ -4771,6 +4895,8 @@ class PipelineService:
                         "summary_sent": False,
                     }
                     continue
+                with suppress(Exception):
+                    self._limiter.redis.delete(f"push_retry:{job.id}")
 
             paper_ids = [int(value) for value in chat_payload.get("paper_ids", [])]
             personalized = bool(chat_payload.get("personalized")) and (local or not force)

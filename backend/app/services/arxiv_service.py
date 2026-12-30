@@ -9,9 +9,37 @@ from datetime import UTC, datetime, timedelta
 from typing import ClassVar, cast
 
 import arxiv
+import requests  # type: ignore[import-untyped]
+from requests.adapters import HTTPAdapter  # type: ignore[import-untyped]
 
 _RETRYABLE_ARXIV_STATUSES = {429, 500, 502, 503, 504}
 _ORIGINAL_ARXIV_CLIENT = arxiv.Client
+_ARXIV_HTTP_TIMEOUT = (10.0, 25.0)
+
+
+class _TimeoutHTTPAdapter(HTTPAdapter):  # type: ignore[misc]
+    """Ensure every arXiv HTTP request carries an explicit connect/read timeout."""
+
+    def __init__(self, *, timeout: tuple[float, float] = _ARXIV_HTTP_TIMEOUT) -> None:
+        super().__init__()
+        self._timeout = timeout
+
+    def send(self, request, **kwargs):  # type: ignore[no-untyped-def]
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = self._timeout
+        return super().send(request, **kwargs)
+
+
+def _configure_arxiv_session(client: arxiv.Client, user_agent: str) -> None:
+    session = getattr(client, "_session", None)
+    if session is None:
+        return
+    session.headers["User-Agent"] = user_agent
+    if not getattr(session, "_personaradar_timeout_mounted", False):
+        adapter = _TimeoutHTTPAdapter()
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
+        session._personaradar_timeout_mounted = True
 
 
 def _sanitize_arxiv_phrase(term: str) -> str:
@@ -28,10 +56,20 @@ def _sanitize_arxiv_phrase(term: str) -> str:
 
 
 def _fetch_arxiv_results(
-    client: arxiv.Client, search: arxiv.Search, *, attempts: int = 3
+    client: arxiv.Client,
+    search: arxiv.Search,
+    *,
+    attempts: int = 3,
+    lock: threading.Lock | None = None,
 ) -> list[ArxivPaper]:
     for attempt in range(attempts):
         try:
+            if lock is not None:
+                with lock:
+                    return [
+                        normalize_result(cast(arxiv.Result, result))
+                        for result in client.results(search)
+                    ]
             return [
                 normalize_result(cast(arxiv.Result, result)) for result in client.results(search)
             ]
@@ -42,7 +80,7 @@ def _fetch_arxiv_results(
                 time.sleep(delay)
                 continue
             raise RuntimeError(f"arXiv API request failed: {exc}") from exc
-        except arxiv.ArxivError as exc:
+        except (arxiv.ArxivError, requests.RequestException) as exc:
             raise RuntimeError(f"arXiv API request failed: {exc}") from exc
     return []
 
@@ -103,18 +141,18 @@ class ArxivService:
     ) -> list[ArxivPaper]:
         capped_page = max(1, min(page_size, 30))
         if arxiv.Client is not _ORIGINAL_ARXIV_CLIENT:
-            client = arxiv.Client(page_size=capped_page, delay_seconds=5.0, num_retries=3)
-            client._session.headers["User-Agent"] = self._user_agent
+            client = arxiv.Client(page_size=capped_page, delay_seconds=3.0, num_retries=0)
+            _configure_arxiv_session(client, self._user_agent)
             return _fetch_arxiv_results(client, search, attempts=attempts)
         with self._client_lock:
             if ArxivService._shared_client is None:
                 ArxivService._shared_client = arxiv.Client(
-                    page_size=capped_page, delay_seconds=5.0, num_retries=3
+                    page_size=capped_page, delay_seconds=3.0, num_retries=0
                 )
             client = ArxivService._shared_client
             client.page_size = capped_page
-            client._session.headers["User-Agent"] = self._user_agent
-            return _fetch_arxiv_results(client, search, attempts=attempts)
+            _configure_arxiv_session(client, self._user_agent)
+        return _fetch_arxiv_results(client, search, attempts=attempts, lock=self._client_lock)
 
     def lookup(self, identifier: str) -> ArxivPaper | None:
         search = arxiv.Search(id_list=[identifier], max_results=1)

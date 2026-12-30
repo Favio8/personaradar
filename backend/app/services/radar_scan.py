@@ -40,11 +40,25 @@ from app.services.single_user import LOCAL_CHAT, LOCAL_SCHOLAR
 
 logger = logging.getLogger(__name__)
 SCAN_KIND = "radar_scan"
+SCAN_CANCEL_REDIS_PREFIX = "research-radar:scan-cancel:"
 QUEUE_TIMEOUT = 600
 SCAN_TIMEOUT = 1500
 PHASES = ("papers", "news")
 IN_FLIGHT_SCAN_STATES = {"queued", "waiting_for_worker", "running", "cancel_requested"}
 ACTIVE_SCAN_STATES = IN_FLIGHT_SCAN_STATES | {"prepared"}
+
+
+def signal_scan_cancel(scan_id: str) -> None:
+    """Publish a thread-safe Redis cancellation flag for worker-thread LLM guards."""
+    with suppress(Exception):
+        get_redis().set(f"{SCAN_CANCEL_REDIS_PREFIX}{scan_id}", "1", ex=SCAN_TIMEOUT + 300)
+
+
+def _scan_cancel_signalled(scan_id: str) -> bool:
+    try:
+        return bool(get_redis().exists(f"{SCAN_CANCEL_REDIS_PREFIX}{scan_id}"))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -482,14 +496,20 @@ def _scan_papers(
                 job.parameters = {**job.parameters, "delivery_direction_ids": sorted(direction_ids)}
             deadline = scan_deadline_monotonic(scan)
             cancel_event = threading.Event()
+            scan_id_value = str(scan.id)
+            scan_started_at = _as_utc(scan.started_at) if scan.started_at else None
 
             def _guard_scan_active() -> None:
+                # Worker-thread-safe guard: never touch the main thread's SQLAlchemy Session.
                 if cancel_event.is_set():
                     raise JobCancelledError("Scan cancellation requested")
-                if scan_deadline_reached(scan):
+                if (
+                    scan_started_at is not None
+                    and datetime.now(UTC) - scan_started_at >= timedelta(seconds=SCAN_TIMEOUT)
+                ):
                     cancel_event.set()
                     raise ScanTimeoutError("已达到扫描时间上限")
-                if _cancel_requested(session, scan):
+                if _scan_cancel_signalled(scan_id_value):
                     cancel_event.set()
                     raise JobCancelledError("Scan cancellation requested")
 
@@ -585,7 +605,11 @@ def _scan_papers(
             def _is_scan_cancelled() -> bool:
                 if cancel_event.is_set():
                     return True
-                if scan_deadline_reached(scan) or _cancel_requested(session, scan):
+                if (
+                    scan_deadline_reached(scan)
+                    or _scan_cancel_signalled(scan_id_value)
+                    or _cancel_requested(session, scan)
+                ):
                     cancel_event.set()
                     return True
                 return False
@@ -811,6 +835,16 @@ def _scan_papers(
     sources_incomplete = bool(unrecovered_failed_sources) or (
         bool(failed_sources_list) and not published
     )
+    raw_result_errors = result.get("errors")
+    unrecovered_errors = [
+        err
+        for err in (raw_result_errors if isinstance(raw_result_errors, (list, tuple)) else [])
+        if not (
+            not sources_incomplete
+            and isinstance(err, str)
+            and err.partition(":")[0].strip() in recovered_sources_set
+        )
+    ]
     return {
         **({"executed_sources": executed_sources} if scan is not None else {}),
         **({"feishu": notification} if notification is not None else {}),
@@ -828,7 +862,7 @@ def _scan_papers(
         "retrieval_note": "。".join(notes) or None,
         "status": "partial"
         if goal_unmet or prepared.get("table_target_unconfirmed")
-        or result.get("errors") or vision_blocked
+        or unrecovered_errors or vision_blocked
         or prepared.get("model_degraded")
         or sources_incomplete or prepared.get("analysis_failures")
         or followup_failures
@@ -1024,6 +1058,7 @@ def execute_scan(session: Session, settings: Settings, scan_id: str) -> None:
         return
     states = {results[phase]["status"] for phase in PHASES} - {"skipped"}
     if states == {"failed"}:
+        scan.result = {**(scan.result or {}), **results}
         mark_job_failed(scan, "扫描失败，请查看各阶段的错误。")
     else:
         partial = bool(states) and states != {"completed"}

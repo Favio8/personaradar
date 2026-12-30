@@ -34,7 +34,7 @@ from app.services.abstract_translation import (
     translation_payload,
 )
 from app.services.daily_scan import DailyScanInput, preferences_payload, save_preferences
-from app.services.jobs import mark_job_cancel_requested, mark_job_failed
+from app.services.jobs import ScanTimeoutError, mark_job_cancel_requested, mark_job_failed
 from app.services.llm_service import (
     LlmConfigurationError,
     LlmService,
@@ -64,6 +64,7 @@ from app.services.radar_scan import (
     scan_payload,
     scan_profile_ready,
     scan_status,
+    signal_scan_cancel,
 )
 from app.services.research_directions import direction_contexts_for_open_id
 from app.services.text_grounding import concise_direction_terms, ground_direction_terms_in_paper
@@ -339,7 +340,7 @@ def regenerate_reading_note(
     for entry in confirmed:
         if not direction_name and entry.get("name"):
             direction_name = str(entry["name"])
-        concepts = entry.get("concepts")
+        concepts = entry.get("keywords") or entry.get("concepts")
         methods = entry.get("methods")
         tasks = entry.get("tasks")
         all_terms.extend(
@@ -392,6 +393,10 @@ def regenerate_reading_note(
         )
     except (LlmConfigurationError, LlmUnavailableError) as exc:
         raise HTTPException(503, f"重新生成笔记失败：{exc}") from exc
+    except ScanTimeoutError as exc:
+        raise HTTPException(503, "重新生成笔记超时，请稍后重试。") from exc
+    except ValueError as exc:
+        raise HTTPException(502, "模型未能生成有效的精读笔记结构，请重试。") from exc
 
     locked_rec = session.scalar(
         select(MemberRecommendation)
@@ -508,6 +513,7 @@ def cancel_scan(scan_id: str, principal: Member, session: Db) -> dict[str, objec
     else:
         finish_cancelled_scan(session, job)
     session.commit()
+    signal_scan_cancel(job.id)
     return scan_payload(job)
 
 
