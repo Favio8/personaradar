@@ -54,6 +54,7 @@ type Summary = {
   stale?: boolean
   stage?: string | null
   error?: string | null
+  regeneration_error?: string | null
 }
 
 function summaryStageText(stage?: string | null): string {
@@ -74,29 +75,42 @@ export function StoryBody({ item, showMeta = true }: { item: Story; showMeta?: b
   const summaryWait = interactiveWait || modelWait
   const route = `${root}/news/${item.id}/summary`
   const key = ['subscription-summary', item.id]
-  const [regenerating, setRegenerating] = useState(false)
-  const wasPendingRef = useRef(false)
+  const cachedPending = client.getQueryData<Summary>(key)?.status === 'pending'
+  const [regenerating, setRegenerating] = useState(() => cachedPending)
+  const wasPendingRef = useRef(cachedPending)
   const summary = useQuery({
     queryKey: key,
-    queryFn: () => api<Summary>(route),
-    enabled: item.can_summarize && (!item.ai_summary || regenerating),
+    queryFn: ({ signal }) => api<Summary>(route, { signal }),
+    enabled: item.can_summarize && (!item.ai_summary || regenerating || cachedPending),
     retry: false,
     refetchInterval: query => query.state.data?.status === 'pending' ? 2000 : false,
   })
+  if (regenerating && summary.data?.status && summary.data.status !== 'pending') {
+    setRegenerating(false)
+  }
   const start = useMutation({
     mutationFn: (force?: boolean) => api<Summary>(force ? `${route}?force=true` : route, { method: 'POST' }),
+    onMutate: async () => {
+      await client.cancelQueries({ queryKey: key })
+    },
     onSuccess: result => {
-      setRegenerating(true)
-      wasPendingRef.current = result.status === 'pending'
       client.setQueryData(key, result)
+      wasPendingRef.current = result.status === 'pending'
+      setRegenerating(result.status === 'pending')
+      if (result.status === 'completed' && result.summary) {
+        void client.invalidateQueries({ queryKey })
+      }
     },
   })
   const cancel = useMutation({
     mutationFn: () => api<{ status: string }>(route, { method: 'DELETE' }),
+    onMutate: async () => {
+      await client.cancelQueries({ queryKey: key })
+    },
     onSuccess: () => {
+      client.setQueryData<Summary>(key, { status: 'idle' })
       wasPendingRef.current = false
       setRegenerating(false)
-      client.setQueryData<Summary>(key, { status: 'idle' })
     },
   })
   const introduction = useMutation({
@@ -115,15 +129,14 @@ export function StoryBody({ item, showMeta = true }: { item: Story; showMeta?: b
     ?? cancel.error?.message
     ?? summary.error?.message
     ?? (summary.data?.status === 'failed'
-      ? (summary.data.error || 'AI 全文速览暂未完成，可点击重试或直接阅读下方来源摘录。')
-      : null)
+      ? (summary.data.error || summary.data.regeneration_error || 'AI 全文速览暂未完成，可点击重试或直接阅读下方来源摘录。')
+      : summary.data?.regeneration_error || null)
 
   useEffect(() => {
     if (summary.data?.status === 'pending') {
       wasPendingRef.current = true
     } else if (wasPendingRef.current && summary.data?.status === 'completed' && summary.data.summary) {
       wasPendingRef.current = false
-      setRegenerating(false)
       void client.invalidateQueries({ queryKey })
     } else if (summary.data?.status === 'failed' || summary.data?.status === 'idle') {
       wasPendingRef.current = false
@@ -179,7 +192,7 @@ export function StoryBody({ item, showMeta = true }: { item: Story; showMeta?: b
                 : '生成 AI 全文速览'}
           </Button>
           {pending && (
-            <Button size="small" loading={cancel.isPending} onClick={() => cancel.mutate()}>
+            <Button size="small" loading={cancel.isPending} disabled={start.isPending} onClick={() => cancel.mutate()}>
               取消
             </Button>
           )}
@@ -235,10 +248,10 @@ export default function SubscriptionNews() {
   const historyDates = useQuery({
     queryKey: [...queryKey, 'history-dates', datesPage, q],
     enabled: view === 'history',
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const searchParams = new URLSearchParams({ page: String(datesPage), page_size: '30' })
       if (q) searchParams.set('q', q)
-      return api<HistoryDatesPage>(`${root}/news/history-dates?${searchParams.toString()}`)
+      return api<HistoryDatesPage>(`${root}/news/history-dates?${searchParams.toString()}`, { signal })
     },
     refetchInterval: showingDateIndex ? 30_000 : false,
   })
@@ -247,12 +260,12 @@ export default function SubscriptionNews() {
   const query = useQuery({
     queryKey: activeListKey,
     enabled: !showingDateIndex,
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const searchParams = new URLSearchParams({ view, page: String(page) })
       if (q) searchParams.set('q', q)
       if (view === 'history' && selectedDate) searchParams.set('date', selectedDate)
       if (view === 'interested') searchParams.set('interest_scope', interestScope)
-      return api<Page>(`${root}/news?${searchParams.toString()}`)
+      return api<Page>(`${root}/news?${searchParams.toString()}`, { signal })
     },
     refetchInterval: 20_000,
   })
@@ -260,7 +273,7 @@ export default function SubscriptionNews() {
   const detail = useQuery({
     queryKey: [...queryKey, linked],
     enabled: linked > 0,
-    queryFn: () => api<Page>(`${root}/news?item_id=${linked}`),
+    queryFn: ({ signal }) => api<Page>(`${root}/news?item_id=${linked}`, { signal }),
     retry: false,
   })
 
@@ -268,6 +281,9 @@ export default function SubscriptionNews() {
     mutationFn: ({ id, read, feedback }: {
       id: number; read?: boolean; feedback?: 'interested' | 'hidden' | 'clear'; deferRefresh?: boolean
     }) => api(`${root}/news/${id}/reading`, { method: 'PUT', body: JSON.stringify({ read, feedback }) }),
+    onMutate: async () => {
+      await client.cancelQueries({ queryKey })
+    },
     onSuccess: (_, variables) => {
       if (variables.deferRefresh) {
         const stamp = variables.read ? new Date().toISOString() : null
@@ -275,6 +291,8 @@ export default function SubscriptionNews() {
           ...old,
           items: old.items.map(item => item.id === variables.id ? { ...item, read_at: stamp } : item),
         } : old)
+        void client.invalidateQueries({ queryKey, refetchType: 'none' })
+        void client.invalidateQueries({ queryKey: [...queryKey, 'badge'] })
       } else {
         void client.invalidateQueries({ queryKey })
       }

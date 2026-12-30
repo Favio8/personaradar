@@ -33,6 +33,7 @@ import { StoryBody, type Story } from '../SubscriptionNews'
 import { EvidenceCrop, Pager, PaperDetails, ReceiptNote } from './feedParts'
 import { collectionOptions, dayLabel, formatIsoDayLabel, formatShortTime, hasOpenOverlay, isTypingTarget, zoteroActionText, type FeedChrome, type FeedTab } from './feedModel'
 import { NEWS_VIEWS, useNewsFeed, type NewsFeed } from './useNewsFeed'
+import { useSelection } from './useSelection'
 import {
   authorsOf,
   evidenceOf,
@@ -59,31 +60,6 @@ function scoreTone(item: PortalRecommendation): string {
   if (item.decision?.downgrade_reason) return 'warn'
   if (item.decision?.decision.tier === 'must_read') return 'seal'
   return item.score >= 85 ? 'seal' : item.score >= 78 ? 'gold' : 'muted'
-}
-
-/** Keeps the highlighted row when the list changes; a row that leaves hands over to its neighbour. */
-function useSelection<T extends { id: number }>(items: T[], onPick?: (item: T) => void) {
-  const [selection, setSelection] = useState<{ id: number; index: number } | null>(null)
-  const found = selection ? items.findIndex(item => item.id === selection.id) : 0
-  const index = found >= 0 ? found : Math.min(selection?.index ?? 0, Math.max(0, items.length - 1))
-  const selected = items[index] ?? null
-  const select = (item: T | undefined, revealReader = false) => {
-    if (!item) return
-    setSelection({ id: item.id, index: items.indexOf(item) })
-    onPick?.(item)
-    requestAnimationFrame(() => {
-      const row = document.querySelector<HTMLElement>(`[data-row="${item.id}"]`)
-      row?.scrollIntoView({ block: 'nearest' })
-      // Keep keyboard focus on the highlighted row so Enter and arrows continue from it.
-      if (row && (document.activeElement === document.body || document.activeElement?.closest('.fc-rows'))) row.focus({ preventScroll: true })
-      // Narrow windows stack the panes, so bring the article into view after a click.
-      if (revealReader && window.matchMedia('(max-width: 999px)').matches) {
-        document.querySelector('.fc-reader')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      }
-    })
-  }
-  const move = (step: number) => select(items[Math.min(items.length - 1, Math.max(0, index + step))])
-  return { selected, index, select, move }
 }
 
 /** Window shortcuts for the active pane, re-bound every render so they act on the current selection. */
@@ -287,8 +263,14 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
 }) {
   const items = feed.items
   const stale = feed.list.isPlaceholderData
+  const selectionScope = `${feed.collection}|${feed.readState}|${feed.query}|${feed.direction ?? ''}|${feed.range?.join(',') ?? ''}|${feed.page}`
   // A paper is marked read when the reader picks it (click, Enter, J/K), matching NewsApp.
-  const { selected, index, select, move } = useSelection(items, item => feed.markRead(item))
+  const { selected, index, select, move } = useSelection(items, selectionScope, item => feed.markRead(item))
+  const readerBodyRef = useRef<HTMLDivElement>(null)
+  const selectedId = selected?.id
+  useEffect(() => {
+    if (readerBodyRef.current) readerBodyRef.current.scrollTop = 0
+  }, [selectedId])
   useShortcuts(!paused && !feed.overlayOpen && Boolean(selected), {
     j: () => move(1), k: () => move(-1),
     l: !stale ? () => selected && feed.sendFeedback(selected, 'interested') : undefined,
@@ -398,7 +380,7 @@ function PaperApp({ mode, feed, chrome, paused, openPalette }: {
         </>}
         {chrome.inbox}
       </div>
-      <div className="fc-rbody" key={selected?.id ?? 'empty'} data-loading={stale || undefined} aria-busy={stale || undefined}>
+      <div ref={readerBodyRef} className="fc-rbody" data-loading={stale || undefined} aria-busy={stale || undefined}>
         <div className="fc-wrap">
           {chrome.notices}
           {mode === 'today' && chrome.scanBar}
@@ -453,10 +435,16 @@ function NewsApp({ news, chrome, paused }: { news: NewsFeed; chrome: FeedChrome;
   const items = news.items
   const stale = news.list.isPlaceholderData
   const showingDateIndex = news.showingDateIndex
+  const selectionScope = `${news.view}|${news.selectedDate ?? ''}|${news.query}`
   // A story is marked read when the reader picks it (click, Enter, J/K), never just by being first in the list.
-  const { selected: listed, index, select, move } = useSelection(items, story => { news.clearLink(); news.markRead(story) })
+  const { selected: listed, index, select, move } = useSelection(items, selectionScope, story => { news.clearLink(); news.markRead(story) })
   // An inbox link (?news=) shows its story until the reader picks another one.
   const selected = news.linkedItem ?? (showingDateIndex ? undefined : listed)
+  const readerBodyRef = useRef<HTMLDivElement>(null)
+  const selectedId = selected?.id
+  useEffect(() => {
+    if (readerBodyRef.current) readerBodyRef.current.scrollTop = 0
+  }, [selectedId, showingDateIndex])
   const linkedIndex = news.linkedItem ? items.findIndex(item => item.id === selected?.id) : index
   const moveNews = (step: number) => {
     if (items.length === 0) {
@@ -484,7 +472,7 @@ function NewsApp({ news, chrome, paused }: { news: NewsFeed; chrome: FeedChrome;
     j: () => moveNews(1), k: () => moveNews(-1),
     l: !stale ? () => selected && news.toggleFeedback(selected, 'interested') : undefined,
     x: !stale ? () => { if (selected) { news.toggleFeedback(selected, 'hidden'); moveNews(1) } } : undefined,
-    o: selected && url ? () => { news.markRead(selected); window.open(url, '_blank', 'noopener') } : undefined,
+    o: selected && url ? () => { news.markRead(selected); window.open(url, '_blank', 'noopener,noreferrer') } : undefined,
   })
   return <div className="fc-app">
     <section className="fc-list" aria-label="资讯列表">
@@ -608,7 +596,7 @@ function NewsApp({ news, chrome, paused }: { news: NewsFeed; chrome: FeedChrome;
         <Link className="fc-tool" to="/settings?tab=delivery">订阅源</Link>
         {chrome.inbox}
       </div>
-      <div className="fc-rbody" key={selected?.id ?? (showingDateIndex ? 'archive-index' : 'empty')} data-loading={stale || undefined} aria-busy={stale || undefined}>
+      <div ref={readerBodyRef} className="fc-rbody" data-loading={stale || undefined} aria-busy={stale || undefined}>
         <div className="fc-wrap">
           {chrome.notices}
           {news.linkedFailed && <Alert type="warning" title="无法打开这条资讯" closable onClose={news.clearLink} />}

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { PortalRecommendation, ZoteroExportReceipt } from '../../types'
 import { collectionOptions, dayLabel, formatIsoDayLabel, mastheadDate, tierOptions, zoteroActionText } from './feedModel'
-import { NEWS_VIEWS } from './useNewsFeed'
-import { evidenceOf, receiptView, tierLabel, type RecommendationFeed } from './useRecommendationFeed'
+import { dedupeNewsItems, NEWS_VIEWS } from './useNewsFeed'
+import { evidenceOf, patchFeedbackActions, receiptView, tierLabel, type RecommendationFeed } from './useRecommendationFeed'
 
 const receipt = (patch: Partial<ZoteroExportReceipt>): ZoteroExportReceipt => ({
   export_id: 'e1', paper_id: 1, status: 'succeeded', mode: 'local', library_id: 'lib', collection_key: 'C1',
@@ -125,5 +125,26 @@ describe('dates', () => {
 describe('NEWS_VIEWS', () => {
   it('exposes archive directly in the primary view switcher instead of a nested drawer', () => {
     expect(NEWS_VIEWS.map(v => v.value)).toEqual(['latest', 'unread', 'interested', 'archive'])
+  })
+})
+
+describe('dedupeNewsItems', () => {
+  it('removes offset-pagination duplicate IDs while preserving first-occurrence order', () => {
+    const page1 = [{ id: 10, title: 'A' }, { id: 9, title: 'B' }, { id: 8, title: 'C' }]
+    const page2 = [{ id: 9, title: 'B-dup' }, { id: 8, title: 'C-dup' }, { id: 7, title: 'D' }]
+    expect(dedupeNewsItems([...page1, ...page2])).toEqual([
+      { id: 10, title: 'A' },
+      { id: 9, title: 'B' },
+      { id: 8, title: 'C' },
+      { id: 7, title: 'D' },
+    ])
+  })
+})
+
+describe('patchFeedbackActions', () => {
+  it('replaces mutually exclusive interest actions while preserving bookmarks and deep-dive flags', () => {
+    expect(patchFeedbackActions(['not_relevant', 'read_later'], 'interested')).toEqual(['interested', 'read_later'])
+    expect(patchFeedbackActions(['interested', 'deep_dive'], 'not_relevant')).toEqual(['not_relevant', 'deep_dive'])
+    expect(patchFeedbackActions([], 'interested')).toEqual(['interested'])
   })
 })

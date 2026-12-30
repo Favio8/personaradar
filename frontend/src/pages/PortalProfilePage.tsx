@@ -91,7 +91,7 @@ function ProfileEditor({
     },
     onSuccess: () => {
       message.success('偏好已保存，立即对后续推荐生效')
-      queryClient.invalidateQueries({ queryKey: ['portal-profile'] })
+      queryClient.invalidateQueries({ queryKey: ['portal-profile-bundle'] })
       queryClient.invalidateQueries({ queryKey: ['portal-profiles'] })
       queryClient.invalidateQueries({ queryKey: ['portal-overview'] })
       queryClient.invalidateQueries({ queryKey: ['academic-profile'] })
@@ -134,6 +134,12 @@ function ProfileEditor({
   )
 }
 
+type PaperSourcesDraft = {
+  semantic_scholar: boolean
+  pubmed: boolean
+  openalex: boolean
+}
+
 function PaperSourcesEditor({
   sources,
 }: {
@@ -141,23 +147,31 @@ function PaperSourcesEditor({
 }) {
   const { message } = App.useApp()
   const queryClient = useQueryClient()
-  const [s2, setS2] = useState(sources.semantic_scholar)
-  const [pubmed, setPubmed] = useState(sources.pubmed)
-  const [openalex, setOpenalex] = useState(sources.openalex ?? true)
+  const [draft, setDraft] = useState<PaperSourcesDraft | null>(null)
+  const s2 = draft ? draft.semantic_scholar : sources.semantic_scholar
+  const pubmed = draft ? draft.pubmed : sources.pubmed
+  const openalex = draft ? draft.openalex : (sources.openalex ?? true)
+  const updateDraft = (patch: Partial<PaperSourcesDraft>) => {
+    setDraft({ semantic_scholar: s2, pubmed, openalex, ...patch })
+  }
   const save = useMutation({
-    mutationFn: () =>
+    mutationFn: (values: PaperSourcesDraft) =>
       api('/api/member/paper-sources', {
         method: 'PUT',
         body: JSON.stringify({
           arxiv: true,
-          semantic_scholar: s2,
-          pubmed,
-          openalex,
+          semantic_scholar: values.semantic_scholar,
+          pubmed: values.pubmed,
+          openalex: values.openalex,
         }),
       }),
-    onSuccess: () => {
+    onSuccess: async () => {
       message.success('论文源偏好已保存')
-      queryClient.invalidateQueries({ queryKey: ['portal-profile'] })
+      try {
+        await queryClient.invalidateQueries({ queryKey: ['portal-profile-bundle'] })
+      } finally {
+        setDraft(null)
+      }
     },
     onError: (error: Error) => message.error(error.message),
   })
@@ -180,17 +194,17 @@ function PaperSourcesEditor({
         </div>
         <div className="rd-follow-row">
           <Typography.Text strong>Semantic Scholar</Typography.Text>
-          <Switch checked={s2} onChange={setS2} aria-label="启用 Semantic Scholar" />
+          <Switch checked={s2} onChange={semantic_scholar => updateDraft({ semantic_scholar })} aria-label="启用 Semantic Scholar" />
         </div>
         {sources.openalex !== undefined && <div className="rd-follow-row">
           <Space><Typography.Text strong>OpenAlex</Typography.Text>{!sources.openalex_available && <Tag>服务待启用</Tag>}</Space>
-          <Switch checked={openalex} onChange={setOpenalex} aria-label="启用 OpenAlex" disabled={!sources.openalex_available} />
+          <Switch checked={openalex} onChange={value => updateDraft({ openalex: value })} aria-label="启用 OpenAlex" disabled={!sources.openalex_available} />
         </div>}
         <div className="rd-follow-row">
           <Typography.Text strong>PubMed</Typography.Text>
-          <Switch checked={pubmed} onChange={setPubmed} aria-label="启用 PubMed" />
+          <Switch checked={pubmed} onChange={value => updateDraft({ pubmed: value })} aria-label="启用 PubMed" />
         </div>
-        <Button type="primary" icon={<SaveOutlined />} loading={save.isPending} onClick={() => save.mutate()}>
+        <Button type="primary" icon={<SaveOutlined />} loading={save.isPending} onClick={() => save.mutate({ semantic_scholar: s2, pubmed, openalex })}>
           保存论文源
         </Button>
       </Space>
@@ -449,7 +463,7 @@ function FollowsEditor({
     queryClient.invalidateQueries({ queryKey: ['portal-follow-matches'] })
     queryClient.invalidateQueries({ queryKey: ['portal-follow-submissions'] })
     queryClient.invalidateQueries({ queryKey: ['portal-follow-reviews'] })
-    queryClient.invalidateQueries({ queryKey: ['portal-profile'] })
+    queryClient.invalidateQueries({ queryKey: ['portal-profile-bundle'] })
     queryClient.invalidateQueries({ queryKey: ['portal-profiles'] })
     queryClient.invalidateQueries({ queryKey: ['portal-overview'] })
     queryClient.invalidateQueries({ queryKey: ['portal-news-feeds'] })
@@ -815,7 +829,7 @@ export default function PortalProfilePage() {
   const requested = searchParams.get('tab')
   const [summaryOpen, setSummaryOpen] = useState(requested === 'summary')
   const query = useQuery({
-    queryKey: ['portal-profile'],
+    queryKey: ['portal-profile-bundle'],
     queryFn: () => api<PortalProfileBundle>('/api/member/profile'),
   })
   const academic = useQuery({

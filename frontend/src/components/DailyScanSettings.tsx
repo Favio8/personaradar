@@ -13,12 +13,15 @@ export default function DailyScanSettings({ independent = false }: { independent
   const { message } = App.useApp()
   const [draft, setDraft] = useState<Preferences | null>(null)
   const query = useQuery({
-    queryKey, queryFn: () => api<Schedule>(endpoint), retry: false, refetchInterval: 30_000,
+    queryKey, queryFn: ({ signal }) => api<Schedule>(endpoint, { signal }), retry: false, refetchInterval: 30_000,
   })
   const write = useMutation({
     mutationFn: (values: Preferences) => api<Schedule>(endpoint, {
       method: 'PUT', body: JSON.stringify(values),
     }),
+    onMutate: async () => {
+      await client.cancelQueries({ queryKey })
+    },
     onSuccess: data => {
       client.setQueryData(queryKey, data)
       setDraft(null)

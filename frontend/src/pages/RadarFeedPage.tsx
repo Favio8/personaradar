@@ -102,7 +102,7 @@ function ScanTaskBar({ scan, history, actions }: { scan: Scan; history?: boolean
   const papers = scan.phases.papers
   const performance = papers.performance
   const [open, setOpen] = useState<boolean | null>(null)
-  const expanded = running || scan.status === 'prepared' || failed || (open ?? (Boolean(history) || scan.phases.papers.published === 0))
+  const expanded = running || failed || (open ?? (scan.status === 'prepared' || Boolean(history) || scan.phases.papers.published === 0))
   const planStep: StepState = plan ? 'done' : running ? 'active' : failed ? 'error' : 'pending'
   const tagGroup = (label: string, values: string[]) => <div className="ink-step-field">
     <span className="ink-step-muted">{label}</span>

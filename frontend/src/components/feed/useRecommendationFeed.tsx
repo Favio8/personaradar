@@ -135,6 +135,12 @@ export function authorsOf(paper: PortalRecommendation['paper'], limit = 6): stri
   return paper.authors.slice(0, limit).join(', ') + (paper.authors.length > limit ? ' 等' : '')
 }
 
+/** Matches backend single-user feedback_actions semantics: interest actions are mutually exclusive. */
+export function patchFeedbackActions(actions: string[], action: FeedbackAction): string[] {
+  const rest = actions.filter(item => item !== 'interested' && item !== 'not_relevant')
+  return [action, ...rest]
+}
+
 /**
  * Data and actions for the paper recommendation tab, shared by the compact layouts.
  * Query keys and endpoints match the classic cards so caches and invalidations stay in sync.
@@ -156,6 +162,16 @@ export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defa
   const [abstractItem, setAbstractItem] = useState<PortalRecommendation | null>(null)
   const [auditItem, setAuditItem] = useState<PortalRecommendation | null>(null)
   const [zoteroTarget, setZoteroTarget] = useState<ZoteroTarget | null>(null)
+  const [prevEnabled, setPrevEnabled] = useState(enabled)
+  if (prevEnabled !== enabled) {
+    setPrevEnabled(enabled)
+    if (!enabled) {
+      setReading(null)
+      setAbstractItem(null)
+      setAuditItem(null)
+      setZoteroTarget(null)
+    }
+  }
 
   const activeReading = enabled ? reading : null
   const activeAbstract = enabled ? abstractItem : null
@@ -206,6 +222,12 @@ export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defa
   const readingState = useMutation({
     mutationFn: ({ id, read }: { id: number; read: boolean; deferRefresh?: boolean }) =>
       api(`/api/member/radar/delivery/papers/${id}/reading`, { method: 'PUT', body: JSON.stringify({ read }) }),
+    onMutate: async () => {
+      await client.cancelQueries({
+        queryKey: ['portal-recommendations'],
+        predicate: q => q.queryKey[1] !== 'badge',
+      })
+    },
     onSuccess: (_, variables) => {
       if (variables.deferRefresh) {
         const stamp = variables.read ? new Date().toISOString() : null
@@ -243,9 +265,33 @@ export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defa
   const feedback = useMutation({
     mutationFn: (values: { paper_id: number; action: FeedbackAction }) =>
       api('/api/member/feedback', { method: 'POST', body: JSON.stringify(values) }),
+    onMutate: async () => {
+      await client.cancelQueries({
+        queryKey: ['portal-recommendations'],
+        predicate: q => q.queryKey[1] !== 'badge',
+      })
+    },
     onSuccess: (_data, values) => {
+      client.setQueriesData<FeedPage>(
+        { queryKey: ['portal-recommendations'] },
+        old => (
+          old && Array.isArray(old.items)
+            ? {
+                ...old,
+                items: old.items.map(it => it.paper.id === values.paper_id
+                  ? { ...it, feedback_actions: patchFeedbackActions(it.feedback_actions, values.action) }
+                  : it),
+              }
+            : old
+        ),
+      )
       void message.success(`已记录「${FEEDBACK_LABELS[values.action]}」反馈`)
-      for (const key of ['portal-recommendations', 'portal-overview', 'portal-bookmarks', 'portal-feedback-history', 'radar-profile-events']) {
+      const deferListRefetch = readState === 'unread' && !(collection === 'interested' && values.action === 'not_relevant')
+      void client.invalidateQueries({
+        queryKey: ['portal-recommendations'],
+        refetchType: deferListRefetch ? 'none' : 'active',
+      })
+      for (const key of ['portal-overview', 'portal-bookmarks', 'portal-feedback-history', 'radar-profile-events']) {
         void client.invalidateQueries({ queryKey: [key] })
       }
     },
@@ -325,12 +371,12 @@ export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defa
     ...latest,
   }
   const regeneratingCount = useIsMutating({
-    mutationKey: ['regenerate-note', reading?.recId ?? null],
+    mutationKey: ['regenerate-note', activeReading?.recId ?? null],
     exact: true,
   })
-  const isRegenerating = Boolean(reading && regeneratingCount > 0)
+  const isRegenerating = Boolean(activeReading && regeneratingCount > 0)
   const regenerateNote = useMutation({
-    mutationKey: ['regenerate-note', reading?.recId ?? null],
+    mutationKey: ['regenerate-note', activeReading?.recId ?? null],
     mutationFn: (recId: number) =>
       api<{ status: string; note_version?: string; has_deep_note?: boolean; table_comparisons_count?: number }>(
         `/api/member/radar/readings/${recId}/note/regenerate`,
@@ -351,6 +397,7 @@ export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defa
   })
   const pendingExports = useRef(new Set<string>())
   useEffect(() => {
+    if (!enabled) return
     const receipts = Object.values({
       ...latestExportByPaper(olderData ?? []),
       ...latestExportByPaper(activeOlderData ?? []),
@@ -360,8 +407,8 @@ export function useRecommendationFeed({ todayOnly, recentDays, initialFeed, defa
       void client.invalidateQueries({ queryKey: ['portal-recommendations'] })
       void client.invalidateQueries({ queryKey: ['radar-profile-events'] })
     }
-    pendingExports.current = new Set(receipts.filter(item => item.status !== 'succeeded').map(item => item.export_id))
-  }, [recent, olderData, activeOlderData, client])
+    pendingExports.current = new Set(receipts.filter(item => isZoteroExportActive(item)).map(item => item.export_id))
+  }, [enabled, recent, olderData, activeOlderData, client])
 
   const markRead = (item: PortalRecommendation) => {
     if (isManagedWorkspace() && !item.read_at && 'read_at' in item) readingState.mutate({ id: item.id, read: true, deferRefresh: true })

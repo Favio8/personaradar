@@ -259,7 +259,7 @@ export default function PortalPapersPage({
   }
   const [abstractPaper, setAbstractPaper] = useState<PortalRecommendation | null>(null)
   const [zoteroPaper, setZoteroPaper] = useState<{
-    id: number; recommendationId: number; title: string; retryKey?: string
+    id: number; recommendationId: number; title: string; receipt?: ZoteroExportReceipt
   } | null>(null)
   const [collectionKey, setCollectionKey] = useState<string>()
   const collections = useQuery({
@@ -270,7 +270,11 @@ export default function PortalPapersPage({
   const canShowExport = embedded || library?.can_write === true
   const exportHistoryEnabled = embedded || Boolean(library && library.mode !== 'disabled')
   const folders = library?.items ?? []
-  const destinationKey = collectionKey ?? zoteroPaper?.retryKey ?? library?.default_collection_key
+  const retryReceipt = zoteroPaper?.receipt
+  const retryKey = retryReceipt?.retryable && retryReceipt.mode === library?.mode && retryReceipt.library_id === library?.library_id
+    ? retryReceipt.collection_key
+    : undefined
+  const destinationKey = collectionKey ?? retryKey ?? library?.default_collection_key
   const selectedFolder = folders.find(folder => folder.key === destinationKey && folder.can_write)
   const refreshFolders = useMutation({
     mutationFn: refreshZoteroCollections,
@@ -457,6 +461,7 @@ export default function PortalPapersPage({
   })
   const previous = useRef(new Set<string>())
   useEffect(() => {
+    if (!exportHistoryEnabled) return
     const receipts = Object.values({
       ...latestExportByPaper(olderData ?? []),
       ...latestExportByPaper(activeOlderData ?? []),
@@ -466,8 +471,8 @@ export default function PortalPapersPage({
       void queryClient.invalidateQueries({ queryKey: ['portal-recommendations'] })
       void queryClient.invalidateQueries({ queryKey: ['radar-profile-events'] })
     }
-    previous.current = new Set(receipts.filter(item => item.status !== 'succeeded').map(item => item.export_id))
-  }, [recent, olderData, activeOlderData, queryClient])
+    previous.current = new Set(receipts.filter(item => isZoteroExportActive(item)).map(item => item.export_id))
+  }, [exportHistoryEnabled, recent, olderData, activeOlderData, queryClient])
   const actions = embedded ? feedbackButtons.slice(0, 2).map((button, index) => ({
     ...button, label: index === 0 ? '喜欢' : '不感兴趣',
   })) : feedbackButtons
@@ -949,9 +954,7 @@ export default function PortalPapersPage({
                       onClick={() => {
                         setCollectionKey(undefined)
                         setZoteroPaper({
-                          id: paperId, recommendationId: item.id, title: item.paper.title,
-                          retryKey: receipt?.retryable && receipt.mode === library?.mode
-                            && receipt.library_id === library?.library_id ? receipt.collection_key : undefined,
+                          id: paperId, recommendationId: item.id, title: item.paper.title, receipt,
                         })
                       }}>
                       {stale || (receipt?.retryable && ['partial', 'failed'].includes(receipt.status)) ? '重试续补'

@@ -51,9 +51,13 @@ function CompactNav({ feedTab, home }: { feedTab: string | null; home: boolean }
   })
   const paperCount = papers.data?.total ?? 0
   const newsCount = news.data?.items.length ?? 0
-  const current = (tab: string | null) => home && feedTab === tab ? 'page' as const : undefined
+  const current = (tab: 'papers' | 'history' | 'news') => {
+    if (!home) return undefined
+    if (tab === 'papers') return feedTab === null || feedTab === 'papers' ? 'page' as const : undefined
+    return feedTab === tab ? 'page' as const : undefined
+  }
   return <nav aria-label="个人科研工作台" className="radar-nav-compact">
-    <Link to="/" aria-current={current(null)} title="今日推送" aria-label="今日推送"><UnorderedListOutlined /><span className="radar-nav-text">今日推送</span>
+    <Link to="/" aria-current={current('papers')} title="今日推送" aria-label="今日推送"><UnorderedListOutlined /><span className="radar-nav-text">今日推送</span>
       {paperCount > 0 && <span className="radar-count" aria-label={`${paperCount} 篇未读`}>{paperCount}</span>}</Link>
     {managed && <Link to="/?tab=history" aria-current={current('history')} title="推送历史" aria-label="推送历史"><ClockCircleOutlined /><span className="radar-nav-text">推送历史</span></Link>}
     <Link to="/?tab=news" aria-current={current('news')} title="研究资讯" aria-label="研究资讯"><ProfileOutlined /><span className="radar-nav-text">研究资讯</span>

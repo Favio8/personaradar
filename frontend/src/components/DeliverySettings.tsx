@@ -22,7 +22,12 @@ export default function DeliverySettings() {
   const client = useQueryClient()
   const navigate = useNavigate()
   const { message } = App.useApp()
-  const settings = useQuery({ queryKey: deliveryKey, queryFn: () => api<DeliveryStatus>(endpoint), retry: false, refetchInterval: 20_000 })
+  const settings = useQuery({
+    queryKey: deliveryKey,
+    queryFn: ({ signal }) => api<DeliveryStatus>(endpoint, { signal }),
+    retry: false,
+    refetchInterval: 20_000,
+  })
   const data = settings.data
   const [draft, setDraft] = useState<Preferences | null>(null)
   const [ruleEdit, setRuleEdit] = useState<RuleEdit | null>(null)
@@ -34,7 +39,7 @@ export default function DeliverySettings() {
     collection: selected?.archive_rule?.collection_key,
   }
   const library = useQuery({
-    queryKey: ['delivery-zotero-collections'], queryFn: loadZoteroCollections,
+    queryKey: ['zotero-collections'], queryFn: loadZoteroCollections,
     enabled: rule.enabled, retry: false,
   })
   const directory = library.data
@@ -55,6 +60,9 @@ export default function DeliverySettings() {
       } : undefined
   const save = useMutation({
     mutationFn: (values: Preferences) => api<DeliveryStatus>(endpoint, { method: 'PUT', body: JSON.stringify(values) }),
+    onMutate: async () => {
+      await client.cancelQueries({ queryKey: deliveryKey })
+    },
     onSuccess: response => {
       client.setQueryData(deliveryKey, response)
       setDraft(null)

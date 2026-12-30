@@ -22,6 +22,17 @@ export const NEWS_VIEWS: { value: NewsView; label: string }[] = [
   { value: 'archive', label: '归档' },
 ]
 
+export function dedupeNewsItems<T extends { id: number }>(items: T[]): T[] {
+  const seen = new Set<number>()
+  const unique: T[] = []
+  for (const item of items) {
+    if (seen.has(item.id)) continue
+    seen.add(item.id)
+    unique.push(item)
+  }
+  return unique
+}
+
 /** Data and actions for the compact news layouts; endpoints and messages match SubscriptionNews. */
 export function useNewsFeed({ enabled = true }: { enabled?: boolean } = {}) {
   const { message } = App.useApp()
@@ -41,10 +52,10 @@ export function useNewsFeed({ enabled = true }: { enabled?: boolean } = {}) {
   const historyDates = useQuery({
     queryKey: [...newsKey, 'history-dates', datesPage, query],
     enabled: enabled && view === 'archive',
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const search = new URLSearchParams({ page: String(datesPage), page_size: '30' })
       if (query) search.set('q', query)
-      return api<HistoryDatesPage>(`${root}/news/history-dates?${search.toString()}`)
+      return api<HistoryDatesPage>(`${root}/news/history-dates?${search.toString()}`, { signal })
     },
     placeholderData: keepPreviousData,
     refetchInterval: showingDateIndex ? 30_000 : false,
@@ -56,11 +67,11 @@ export function useNewsFeed({ enabled = true }: { enabled?: boolean } = {}) {
     queryKey: listKey,
     enabled: enabled && !showingDateIndex,
     initialPageParam: 1,
-    queryFn: ({ pageParam }) => {
+    queryFn: ({ pageParam, signal }) => {
       const search = new URLSearchParams({ view: apiView, page: String(pageParam) })
       if (query) search.set('q', query)
       if (view === 'archive' && selectedDate) search.set('date', selectedDate)
-      return api<NewsPage>(`${root}/news?${search.toString()}`)
+      return api<NewsPage>(`${root}/news?${search.toString()}`, { signal })
     },
     getNextPageParam: (last, pages) => last.has_more ? pages.length + 1 : undefined,
     placeholderData: keepPreviousData,
@@ -70,7 +81,7 @@ export function useNewsFeed({ enabled = true }: { enabled?: boolean } = {}) {
   const linkedStory = useQuery({
     queryKey: [...newsKey, linked],
     enabled: enabled && linked > 0,
-    queryFn: () => api<NewsPage>(`${root}/news?item_id=${linked}`),
+    queryFn: ({ signal }) => api<NewsPage>(`${root}/news?item_id=${linked}`, { signal }),
     retry: false,
   })
 
@@ -93,16 +104,31 @@ export function useNewsFeed({ enabled = true }: { enabled?: boolean } = {}) {
       id: number; read?: boolean; feedback?: 'interested' | 'hidden' | 'clear'; quiet?: boolean; linkedId?: number
     }) =>
       api(`${root}/news/${id}/reading`, { method: 'PUT', body: JSON.stringify({ read, feedback }) }),
+    onMutate: async () => {
+      await client.cancelQueries({ queryKey: newsKey })
+    },
     onSuccess: (_, variables) => {
       if (variables.read !== undefined) patch(variables.id, { read_at: variables.read ? new Date().toISOString() : null }, variables.linkedId)
       if (variables.feedback !== undefined) {
         patch(variables.id, { feedback: variables.feedback === 'clear' ? null : variables.feedback }, variables.linkedId)
+        if (variables.feedback === 'hidden' && view !== 'archive') {
+          client.setQueriesData<InfiniteData<NewsPage>>(
+            {
+              queryKey: [...newsKey, 'compact'],
+              predicate: q => q.queryKey[2] !== 'history',
+            },
+            old => old && Array.isArray(old.pages)
+              ? { ...old, pages: old.pages.map(page => ({ ...page, items: page.items.filter(item => item.id !== variables.id) })) }
+              : old,
+          )
+        }
         if (variables.feedback === 'interested') void message.success('已标记为感兴趣，可在「感兴趣」查看')
         else if (variables.feedback === 'hidden') void message.success('已隐藏这条资讯，可在「归档」按日期恢复')
         else void message.success('已更新标记')
       }
-      // Keep the visible list stable; other news views refetch when shown.
-      void client.invalidateQueries({ queryKey: newsKey, refetchType: variables.quiet ? 'none' : 'active' })
+      // Keep the visible unread list stable so hiding/starring does not evict the next item just marked read.
+      const deferActiveRefetch = Boolean(variables.quiet || (variables.feedback !== undefined && view === 'unread'))
+      void client.invalidateQueries({ queryKey: newsKey, refetchType: deferActiveRefetch ? 'none' : 'active' })
       void client.invalidateQueries({ queryKey: [...newsKey, 'badge'] })
     },
     onSettled: (_, __, variables) => {
@@ -141,7 +167,7 @@ export function useNewsFeed({ enabled = true }: { enabled?: boolean } = {}) {
   })
 
   const pages = list.data?.pages ?? []
-  const items = showingDateIndex ? [] : pages.flatMap(page => page.items)
+  const items = showingDateIndex ? [] : dedupeNewsItems(pages.flatMap(page => page.items))
   const rules = pages[0]?.topics ?? historyDates.data?.topics ?? []
   const linkedItem = linked > 0 ? linkedStory.data?.items[0] : undefined
   const archiveDates = historyDates.data?.dates ?? []
@@ -150,27 +176,33 @@ export function useNewsFeed({ enabled = true }: { enabled?: boolean } = {}) {
   const olderDate = selectedDateIndex >= 0 && selectedDateIndex < archiveDates.length - 1 ? archiveDates[selectedDateIndex + 1].date : null
   const selectedBucket = selectedDateIndex >= 0 ? archiveDates[selectedDateIndex] : null
 
+  const clearLink = () => {
+    if (linked > 0) {
+      const next = new URLSearchParams(params)
+      next.delete('news')
+      setParams(next, { replace: true })
+    }
+  }
+
   return {
     list, items, rules, view, query, refreshWait, linkedItem,
     historyDates, archiveDates, showingDateIndex, selectedDate, datesPage,
     selectedBucket, newerDate, olderDate,
     timezone: pages[0]?.timezone ?? historyDates.data?.timezone,
     linkedFailed: linked > 0 && linkedStory.isError,
-    clearLink: () => {
-      if (linked > 0) {
-        const next = new URLSearchParams(params)
-        next.delete('news')
-        setParams(next, { replace: true })
-      }
-    },
+    clearLink,
     setView: (value: NewsView) => {
       setViewValue(value)
       if (value !== 'archive') setSelectedDateValue(null)
       if (value === 'archive') setDatesPageValue(1)
     },
-    setSelectedDate: (value: string | null) => setSelectedDateValue(value),
+    setSelectedDate: (value: string | null) => {
+      clearLink()
+      setSelectedDateValue(value)
+    },
     setDatesPage: (value: number) => setDatesPageValue(value),
     setQuery: (value: string) => {
+      clearLink()
       setQueryValue(value.trim())
       setDatesPageValue(1)
     },

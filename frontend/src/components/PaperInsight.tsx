@@ -207,7 +207,12 @@ export function AddPaperToDirectionModal({ paperId, entryPoint = 'portal', onClo
         setResults(previous => previous.map(item => item.directionId === directionId ? result : item))
       }
     },
-    onSuccess: () => queryClient.invalidateQueries(),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['paper-insight'] })
+      void queryClient.invalidateQueries({ queryKey: ['lab-direction'] })
+      void queryClient.invalidateQueries({ queryKey: ['lab-directions'] })
+      void queryClient.invalidateQueries({ queryKey: ['paper-discovery'] })
+    },
   })
   const failed = results.filter(item => item.status === 'failed').map(item => item.directionId)
   const done = new Set(results.filter(item => ['created', 'existing'].includes(item.status)).map(item => item.directionId))
