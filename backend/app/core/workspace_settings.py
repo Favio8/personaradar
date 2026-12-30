@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import SecretStr, TypeAdapter, ValidationError
 
@@ -73,6 +74,7 @@ _FIELD_ADAPTERS: dict[str, TypeAdapter[Any]] = {
 
 _SECTION_CACHE_LOCK = threading.Lock()
 _SECTION_CACHE: dict[Path, tuple[int, int, int, dict[str, object]]] = {}
+_MODEL_HOST_CACHE: dict[Path, tuple[int, int, int, str]] = {}
 _WRITE_LOCK = threading.Lock()
 _FILE_LOCK_TIMEOUT_SECONDS = 10.0
 
@@ -80,6 +82,61 @@ _FILE_LOCK_TIMEOUT_SECONDS = 10.0
 def clear_workspace_settings_cache() -> None:
     with _SECTION_CACHE_LOCK:
         _SECTION_CACHE.clear()
+        _MODEL_HOST_CACHE.clear()
+
+
+def resolve_bundled_model_host() -> str | None:
+    """Resolve the active bundled Ollama loopback URL published by desktop supervisor."""
+    raw_path = os.environ.get("PERSONARADAR_MODEL_HOST_FILE", "").strip()
+    if not raw_path:
+        return None
+    path = Path(raw_path)
+    try:
+        stat = path.stat()
+    except OSError:
+        with _SECTION_CACHE_LOCK:
+            _MODEL_HOST_CACHE.pop(path, None)
+        return None
+    mtime_ns, size, ino = stat.st_mtime_ns, stat.st_size, stat.st_ino
+    with _SECTION_CACHE_LOCK:
+        cached = _MODEL_HOST_CACHE.get(path)
+        if cached is not None and cached[0] == mtime_ns and cached[1] == size and cached[2] == ino:
+            return cached[3]
+    text: str | None = None
+    for attempt in range(6):
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+            break
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            if attempt == 5:
+                return None
+            time.sleep(0.02 * (attempt + 1))
+        except (OSError, UnicodeError):
+            return None
+    if not text:
+        return None
+    try:
+        parsed = urlsplit(text)
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname != "127.0.0.1"
+        or not port
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+    normalized = f"http://127.0.0.1:{port}"
+    with _SECTION_CACHE_LOCK:
+        _MODEL_HOST_CACHE[path] = (mtime_ns, size, ino, normalized)
+    return normalized
 
 
 @contextmanager
@@ -244,6 +301,12 @@ def with_workspace_overrides(base: Settings) -> Settings:
                 )
                 continue
             updates[name] = validated
+    if base.desktop_managed and os.environ.get("PERSONARADAR_MODEL_ENGINE") == "bundled":
+        live_host = resolve_bundled_model_host()
+        if live_host is not None:
+            saved_url = updates.get("ollama_base_url")
+            if saved_url is None or str(saved_url).rstrip("/") == base.ollama_base_url.rstrip("/"):
+                updates["ollama_base_url"] = live_host
     return base.model_copy(update=updates) if updates else base
 
 

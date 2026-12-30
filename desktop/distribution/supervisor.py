@@ -32,11 +32,12 @@ RESTART_WINDOW_SECONDS = 600.0
 RESTART_BACKOFF_SECONDS = (2.0, 5.0, 15.0, 30.0, 60.0)
 CORE_BACKGROUND_SERVICES = ("worker", "interactive", "news", "beat", "model")
 FEISHU_HEARTBEAT_KEY = "research-radar:heartbeat:feishu"
+RUNTIME_MODEL_HOST_FILE = "runtime-model-host.txt"
+FEISHU_SIGNATURE_UNREADABLE = object()
 
 
-def atomic_json(path, value, *, sync=False, fallback_overwrite=False):
+def _atomic_text(path, payload, *, sync=False, fallback_overwrite=False):
     temp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    payload = json.dumps(value, ensure_ascii=False)
     try:
         with temp.open("w", encoding="utf-8") as stream:
             stream.write(payload)
@@ -50,8 +51,6 @@ def atomic_json(path, value, *, sync=False, fallback_overwrite=False):
             except PermissionError:
                 if attempt == 19:
                     if fallback_overwrite:
-                        # On Windows, a concurrent reader (e.g. AV or status poll) can block
-                        # MoveFileExW with WinError 5 while still allowing an in-place write.
                         with path.open("w", encoding="utf-8") as direct:
                             direct.write(payload)
                             direct.flush()
@@ -62,6 +61,11 @@ def atomic_json(path, value, *, sync=False, fallback_overwrite=False):
                 time.sleep(min(0.4, 0.04 * (attempt + 1)))
     finally:
         temp.unlink(missing_ok=True)
+
+
+def atomic_json(path, value, *, sync=False, fallback_overwrite=False):
+    payload = json.dumps(value, ensure_ascii=False)
+    _atomic_text(path, payload, sync=sync, fallback_overwrite=fallback_overwrite)
 
 
 def pg_safe_path(path):
@@ -757,12 +761,17 @@ def ports(count, *, exclude=()):
         return chosen
 
 
-def start_with_port_retry(name, spawn_fn, ready_fn, stopping, *, attempts=3, limit=90, exclude=()):
+def start_with_port_retry(
+    name, spawn_fn, ready_fn, stopping, *, attempts=3, limit=90, exclude=(), preferred_port=None
+):
     """Allocate a fresh port and retry if the service exits early (e.g. TOCTOU port race)."""
     tried = set(exclude)
     last_error = None
     for attempt in range(attempts):
-        port = ports(1, exclude=tried)[0]
+        if attempt == 0 and preferred_port is not None and preferred_port not in tried:
+            port = preferred_port
+        else:
+            port = ports(1, exclude=tried)[0]
         tried.add(port)
         proc = spawn_fn(port)
         try:
@@ -890,8 +899,12 @@ class ServiceRestartTracker:
         self._exhausted.discard(service)
 
 
-def desired_feishu_signature(settings_dir: Path) -> tuple[str, str, str] | None:
-    """Return ``(app_id, sha256(app_secret), domain)`` when Feishu app mode is configured."""
+def desired_feishu_signature(settings_dir: Path) -> tuple[str, str, str] | object | None:
+    """Return ``(app_id, sha256(app_secret), domain)`` when Feishu app mode is configured.
+
+    Returns ``FEISHU_SIGNATURE_UNREADABLE`` on transient file-lock/OS read errors so
+    the monitor loop keeps a healthy Feishu worker alive instead of killing it.
+    """
     path = Path(settings_dir) / "feishu.json"
     raw_text: str | None = None
     for attempt in range(3):
@@ -902,12 +915,14 @@ def desired_feishu_signature(settings_dir: Path) -> tuple[str, str, str] | None:
             return None
         except PermissionError:
             if attempt == 2:
-                return None
+                return FEISHU_SIGNATURE_UNREADABLE
             time.sleep(0.02)
-        except (OSError, UnicodeError):
+        except OSError:
+            return FEISHU_SIGNATURE_UNREADABLE
+        except UnicodeError:
             return None
     if raw_text is None:
-        return None
+        return FEISHU_SIGNATURE_UNREADABLE
     try:
         data = json.loads(raw_text)
     except (ValueError, TypeError):
@@ -974,6 +989,10 @@ def reconcile_feishu_service(
     """Reconcile the optional on-demand Feishu worker against ``feishu.json``."""
     desired = desired_feishu_signature(settings_dir)
     proc = handles.get("feishu")
+
+    if desired is FEISHU_SIGNATURE_UNREADABLE:
+        LOG.warning("feishu.json is temporarily unreadable; keeping current Feishu worker state")
+        return active_sig
 
     if desired is None:
         if proc is not None:
@@ -1109,7 +1128,7 @@ def broadcast_celery_shutdown(handles, worker_name, *, celery_app=None):
 
 
 def start_bundled_ollama(
-    start_fn, ready_fn, stopping, storage, used_ports, *, attempts=3, limit=30
+    start_fn, ready_fn, stopping, storage, used_ports, *, attempts=3, limit=30, preferred_port=None
 ):
     """Start bundled ollama.exe with port retry before locking OLLAMA_BASE_URL.
 
@@ -1144,6 +1163,7 @@ def start_bundled_ollama(
             attempts=attempts,
             limit=limit,
             exclude=used_ports,
+            preferred_port=preferred_port,
         )
         used_ports.add(port)
         return port, proc
@@ -1296,6 +1316,7 @@ def recover_workspace(redis):
         redis.delete(
             personalized_lock_key(LOCAL_CHAT),
             "desktop-news-delivery",
+            FEISHU_HEARTBEAT_KEY,
             *LLM_SEMAPHORE_KEYS,
         )
         translations = session.scalars(
@@ -1353,11 +1374,14 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
     creds = json.loads(config_path.read_text(encoding="utf-8"))
     token = secrets.token_urlsafe(40)
     used_ports = set()
-    # Avoid inheriting a developer's remote credentials, DB or workstation .env.
+    # Avoid inheriting a developer's remote credentials, DB, PG* libpq vars or workstation .env.
     from app.core.config import Settings
 
     for key in Settings.model_fields:
         os.environ.pop(key.upper(), None)
+    for key in list(os.environ):
+        if key.upper().startswith("PG"):
+            os.environ.pop(key, None)
     public_proxy = os.environ.get("PERSONARADAR_PUBLIC_PROXY", "").strip()
     if public_proxy:
         try:
@@ -1469,7 +1493,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
         try:
             with psycopg.connect(
                 host="127.0.0.1", port=port, dbname="postgres", user="radar",
-                password=creds["db"], connect_timeout=1,
+                password=creds["db"], connect_timeout=1, sslmode="disable",
             ):
                 return True
         except psycopg.OperationalError as exc:
@@ -1582,7 +1606,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             raise
         used_ports.add(pg_port)
         os.environ["DATABASE_URL"] = (
-            f"postgresql+psycopg://radar:{creds['db']}@127.0.0.1:{pg_port}/postgres"
+            f"postgresql+psycopg://radar:{creds['db']}@127.0.0.1:{pg_port}/postgres?sslmode=disable"
         )
 
         if restore_backup is not None:
@@ -1643,7 +1667,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
 
         with psycopg.connect(
             host="127.0.0.1", port=pg_port, dbname="postgres", user="radar",
-            password=creds["db"], connect_timeout=5,
+            password=creds["db"], connect_timeout=5, sslmode="disable",
         ) as connection:
             exists = connection.execute("SELECT to_regclass('alembic_version')").fetchone()[0]
             revision_row = (
@@ -1714,6 +1738,7 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                 storage = data / "models"
 
         managed = None
+        model_host_file = data / RUNTIME_MODEL_HOST_FILE
         if storage is not None:
             ollama_port, _ollama_proc = start_bundled_ollama(
                 start,
@@ -1726,9 +1751,11 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
             )
             os.environ["PERSONARADAR_MODEL_ENGINE"] = "bundled"
             os.environ["PERSONARADAR_MODEL_STORAGE"] = str(storage)
+            os.environ["PERSONARADAR_MODEL_HOST_FILE"] = str(model_host_file)
             if ollama_port is not None:
                 managed = f"http://127.0.0.1:{ollama_port}"
                 os.environ["OLLAMA_BASE_URL"] = managed
+                _atomic_text(model_host_file, managed, fallback_overwrite=True)
                 initial_model_status = "ready"
                 checkpoint("model_ready")
             else:
@@ -1737,10 +1764,14 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                 used_ports.add(fallback_port)
                 managed = f"http://127.0.0.1:{fallback_port}"
                 os.environ["OLLAMA_BASE_URL"] = managed
+                _atomic_text(model_host_file, managed, fallback_overwrite=True)
                 initial_model_status = "failed"
         else:
             os.environ["PERSONARADAR_MODEL_ENGINE"] = "system"
             os.environ.pop("PERSONARADAR_MODEL_STORAGE", None)
+            os.environ.pop("PERSONARADAR_MODEL_HOST_FILE", None)
+            with contextlib.suppress(OSError):
+                model_host_file.unlink(missing_ok=True)
             initial_model_status = "ready"
         os.environ["PERSONARADAR_MODEL_HOST"] = os.environ["OLLAMA_BASE_URL"]
         stage("正在连接论文工作台")
@@ -1771,6 +1802,8 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
         settings_dir = (data / model_config.workspace_settings_dir).resolve()
         service_deadlines = {}
         restart_tracker = ServiceRestartTracker()
+        if storage is not None and initial_model_status == "failed":
+            restart_tracker.record_crash("model", time.monotonic())
         beat_launched = False
 
         def start_background(role):
@@ -1786,6 +1819,9 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
 
         def restart_bundled_ollama():
             nonlocal managed
+            prev_port = urlsplit(managed).port if managed else None
+            if prev_port is not None:
+                used_ports.discard(prev_port)
             try:
                 new_port, _proc = start_bundled_ollama(
                     start,
@@ -1795,17 +1831,22 @@ def supervise(data, state, parent, restore_backup=None, stopping=None):
                     used_ports,
                     attempts=3,
                     limit=20,
+                    preferred_port=prev_port,
                 )
                 if new_port is not None:
                     managed = f"http://127.0.0.1:{new_port}"
                     os.environ["OLLAMA_BASE_URL"] = managed
                     os.environ["PERSONARADAR_MODEL_HOST"] = managed
+                    with contextlib.suppress(OSError):
+                        _atomic_text(model_host_file, managed, fallback_overwrite=True)
                     services["model"] = "ready"
                     return
                 services["model"] = "failed"
+                restart_tracker.record_crash("model", time.monotonic())
             except OSError:
                 LOG.exception("Could not restart the bundled model service")
                 services["model"] = "failed"
+                restart_tracker.record_crash("model", time.monotonic())
 
         def publish():
             background = compute_background_status(services)

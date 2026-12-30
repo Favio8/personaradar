@@ -27,6 +27,18 @@ def request(url, method="GET", data=None):
         return json.load(r)
 
 
+def _read_state_record(state: Path, fallback: dict | None = None) -> dict:
+    """Read launch state JSON, tolerating transient Windows sharing or partial-write races."""
+    default = {} if fallback is None else fallback
+    if not state.exists():
+        return default
+    try:
+        data = json.loads(state.read_text(encoding="utf-8"))
+    except (PermissionError, FileNotFoundError, json.JSONDecodeError):
+        return default
+    return data if isinstance(data, dict) else default
+
+
 def run(runtime, workspace, write, private_models=True):
     python = runtime / "python/python.exe"
     env = {
@@ -78,10 +90,11 @@ def run(runtime, workspace, write, private_models=True):
         creationflags=flags,
     )
     try:
+        record: dict = {}
         previous = None
         deadline = time.monotonic() + 300
         while time.monotonic() < deadline:
-            record = json.loads(state.read_text(encoding="utf-8")) if state.exists() else {}
+            record = _read_state_record(state, fallback=record)
             if record.get("detail") != previous:
                 previous = record.get("detail")
                 print(previous, flush=True)
@@ -97,7 +110,7 @@ def run(runtime, workspace, write, private_models=True):
         assert request(base + "/api/workspace")["single_user_mode"]
         while record.get("background_status") == "starting" and time.monotonic() < deadline:
             time.sleep(0.4)
-            record = json.loads(state.read_text(encoding="utf-8"))
+            record = _read_state_record(state, fallback=record)
             if record.get("phase") == "failed" or proc.poll() is not None:
                 raise RuntimeError(f"Workspace stopped during background startup. See {workspace}")
         if record.get("background_status", "ready") != "ready":

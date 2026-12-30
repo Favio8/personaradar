@@ -51,6 +51,52 @@ struct MirrorMetadata {
     installer_name: Option<String>,
     sha256: Option<String>,
     mirror_dataset: Option<String>,
+    mirror_ready: Option<bool>,
+}
+
+#[derive(Clone, Debug)]
+struct MirrorLookupResult {
+    info: UpdateInfo,
+    dataset: Option<String>,
+    mirror_ready: Option<bool>,
+}
+
+struct CancelSignal {
+    cancelled: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl CancelSignal {
+    fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    async fn notified(&self) {
+        loop {
+            let fut = self.notify.notified();
+            tokio::pin!(fut);
+            fut.as_mut().enable();
+            if self.is_cancelled() {
+                return;
+            }
+            fut.await;
+            if self.is_cancelled() {
+                return;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,14 +173,16 @@ struct StagedInstaller {
 struct UpdateState {
     progress: UpdateProgress,
     staged: Option<StagedInstaller>,
-    cancel: Option<Arc<AtomicBool>>,
+    cancel: Option<Arc<CancelSignal>>,
     run_id: u64,
     mirror_dataset: Option<String>,
+    mirror_ready_for_tag: Option<(String, bool)>,
 }
 
 #[derive(Default)]
 pub struct UpdateManager {
     state: Mutex<UpdateState>,
+    download_lock: tokio::sync::Mutex<()>,
 }
 
 impl UpdateManager {
@@ -157,6 +205,53 @@ impl UpdateManager {
             if let Ok(mut guard) = self.state.lock() {
                 guard.mirror_dataset = Some(ds);
             }
+        }
+    }
+
+    fn set_mirror_ready(&self, tag: Option<&str>, mirror_ready: Option<bool>) {
+        if let Ok(mut guard) = self.state.lock() {
+            match (tag, mirror_ready) {
+                (Some(t), Some(ready)) => {
+                    guard.mirror_ready_for_tag = Some((t.to_owned(), ready));
+                }
+                (Some(t), None) => {
+                    if guard
+                        .mirror_ready_for_tag
+                        .as_ref()
+                        .is_some_and(|(recorded, _)| recorded != t)
+                    {
+                        guard.mirror_ready_for_tag = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn is_mirror_ready_for(&self, tag: &str) -> bool {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard
+                    .mirror_ready_for_tag
+                    .as_ref()
+                    .filter(|(recorded, _)| recorded == tag)
+                    .map(|(_, ready)| *ready)
+            })
+            .unwrap_or(true)
+    }
+
+    fn is_current_job(&self, job_id: u64) -> bool {
+        self.state
+            .lock()
+            .map(|guard| guard.run_id == job_id)
+            .unwrap_or(false)
+    }
+
+    fn remove_pending_if_current(&self, job_id: u64, pending: &Path) {
+        if self.is_current_job(job_id) {
+            let _ = fs::remove_file(pending);
         }
     }
 
@@ -191,15 +286,15 @@ impl UpdateManager {
     fn finish_ready(
         &self,
         job_id: u64,
-        cancel_flag: &AtomicBool,
+        cancel_flag: &CancelSignal,
         staged: StagedInstaller,
         size: u64,
     ) -> bool {
-        if cancel_flag.load(Ordering::Relaxed) {
+        if cancel_flag.is_cancelled() {
             return false;
         }
         if let Ok(mut guard) = self.state.lock() {
-            if guard.run_id != job_id || cancel_flag.load(Ordering::Relaxed) {
+            if guard.run_id != job_id || cancel_flag.is_cancelled() {
                 return false;
             }
             let path_text = staged.path.to_string_lossy().into_owned();
@@ -282,22 +377,34 @@ fn modelscope_releases_base(dataset: &str) -> String {
     format!("https://modelscope.cn/datasets/{dataset}/resolve/master/releases")
 }
 
-fn build_download_endpoints(mirror_dataset: Option<&str>) -> Vec<DownloadEndpoint> {
+fn build_download_endpoints(
+    mirror_dataset: Option<&str>,
+    prefer_mirror: bool,
+) -> Vec<DownloadEndpoint> {
     let mut endpoints = Vec::with_capacity(2);
     let default_dataset = configured_modelscope_dataset();
-    if let Some(ds) = mirror_dataset
+    let mirror = mirror_dataset
         .filter(|value| valid_dataset_id(value))
         .or(default_dataset)
-    {
-        endpoints.push(DownloadEndpoint {
+        .map(|ds| DownloadEndpoint {
             channel: DownloadChannel::ModelScope,
             base_url: modelscope_releases_base(ds),
         });
-    }
-    endpoints.push(DownloadEndpoint {
+    let github = DownloadEndpoint {
         channel: DownloadChannel::GitHub,
         base_url: DOWNLOADS.to_owned(),
-    });
+    };
+    if prefer_mirror {
+        if let Some(ms) = mirror {
+            endpoints.push(ms);
+        }
+        endpoints.push(github);
+    } else {
+        endpoints.push(github);
+        if let Some(ms) = mirror {
+            endpoints.push(ms);
+        }
+    }
     endpoints
 }
 
@@ -762,7 +869,7 @@ fn describe_mirror_metadata(
     current: String,
     meta: MirrorMetadata,
     source: &'static str,
-) -> Result<(UpdateInfo, Option<String>), String> {
+) -> Result<MirrorLookupResult, String> {
     let published = stable_version(&meta.tag).ok_or("镜像发布版本格式无效")?;
     let expected_name = installer_name(published);
     if let Some(name) = meta.installer_name.as_deref() {
@@ -791,7 +898,75 @@ fn describe_mirror_metadata(
         .mirror_dataset
         .map(|value| value.trim().to_owned())
         .filter(|value| valid_dataset_id(value));
-    Ok((info, dataset))
+    Ok(MirrorLookupResult {
+        info,
+        dataset,
+        mirror_ready: meta.mirror_ready,
+    })
+}
+
+fn merge_mirror_results(
+    results: Vec<Result<MirrorLookupResult, String>>,
+) -> Result<MirrorLookupResult, String> {
+    let mut last_err = "镜像更新清单暂不可用".to_string();
+    let mut best: Option<MirrorLookupResult> = None;
+
+    for res in results {
+        match res {
+            Ok(candidate) => {
+                best = Some(match best {
+                    None => candidate,
+                    Some(prev) => {
+                        let prev_ver = prev.info.latest_version.clone();
+                        let cand_ver = candidate.info.latest_version.clone();
+                        let prev_source = prev.info.source;
+                        let cand_source = candidate.info.source;
+                        let prev_ds = prev.dataset.clone();
+                        let cand_ds = candidate.dataset.clone();
+                        let prev_ready = prev.mirror_ready;
+                        let cand_ready = candidate.mirror_ready;
+
+                        let chosen = pick_newer_update(prev.info, Some(candidate.info));
+                        let same_ver = prev_ver.is_some() && prev_ver == cand_ver;
+                        let chosen_is_cand = chosen.latest_version == cand_ver
+                            && (!same_ver || chosen.source == cand_source);
+
+                        let dataset = if chosen_is_cand {
+                            cand_ds.or(prev_ds)
+                        } else {
+                            prev_ds.or(cand_ds)
+                        };
+                        let mirror_ready = if same_ver {
+                            // If ModelScope itself already serves this exact tag in latest.json,
+                            // its files are present unless explicitly marked false.
+                            if (prev_source == Some("modelscope") && prev_ready != Some(false))
+                                || (cand_source == Some("modelscope") && cand_ready != Some(false))
+                            {
+                                Some(true)
+                            } else if prev_ready == Some(false) || cand_ready == Some(false) {
+                                Some(false)
+                            } else {
+                                cand_ready.or(prev_ready)
+                            }
+                        } else if chosen_is_cand {
+                            cand_ready
+                        } else {
+                            prev_ready
+                        };
+
+                        MirrorLookupResult {
+                            info: chosen,
+                            dataset,
+                            mirror_ready,
+                        }
+                    }
+                });
+            }
+            Err(err) => last_err = err,
+        }
+    }
+
+    best.ok_or(last_err)
 }
 
 fn pick_newer_update(primary: UpdateInfo, secondary: Option<UpdateInfo>) -> UpdateInfo {
@@ -989,6 +1164,21 @@ fn manifest_signed_by(manifest: &[u8], signature_text: &[u8], public_key_hex: &s
         .is_ok()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SignedDigestError {
+    NotFound(&'static str),
+    Network(&'static str),
+    Invalid(&'static str),
+}
+
+impl SignedDigestError {
+    fn message(self) -> &'static str {
+        match self {
+            Self::NotFound(msg) | Self::Network(msg) | Self::Invalid(msg) => msg,
+        }
+    }
+}
+
 /// Checksum of `filename` from the release's signed SHA256SUMS.txt.
 ///
 /// The GitHub asset digest and the manifest are both served by the release
@@ -999,7 +1189,7 @@ async fn signed_digest_from_url(
     base_url: &str,
     tag: &str,
     filename: &str,
-) -> Result<String, &'static str> {
+) -> Result<String, SignedDigestError> {
     let manifest = fetch_small(
         client,
         &format!("{base_url}/{tag}/SHA256SUMS.txt"),
@@ -1007,9 +1197,15 @@ async fn signed_digest_from_url(
     )
     .await
     .map_err(|err| match err {
-        FetchSmallError::NotFound => "此版本缺少安装包校验清单，已停止自动更新",
-        FetchSmallError::Network => "下载安装包校验清单超时或网络中断，请稍后重试",
-        FetchSmallError::TooLarge => "安装包校验清单大小异常，已停止自动更新",
+        FetchSmallError::NotFound => {
+            SignedDigestError::NotFound("此版本缺少安装包校验清单，已停止自动更新")
+        }
+        FetchSmallError::Network => {
+            SignedDigestError::Network("下载安装包校验清单超时或网络中断，请稍后重试")
+        }
+        FetchSmallError::TooLarge => {
+            SignedDigestError::Invalid("安装包校验清单大小异常，已停止自动更新")
+        }
     })?;
     let signature = fetch_small(
         client,
@@ -1018,15 +1214,23 @@ async fn signed_digest_from_url(
     )
     .await
     .map_err(|err| match err {
-        FetchSmallError::NotFound => "此版本缺少发布签名，已停止自动更新",
-        FetchSmallError::Network => "下载发布签名超时或网络中断，请稍后重试",
-        FetchSmallError::TooLarge => "发布签名文件大小异常，已停止自动更新",
+        FetchSmallError::NotFound => {
+            SignedDigestError::NotFound("此版本缺少发布签名，已停止自动更新")
+        }
+        FetchSmallError::Network => {
+            SignedDigestError::Network("下载发布签名超时或网络中断，请稍后重试")
+        }
+        FetchSmallError::TooLarge => {
+            SignedDigestError::Invalid("发布签名文件大小异常，已停止自动更新")
+        }
     })?;
     if !manifest_signed_by(&manifest, &signature, RELEASE_PUBLIC_KEY_HEX) {
-        return Err("发布签名校验失败，已停止自动更新");
+        return Err(SignedDigestError::Invalid("发布签名校验失败，已停止自动更新"));
     }
-    let manifest = std::str::from_utf8(&manifest).map_err(|_| "安装包校验清单格式无效")?;
-    manifest_digest(manifest, filename).ok_or("校验清单中没有此安装包")
+    let manifest = std::str::from_utf8(&manifest)
+        .map_err(|_| SignedDigestError::Invalid("安装包校验清单格式无效"))?;
+    manifest_digest(manifest, filename)
+        .ok_or(SignedDigestError::NotFound("校验清单中没有此安装包"))
 }
 
 async fn signed_digest_from_endpoints(
@@ -1034,8 +1238,8 @@ async fn signed_digest_from_endpoints(
     tag: &str,
     filename: &str,
     override_client: Option<&Client>,
-) -> Result<String, &'static str> {
-    let mut last_err = "无法建立更新校验连接";
+) -> Result<String, SignedDigestError> {
+    let mut last_err = SignedDigestError::Network("无法建立更新校验连接");
     for endpoint in endpoints {
         let owned_client;
         let client = match override_client {
@@ -1046,7 +1250,7 @@ async fn signed_digest_from_endpoints(
                     &owned_client
                 }
                 Err(_) => {
-                    last_err = "无法建立更新校验连接";
+                    last_err = SignedDigestError::Network("无法建立更新校验连接");
                     continue;
                 }
             },
@@ -1059,20 +1263,13 @@ async fn signed_digest_from_endpoints(
     Err(last_err)
 }
 
-async fn signed_digest(
-    tag: &str,
-    filename: &str,
-    mirror_dataset: Option<&str>,
-) -> Result<String, &'static str> {
-    let endpoints = build_download_endpoints(mirror_dataset);
-    signed_digest_from_endpoints(&endpoints, tag, filename, None).await
-}
-
-async fn check_public_release(
+async fn check_public_release_with_endpoints(
     client: &Client,
     current: String,
     api_found_no_release: bool,
     release_page: &str,
+    digest_endpoints: &[DownloadEndpoint],
+    digest_client: Option<&Client>,
 ) -> Result<UpdateInfo, String> {
     let response = client
         .get(release_page)
@@ -1106,11 +1303,15 @@ async fn check_public_release(
     let mut assets = vec![];
     if published > installed {
         let name = installer_name(published);
-        if let Ok(digest) = signed_digest(&tag, &name, None).await {
-            assets.push(Asset {
-                name,
-                digest: Some(format!("sha256:{digest}")),
-            });
+        match signed_digest_from_endpoints(digest_endpoints, &tag, &name, digest_client).await {
+            Ok(digest) => {
+                assets.push(Asset {
+                    name,
+                    digest: Some(format!("sha256:{digest}")),
+                });
+            }
+            Err(SignedDigestError::NotFound(_)) => {}
+            Err(err) => return Err(err.message().to_string()),
         }
     }
     describe_release(
@@ -1121,6 +1322,24 @@ async fn check_public_release(
             assets,
         }),
     )
+}
+
+async fn check_public_release(
+    client: &Client,
+    current: String,
+    api_found_no_release: bool,
+    release_page: &str,
+) -> Result<UpdateInfo, String> {
+    let endpoints = build_download_endpoints(None, true);
+    check_public_release_with_endpoints(
+        client,
+        current,
+        api_found_no_release,
+        release_page,
+        &endpoints,
+        None,
+    )
+    .await
 }
 
 fn rate_pause_until(response: &reqwest::Response, now: u64) -> u64 {
@@ -1175,7 +1394,7 @@ async fn fetch_mirror_metadata(
     url: &str,
     current: String,
     source: &'static str,
-) -> Result<(UpdateInfo, Option<String>), String> {
+) -> Result<MirrorLookupResult, String> {
     let bytes = fetch_small_once(client, url, MAX_METADATA_BYTES)
         .await
         .map_err(|_| "镜像更新清单暂不可用".to_string())?;
@@ -1188,15 +1407,37 @@ async fn lookup_fast_mirrors(
     client: &Client,
     current: String,
     mirror_urls: &[(&'static str, String)],
-) -> Result<(UpdateInfo, Option<String>), String> {
-    let mut last_err = "镜像更新清单暂不可用".to_string();
-    for (source, url) in mirror_urls {
-        match fetch_mirror_metadata(client, url, current.clone(), source).await {
-            Ok(result) => return Ok(result),
-            Err(err) => last_err = err,
-        }
+) -> Result<MirrorLookupResult, String> {
+    if mirror_urls.is_empty() {
+        return Err("镜像更新清单暂不可用".to_string());
     }
-    Err(last_err)
+    let results = match mirror_urls {
+        [(source, url)] => vec![fetch_mirror_metadata(client, url, current, source).await],
+        [(s1, u1), (s2, u2)] => {
+            let (r1, r2) = tokio::join!(
+                fetch_mirror_metadata(client, u1, current.clone(), s1),
+                fetch_mirror_metadata(client, u2, current, s2),
+            );
+            vec![r1, r2]
+        }
+        _ => {
+            let mut set = tokio::task::JoinSet::new();
+            for &(source, ref url) in mirror_urls {
+                let c = client.clone();
+                let u = url.clone();
+                let cur = current.clone();
+                set.spawn(async move { fetch_mirror_metadata(&c, &u, cur, source).await });
+            }
+            let mut out = Vec::with_capacity(mirror_urls.len());
+            while let Some(joined) = set.join_next().await {
+                if let Ok(res) = joined {
+                    out.push(res);
+                }
+            }
+            out
+        }
+    };
+    merge_mirror_results(results)
 }
 
 async fn lookup_update_with_mirrors(
@@ -1207,11 +1448,15 @@ async fn lookup_update_with_mirrors(
     api_url: &str,
     release_page: &str,
     pause_until: &AtomicU64,
-) -> Result<(UpdateInfo, Option<String>), String> {
+) -> Result<MirrorLookupResult, String> {
     if mirror_urls.is_empty() {
         return lookup_update(github_client, current, api_url, release_page, pause_until)
             .await
-            .map(|info| (info, None));
+            .map(|info| MirrorLookupResult {
+                info,
+                dataset: None,
+                mirror_ready: None,
+            });
     }
 
     let fast_fut = lookup_fast_mirrors(meta_client, current.clone(), mirror_urls);
@@ -1222,8 +1467,8 @@ async fn lookup_update_with_mirrors(
     tokio::select! {
         fast_res = &mut fast_fut => {
             match fast_res {
-                Ok((mirror_info, mirror_ds)) => {
-                    let grace = if mirror_info.status == "available" {
+                Ok(mirror_res) => {
+                    let grace = if mirror_res.info.status == "available" {
                         Duration::from_millis(1500)
                     } else {
                         Duration::from_millis(3500)
@@ -1232,24 +1477,54 @@ async fn lookup_update_with_mirrors(
                         Ok(Ok(gh_info)) => Some(gh_info),
                         _ => None,
                     };
-                    Ok((pick_newer_update(mirror_info, gh_opt), mirror_ds))
+                    let mirror_ver = mirror_res.info.latest_version.clone();
+                    let chosen = pick_newer_update(mirror_res.info, gh_opt);
+                    let mirror_ready = (chosen.latest_version == mirror_ver)
+                        .then_some(mirror_res.mirror_ready)
+                        .flatten();
+                    Ok(MirrorLookupResult {
+                        info: chosen,
+                        dataset: mirror_res.dataset,
+                        mirror_ready,
+                    })
                 }
-                Err(_) => github_fut.await.map(|info| (info, None)),
+                Err(_) => github_fut.await.map(|info| MirrorLookupResult {
+                    info,
+                    dataset: None,
+                    mirror_ready: None,
+                }),
             }
         }
         gh_res = &mut github_fut => {
             match gh_res {
                 Ok(gh_info) => {
-                    let (mirror_opt, mirror_ds) = match tokio::time::timeout(
+                    let mirror_res = match tokio::time::timeout(
                         Duration::from_millis(800),
                         &mut fast_fut,
                     )
                     .await
                     {
-                        Ok(Ok((info, ds))) => (Some(info), ds),
-                        _ => (None, None),
+                        Ok(Ok(res)) => Some(res),
+                        _ => None,
                     };
-                    Ok((pick_newer_update(gh_info, mirror_opt), mirror_ds))
+                    let (mirror_info, mirror_ds, mirror_ver, raw_ready) = match mirror_res {
+                        Some(res) => (
+                            Some(res.info.clone()),
+                            res.dataset,
+                            res.info.latest_version,
+                            res.mirror_ready,
+                        ),
+                        None => (None, None, None, None),
+                    };
+                    let chosen = pick_newer_update(gh_info, mirror_info);
+                    let mirror_ready = (chosen.latest_version == mirror_ver)
+                        .then_some(raw_ready)
+                        .flatten();
+                    Ok(MirrorLookupResult {
+                        info: chosen,
+                        dataset: mirror_ds,
+                        mirror_ready,
+                    })
                 }
                 Err(gh_err) => match fast_fut.await {
                     Ok(fast) => Ok(fast),
@@ -1290,15 +1565,15 @@ fn cleanup_stale_update_dirs(updates_root: &Path, keep_tag: &str) {
     }
 }
 
-async fn sleep_or_cancel(duration: Duration, cancel_flag: &AtomicBool) -> bool {
-    let deadline = Instant::now() + duration;
-    while Instant::now() < deadline {
-        if cancel_flag.load(Ordering::Relaxed) {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+async fn sleep_or_cancel(duration: Duration, cancel_flag: &CancelSignal) -> bool {
+    if cancel_flag.is_cancelled() {
+        return true;
     }
-    cancel_flag.load(Ordering::Relaxed)
+    tokio::select! {
+        biased;
+        _ = cancel_flag.notified() => true,
+        _ = tokio::time::sleep(duration) => cancel_flag.is_cancelled(),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1310,14 +1585,14 @@ async fn download_installer_from_endpoints(
     expected: &str,
     pending: &Path,
     job_id: u64,
-    cancel_flag: &AtomicBool,
+    cancel_flag: &CancelSignal,
     override_client: Option<&Client>,
 ) -> Result<Option<u64>, String> {
     let mut last_err = "安装包下载失败，请检查网络后重试".to_string();
 
     for endpoint in endpoints {
-        if cancel_flag.load(Ordering::Relaxed) {
-            let _ = fs::remove_file(pending);
+        if cancel_flag.is_cancelled() || !manager.is_current_job(job_id) {
+            manager.remove_pending_if_current(job_id, pending);
             manager.set_cancelled(job_id);
             return Ok(None);
         }
@@ -1341,22 +1616,22 @@ async fn download_installer_from_endpoints(
         let source_name = endpoint.channel.as_str().to_owned();
 
         for attempt in 0..3_u8 {
-            if cancel_flag.load(Ordering::Relaxed) {
-                let _ = fs::remove_file(pending);
+            if cancel_flag.is_cancelled() || !manager.is_current_job(job_id) {
+                manager.remove_pending_if_current(job_id, pending);
                 manager.set_cancelled(job_id);
                 return Ok(None);
             }
             if attempt > 0
                 && sleep_or_cancel(Duration::from_secs(attempt as u64), cancel_flag).await
             {
-                let _ = fs::remove_file(pending);
+                manager.remove_pending_if_current(job_id, pending);
                 manager.set_cancelled(job_id);
                 return Ok(None);
             }
 
             let mut existing_len = fs::metadata(pending).map(|m| m.len()).unwrap_or(0);
             if existing_len >= MAX_INSTALLER_BYTES as u64 {
-                let _ = fs::remove_file(pending);
+                manager.remove_pending_if_current(job_id, pending);
                 existing_len = 0;
             }
 
@@ -1368,13 +1643,27 @@ async fn download_installer_from_endpoints(
                 );
             }
 
-            let mut response = match request.send().await {
-                Ok(resp) => resp,
-                Err(_) => {
-                    last_err = "安装包下载失败，请检查网络后重试".into();
-                    continue;
+            let mut response = tokio::select! {
+                biased;
+                _ = cancel_flag.notified() => {
+                    manager.remove_pending_if_current(job_id, pending);
+                    manager.set_cancelled(job_id);
+                    return Ok(None);
+                }
+                res = request.send() => match res {
+                    Ok(resp) => resp,
+                    Err(_) => {
+                        last_err = "安装包下载失败，请检查网络后重试".into();
+                        continue;
+                    }
                 }
             };
+
+            if cancel_flag.is_cancelled() || !manager.is_current_job(job_id) {
+                manager.remove_pending_if_current(job_id, pending);
+                manager.set_cancelled(job_id);
+                return Ok(None);
+            }
 
             let status = response.status();
             if status == StatusCode::NOT_FOUND {
@@ -1382,7 +1671,15 @@ async fn download_installer_from_endpoints(
                 break;
             }
             if status == StatusCode::RANGE_NOT_SATISFIABLE && existing_len > 0 {
-                let _ = fs::remove_file(pending);
+                let check_path = pending.to_path_buf();
+                if let Ok(Ok(actual_hash)) =
+                    tokio::task::spawn_blocking(move || sha256_file(&check_path)).await
+                {
+                    if actual_hash.eq_ignore_ascii_case(expected) {
+                        return Ok(Some(existing_len));
+                    }
+                }
+                manager.remove_pending_if_current(job_id, pending);
                 last_err = "断点续传偏移无效，已重置重下".into();
                 continue;
             }
@@ -1391,16 +1688,15 @@ async fn download_installer_from_endpoints(
                 continue;
             }
 
-            let (mut file, mut downloaded, total) = if status == StatusCode::PARTIAL_CONTENT
-                && existing_len > 0
-            {
+            let resumed = status == StatusCode::PARTIAL_CONTENT && existing_len > 0;
+            let (mut file, mut downloaded, total) = if resumed {
                 let parsed_total = response
                     .headers()
                     .get(reqwest::header::CONTENT_RANGE)
                     .and_then(|value| value.to_str().ok())
                     .and_then(|value| parse_content_range(value, existing_len));
                 let Some(total_len) = parsed_total else {
-                    let _ = fs::remove_file(pending);
+                    manager.remove_pending_if_current(job_id, pending);
                     last_err = "服务器返回的续传区间无效".into();
                     continue;
                 };
@@ -1413,7 +1709,7 @@ async fn download_installer_from_endpoints(
             } else {
                 let total_len = response.content_length();
                 if total_len.is_some_and(|size| size > MAX_INSTALLER_BYTES as u64) {
-                    let _ = fs::remove_file(pending);
+                    manager.remove_pending_if_current(job_id, pending);
                     last_err = "安装包大小异常".into();
                     break;
                 }
@@ -1439,33 +1735,42 @@ async fn download_installer_from_endpoints(
             let mut stream_complete = false;
 
             loop {
-                if cancel_flag.load(Ordering::Relaxed) {
+                if cancel_flag.is_cancelled() || !manager.is_current_job(job_id) {
                     drop(file);
-                    let _ = fs::remove_file(pending);
+                    manager.remove_pending_if_current(job_id, pending);
                     manager.set_cancelled(job_id);
                     return Ok(None);
                 }
-                let chunk = match response.chunk().await {
-                    Ok(Some(chunk)) => chunk,
-                    Ok(None) => {
-                        stream_complete = true;
-                        break;
+                let chunk = tokio::select! {
+                    biased;
+                    _ = cancel_flag.notified() => {
+                        drop(file);
+                        manager.remove_pending_if_current(job_id, pending);
+                        manager.set_cancelled(job_id);
+                        return Ok(None);
                     }
-                    Err(_) => {
-                        let _ = file.flush();
-                        last_err = "安装包下载中断，请重试".into();
-                        break;
+                    res = response.chunk() => match res {
+                        Ok(Some(chunk)) => chunk,
+                        Ok(None) => {
+                            stream_complete = true;
+                            break;
+                        }
+                        Err(_) => {
+                            let _ = file.flush();
+                            last_err = "安装包下载中断，请重试".into();
+                            break;
+                        }
                     }
                 };
                 downloaded = downloaded.saturating_add(chunk.len() as u64);
                 if downloaded > MAX_INSTALLER_BYTES as u64 {
                     drop(file);
-                    let _ = fs::remove_file(pending);
+                    manager.remove_pending_if_current(job_id, pending);
                     return Err("安装包大小异常".into());
                 }
                 if file.write_all(&chunk).is_err() {
                     drop(file);
-                    let _ = fs::remove_file(pending);
+                    manager.remove_pending_if_current(job_id, pending);
                     return Err("安装包写入失败，请检查磁盘空间".into());
                 }
 
@@ -1505,13 +1810,13 @@ async fn download_installer_from_endpoints(
             }
             if file.sync_all().is_err() {
                 drop(file);
-                let _ = fs::remove_file(pending);
+                manager.remove_pending_if_current(job_id, pending);
                 return Err("安装包保存失败".into());
             }
             drop(file);
 
-            if cancel_flag.load(Ordering::Relaxed) {
-                let _ = fs::remove_file(pending);
+            if cancel_flag.is_cancelled() || !manager.is_current_job(job_id) {
+                manager.remove_pending_if_current(job_id, pending);
                 manager.set_cancelled(job_id);
                 return Ok(None);
             }
@@ -1532,9 +1837,13 @@ async fn download_installer_from_endpoints(
             if actual_hash.eq_ignore_ascii_case(expected) {
                 return Ok(Some(downloaded));
             }
-            // Discard corrupted bytes before trying the next download source.
-            let _ = fs::remove_file(pending);
+            // Discard corrupted bytes; if this was a resumed partial file, retry the same
+            // endpoint cleanly from byte 0 before falling back to the next source.
+            manager.remove_pending_if_current(job_id, pending);
             last_err = "安装包 SHA-256 校验失败，请重新下载。".into();
+            if resumed && attempt < 2 {
+                continue;
+            }
             break;
         }
     }
@@ -1547,22 +1856,39 @@ async fn download_update_job(
     tag: String,
     version: [u64; 3],
     job_id: u64,
-    cancel_flag: Arc<AtomicBool>,
+    cancel_flag: Arc<CancelSignal>,
 ) -> Result<(), String> {
     let manager = app.state::<UpdateManager>();
-    if cancel_flag.load(Ordering::Relaxed) {
+    if cancel_flag.is_cancelled() || !manager.is_current_job(job_id) {
         manager.set_cancelled(job_id);
         return Ok(());
     }
 
-    let release = desktop_check_update(app.clone()).await?;
+    let release = tokio::select! {
+        biased;
+        _ = cancel_flag.notified() => {
+            manager.set_cancelled(job_id);
+            return Ok(());
+        }
+        res = check_update_inner(app.clone()) => res?,
+    };
     if release.tag.as_deref() != Some(tag.as_str()) {
         return Err("发布版本已变化，请重新检查更新。".into());
     }
     let filename = installer_name(version);
     let mirror_dataset = manager.mirror_dataset();
-    let endpoints = build_download_endpoints(mirror_dataset.as_deref());
-    let expected = signed_digest_from_endpoints(&endpoints, &tag, &filename, None).await?;
+    let prefer_mirror = manager.is_mirror_ready_for(&tag);
+    let endpoints = build_download_endpoints(mirror_dataset.as_deref(), prefer_mirror);
+    let expected = tokio::select! {
+        biased;
+        _ = cancel_flag.notified() => {
+            manager.set_cancelled(job_id);
+            return Ok(());
+        }
+        res = signed_digest_from_endpoints(&endpoints, &tag, &filename, None) => {
+            res.map_err(|err| err.message().to_string())?
+        }
+    };
     if release
         .sha256
         .as_deref()
@@ -1571,7 +1897,16 @@ async fn download_update_job(
         return Err("发布信息与签名校验清单不一致，已停止自动更新".into());
     }
 
-    if cancel_flag.load(Ordering::Relaxed) {
+    let _io_guard = tokio::select! {
+        biased;
+        _ = cancel_flag.notified() => {
+            manager.set_cancelled(job_id);
+            return Ok(());
+        }
+        guard = manager.download_lock.lock() => guard,
+    };
+
+    if cancel_flag.is_cancelled() || !manager.is_current_job(job_id) {
         manager.set_cancelled(job_id);
         return Ok(());
     }
@@ -1631,8 +1966,13 @@ async fn download_update_job(
         return Ok(());
     };
 
+    if cancel_flag.is_cancelled() || !manager.is_current_job(job_id) {
+        manager.set_cancelled(job_id);
+        return Ok(());
+    }
+
     if let Err(err) = rename_with_retry(&pending, &target_path) {
-        let _ = fs::remove_file(&pending);
+        manager.remove_pending_if_current(job_id, &pending);
         return Err(err);
     }
 
@@ -1647,8 +1987,7 @@ async fn download_update_job(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn desktop_check_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
+async fn check_update_inner(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
     let github_client = Client::builder()
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(12))
@@ -1670,7 +2009,7 @@ pub async fn desktop_check_update(app: tauri::AppHandle) -> Result<UpdateInfo, S
     }
     mirror_urls.push(("pages", PAGES_LATEST_URL.to_owned()));
 
-    let (info, discovered_dataset) = lookup_update_with_mirrors(
+    let result = lookup_update_with_mirrors(
         &meta_client,
         &github_client,
         app.package_info().version.to_string(),
@@ -1680,12 +2019,26 @@ pub async fn desktop_check_update(app: tauri::AppHandle) -> Result<UpdateInfo, S
         &API_PAUSE_UNTIL,
     )
     .await?;
-    manager.set_mirror_dataset(discovered_dataset);
-    Ok(info)
+    manager.set_mirror_dataset(result.dataset);
+    manager.set_mirror_ready(result.info.tag.as_deref(), result.mirror_ready);
+    Ok(result.info)
+}
+
+#[tauri::command]
+pub async fn desktop_check_update(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+) -> Result<UpdateInfo, String> {
+    ensure_update_window(&window)?;
+    check_update_inner(app).await
+}
+
+fn is_allowed_update_window(label: &str) -> bool {
+    matches!(label, "main" | crate::tray_panel::LABEL)
 }
 
 fn ensure_update_window(window: &tauri::WebviewWindow) -> Result<(), String> {
-    if matches!(window.label(), "main" | crate::tray_panel::LABEL) {
+    if is_allowed_update_window(window.label()) {
         Ok(())
     } else {
         Err("仅主窗口允许执行此操作".into())
@@ -1707,8 +2060,12 @@ pub fn desktop_open_website(window: tauri::WebviewWindow) -> Result<(), String> 
 }
 
 #[tauri::command]
-pub fn desktop_update_status(state: tauri::State<'_, UpdateManager>) -> UpdateProgress {
-    state.snapshot()
+pub fn desktop_update_status(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, UpdateManager>,
+) -> Result<UpdateProgress, String> {
+    ensure_update_window(&window)?;
+    Ok(state.snapshot())
 }
 
 #[tauri::command]
@@ -1745,9 +2102,9 @@ pub async fn desktop_start_update(
         }
 
         if let Some(prev) = guard.cancel.take() {
-            prev.store(true, Ordering::SeqCst);
+            prev.cancel();
         }
-        let flag = Arc::new(AtomicBool::new(false));
+        let flag = Arc::new(CancelSignal::new());
         guard.cancel = Some(flag.clone());
         guard.staged = None;
         guard.run_id = guard.run_id.saturating_add(1);
@@ -1785,7 +2142,7 @@ pub fn desktop_cancel_update(
     ensure_update_window(&window)?;
     if let Ok(mut guard) = state.state.lock() {
         if let Some(flag) = guard.cancel.take() {
-            flag.store(true, Ordering::SeqCst);
+            flag.cancel();
         }
         guard.run_id = guard.run_id.saturating_add(1);
         if matches!(
@@ -1854,7 +2211,7 @@ pub async fn desktop_install_update(
         return Err("安装包完整性校验失败，请重新下载。".into());
     }
 
-    let launch_result: Result<(), String> = (|| {
+    let launch_result: Result<(), String> = async {
         #[cfg(windows)]
         {
             let app_pid = std::process::id();
@@ -1901,7 +2258,7 @@ pub async fn desktop_install_update(
             let mut child = cmd
                 .spawn()
                 .map_err(|_| "无法启动安装程序，请尝试打开所在目录手动安装")?;
-            std::thread::sleep(Duration::from_millis(250));
+            tokio::time::sleep(Duration::from_millis(250)).await;
             if let Ok(Some(_)) = child.try_wait() {
                 return Err(
                     "自动安装脚本未能启动，请点击「打开安装包目录」手动运行安装程序".into(),
@@ -1921,7 +2278,8 @@ pub async fn desktop_install_update(
             tauri_plugin_opener::reveal_item_in_dir(&staged.path)
                 .map_err(|_| "安装包已就绪，请手动运行安装程序".into())
         }
-    })();
+    }
+    .await;
 
     if let Err(err) = launch_result {
         if let Ok(mut guard) = manager.state.lock() {
@@ -2181,17 +2539,17 @@ e656ca0ee70ba2a9394d4b06ee39fdc7e887a9e72e3b7b6913d74f112c38b109\n";
             let mut guard = manager.state.lock().unwrap();
             guard.run_id = 2;
         }
-        let cancel = AtomicBool::new(false);
+        let cancel = CancelSignal::new();
         let staged = StagedInstaller {
             tag: "v0.2.19".into(),
             path: PathBuf::from("a.exe"),
             sha256: "a".repeat(64),
         };
         assert!(!manager.finish_ready(1, &cancel, staged.clone(), 100));
-        cancel.store(true, Ordering::Relaxed);
+        cancel.cancel();
         assert!(!manager.finish_ready(2, &cancel, staged.clone(), 100));
-        cancel.store(false, Ordering::Relaxed);
-        assert!(manager.finish_ready(2, &cancel, staged, 100));
+        let fresh = CancelSignal::new();
+        assert!(manager.finish_ready(2, &fresh, staged, 100));
         assert_eq!(manager.snapshot().phase, "ready");
     }
 
@@ -2448,7 +2806,7 @@ e656ca0ee70ba2a9394d4b06ee39fdc7e887a9e72e3b7b6913d74f112c38b109\n";
             let mut guard = manager.state.lock().unwrap();
             guard.run_id = 1;
         }
-        let cancel = AtomicBool::new(false);
+        let cancel = CancelSignal::new();
         let client = Client::builder()
             .timeout(Duration::from_secs(3))
             .no_proxy()
@@ -2485,6 +2843,211 @@ e656ca0ee70ba2a9394d4b06ee39fdc7e887a9e72e3b7b6913d74f112c38b109\n";
     }
 
     #[tokio::test]
+    async fn corrupted_part_resume_retries_from_byte_zero_on_last_endpoint() {
+        let full_payload = b"valid-installer-bytes!";
+        let expected = format!("{:x}", Sha256::digest(full_payload));
+
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let payload_copy = full_payload.to_vec();
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            for req_idx in 0..2 {
+                let (mut stream, _) = socket.accept().await.unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut headers = String::new();
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap() > 0 && line != "\r\n" {
+                    headers.push_str(&line);
+                    line.clear();
+                }
+                if req_idx == 0 {
+                    assert!(
+                        headers.to_ascii_lowercase().contains("range: bytes=6-"),
+                        "attempt 0 should resume from existing corrupted prefix: {headers}"
+                    );
+                    let tail = &payload_copy[6..];
+                    let reply = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 6-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload_copy.len() - 1,
+                        payload_copy.len(),
+                        tail.len()
+                    );
+                    stream.write_all(reply.as_bytes()).await.unwrap();
+                    stream.write_all(tail).await.unwrap();
+                } else {
+                    assert!(
+                        !headers.to_ascii_lowercase().contains("range:"),
+                        "attempt 1 should retry cleanly from byte 0 without Range: {headers}"
+                    );
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload_copy.len()
+                    );
+                    stream.write_all(reply.as_bytes()).await.unwrap();
+                    stream.write_all(&payload_copy).await.unwrap();
+                }
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("pr-corrupt-resume-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let pending = dir.join("installer.part");
+        fs::write(&pending, b"XXXXXX").unwrap();
+
+        let manager = UpdateManager::default();
+        {
+            let mut guard = manager.state.lock().unwrap();
+            guard.run_id = 1;
+        }
+        let cancel = CancelSignal::new();
+        let client = Client::builder()
+            .timeout(Duration::from_secs(5))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let endpoints = vec![DownloadEndpoint {
+            channel: DownloadChannel::GitHub,
+            base_url: format!("http://{addr}"),
+        }];
+
+        let size = download_installer_from_endpoints(
+            &manager,
+            &endpoints,
+            "v0.2.54",
+            "setup.exe",
+            &expected,
+            &pending,
+            1,
+            &cancel,
+            Some(&client),
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+        assert_eq!(size, Some(full_payload.len() as u64));
+        assert_eq!(fs::read(&pending).unwrap(), full_payload);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn range_not_satisfiable_accepts_already_complete_valid_part_file() {
+        use crate::services::tests::serve;
+        let full_payload = b"complete-valid-installer";
+        let expected = format!("{:x}", Sha256::digest(full_payload));
+        let server = serve(
+            "GET /v0.2.54/setup.exe",
+            "416 Range Not Satisfiable",
+            "Content-Range: bytes */24\r\n",
+            "",
+        )
+        .await;
+
+        let dir = std::env::temp_dir().join(format!("pr-416-complete-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let pending = dir.join("installer.part");
+        fs::write(&pending, full_payload).unwrap();
+
+        let manager = UpdateManager::default();
+        {
+            let mut guard = manager.state.lock().unwrap();
+            guard.run_id = 1;
+        }
+        let cancel = CancelSignal::new();
+        let client = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let endpoints = vec![DownloadEndpoint {
+            channel: DownloadChannel::GitHub,
+            base_url: server,
+        }];
+
+        let size = download_installer_from_endpoints(
+            &manager,
+            &endpoints,
+            "v0.2.54",
+            "setup.exe",
+            &expected,
+            &pending,
+            1,
+            &cancel,
+            Some(&client),
+        )
+        .await
+        .unwrap();
+        assert_eq!(size, Some(full_payload.len() as u64));
+        assert_eq!(fs::read(&pending).unwrap(), full_payload);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn cancel_interrupts_inflight_download_and_stale_job_preserves_new_part_file() {
+        let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = stalled.local_addr().unwrap();
+        let _hold = tokio::spawn(async move {
+            let (_stream, _) = stalled.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+
+        let dir = std::env::temp_dir().join(format!("pr-cancel-race-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let pending = dir.join("installer.part");
+        fs::write(&pending, b"new-job-bytes").unwrap();
+
+        let manager = Arc::new(UpdateManager::default());
+        {
+            let mut guard = manager.state.lock().unwrap();
+            guard.run_id = 1;
+        }
+        let cancel = Arc::new(CancelSignal::new());
+        let client = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let endpoints = vec![DownloadEndpoint {
+            channel: DownloadChannel::GitHub,
+            base_url: format!("http://{addr}"),
+        }];
+
+        let cancel_trigger = cancel.clone();
+        let mgr_trigger = manager.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            {
+                let mut guard = mgr_trigger.state.lock().unwrap();
+                guard.run_id = 2; // Superseded by a retry job.
+            }
+            cancel_trigger.cancel();
+        });
+
+        let started = Instant::now();
+        let res = download_installer_from_endpoints(
+            &manager,
+            &endpoints,
+            "v0.2.54",
+            "setup.exe",
+            &"a".repeat(64),
+            &pending,
+            1,
+            &cancel,
+            Some(&client),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancel should wake immediately instead of waiting for HTTP timeout"
+        );
+        // Stale job #1 MUST NOT delete the `.part` file now owned by job #2.
+        assert_eq!(fs::read(&pending).unwrap(), b"new-job-bytes");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn lookup_update_with_mirrors_succeeds_when_github_is_unreachable() {
         use crate::services::tests::serve;
         let payload = serde_json::json!({
@@ -2492,7 +3055,8 @@ e656ca0ee70ba2a9394d4b06ee39fdc7e887a9e72e3b7b6913d74f112c38b109\n";
             "installer_name": "PersonaRadar-0.2.53-Windows-x64-Setup.exe",
             "sha256": "b".repeat(64),
             "notes": "Mirror release notes",
-            "mirror_dataset": "Favio2046/PersonaRadar-Releases"
+            "mirror_dataset": "Favio2046/PersonaRadar-Releases",
+            "mirror_ready": true
         })
         .to_string();
         let mirror = serve("GET /latest.json", "200 OK", "", &payload).await;
@@ -2503,7 +3067,7 @@ e656ca0ee70ba2a9394d4b06ee39fdc7e887a9e72e3b7b6913d74f112c38b109\n";
             .build()
             .unwrap();
         let pause = AtomicU64::new(0);
-        let (info, dataset) = lookup_update_with_mirrors(
+        let result = lookup_update_with_mirrors(
             &client,
             &client,
             "0.2.52".into(),
@@ -2514,9 +3078,132 @@ e656ca0ee70ba2a9394d4b06ee39fdc7e887a9e72e3b7b6913d74f112c38b109\n";
         )
         .await
         .unwrap();
-        assert_eq!(info.status, "available");
-        assert_eq!(info.latest_version.as_deref(), Some("0.2.53"));
-        assert_eq!(info.source, Some("modelscope"));
-        assert_eq!(dataset.as_deref(), Some("Favio2046/PersonaRadar-Releases"));
+        assert_eq!(result.info.status, "available");
+        assert_eq!(result.info.latest_version.as_deref(), Some("0.2.53"));
+        assert_eq!(result.info.source, Some("modelscope"));
+        assert_eq!(
+            result.dataset.as_deref(),
+            Some("Favio2046/PersonaRadar-Releases")
+        );
+        assert_eq!(result.mirror_ready, Some(true));
+    }
+
+    #[tokio::test]
+    async fn stale_modelscope_200_does_not_hide_newer_pages_and_propagates_mirror_ready_false() {
+        use crate::services::tests::serve;
+        let stale_ms_payload = serde_json::json!({
+            "tag": "v0.2.52",
+            "installer_name": "PersonaRadar-0.2.52-Windows-x64-Setup.exe",
+            "sha256": "a".repeat(64),
+            "notes": "Stale ModelScope release",
+            "mirror_dataset": "Favio2046/PersonaRadar-Releases",
+            "mirror_ready": true
+        })
+        .to_string();
+        let newer_pages_payload = serde_json::json!({
+            "tag": "v0.2.54",
+            "installer_name": "PersonaRadar-0.2.54-Windows-x64-Setup.exe",
+            "sha256": "b".repeat(64),
+            "notes": "Fresh Pages release before mirror sync",
+            "mirror_dataset": "Favio2046/PersonaRadar-Releases",
+            "mirror_ready": false
+        })
+        .to_string();
+
+        let ms = serve("GET /ms/latest.json", "200 OK", "", &stale_ms_payload).await;
+        let pages = serve("GET /pages/latest.json", "200 OK", "", &newer_pages_payload).await;
+        let client = Client::builder()
+            .timeout(Duration::from_secs(2))
+            .no_proxy()
+            .build()
+            .unwrap();
+
+        let result = lookup_fast_mirrors(
+            &client,
+            "0.2.52".into(),
+            &[
+                ("modelscope", format!("{ms}/ms/latest.json")),
+                ("pages", format!("{pages}/pages/latest.json")),
+            ],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.info.status, "available");
+        assert_eq!(result.info.latest_version.as_deref(), Some("0.2.54"));
+        assert_eq!(result.info.source, Some("pages"));
+        assert_eq!(result.mirror_ready, Some(false));
+
+        let manager = UpdateManager::default();
+        manager.set_mirror_dataset(result.dataset);
+        manager.set_mirror_ready(result.info.tag.as_deref(), result.mirror_ready);
+        assert!(!manager.is_mirror_ready_for("v0.2.54"));
+        assert!(manager.is_mirror_ready_for("v0.2.55"));
+
+        let deprioritized = build_download_endpoints(
+            manager.mirror_dataset().as_deref(),
+            manager.is_mirror_ready_for("v0.2.54"),
+        );
+        assert_eq!(deprioritized[0].channel, DownloadChannel::GitHub);
+        let preferred = build_download_endpoints(manager.mirror_dataset().as_deref(), true);
+        assert_eq!(preferred[0].channel, DownloadChannel::ModelScope);
+    }
+
+    #[tokio::test]
+    async fn check_public_release_propagates_network_error_instead_of_installer_missing() {
+        use crate::services::tests::serve;
+        let location = "Location: https://github.com/Favio8/personaradar/releases/tag/v0.2.54\r\n";
+        let page_net = serve("GET /release", "302 Found", location, "").await;
+        let page_404 = serve("GET /release", "302 Found", location, "").await;
+        let not_found = serve("GET /v0.2.54/SHA256SUMS.txt", "404 Not Found", "", "").await;
+
+        let client = Client::builder()
+            .timeout(Duration::from_secs(2))
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+
+        // Connection refused / unreachable digest host is a Network error -> must return Err, not installer_missing.
+        let net_endpoints = vec![DownloadEndpoint {
+            channel: DownloadChannel::GitHub,
+            base_url: "http://127.0.0.1:1".into(),
+        }];
+        let err = check_public_release_with_endpoints(
+            &client,
+            "0.2.53".into(),
+            false,
+            &format!("{page_net}/release"),
+            &net_endpoints,
+            Some(&client),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("超时或网络中断"), "unexpected error: {err}");
+
+        // Genuine 404 NotFound -> still reports installer_missing.
+        let missing_endpoints = vec![DownloadEndpoint {
+            channel: DownloadChannel::GitHub,
+            base_url: not_found,
+        }];
+        let info = check_public_release_with_endpoints(
+            &client,
+            "0.2.53".into(),
+            false,
+            &format!("{page_404}/release"),
+            &missing_endpoints,
+            Some(&client),
+        )
+        .await
+        .unwrap();
+        assert_eq!(info.status, "installer_missing");
+    }
+
+    #[test]
+    fn update_window_guard_only_allows_main_and_tray_panel() {
+        assert!(is_allowed_update_window("main"));
+        assert!(is_allowed_update_window(crate::tray_panel::LABEL));
+        assert!(!is_allowed_update_window("delivery-popup"));
+        assert!(!is_allowed_update_window("evil"));
     }
 }

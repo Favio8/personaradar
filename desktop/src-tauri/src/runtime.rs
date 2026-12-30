@@ -294,9 +294,19 @@ pub async fn desktop_startup_preview(window: tauri::WebviewWindow) -> Option<Sta
     .flatten()
 }
 
+fn is_allowed_runtime_window(label: &str) -> bool {
+    matches!(label, "main" | crate::tray_panel::LABEL)
+}
+
 #[tauri::command]
-pub fn desktop_runtime(runtime: tauri::State<'_, Runtime>) -> Value {
-    runtime.status()
+pub fn desktop_runtime(
+    window: tauri::WebviewWindow,
+    runtime: tauri::State<'_, Runtime>,
+) -> Result<Value, String> {
+    if !is_allowed_runtime_window(window.label()) {
+        return Err("仅主窗口允许执行此操作".into());
+    }
+    Ok(runtime.status())
 }
 
 #[tauri::command]
@@ -375,5 +385,13 @@ mod tests {
         let content = fs::read_to_string(dir.join("logs/launcher.log")).unwrap();
         assert!(content.contains("test startup error"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runtime_window_guard_only_allows_main_and_tray_panel() {
+        assert!(is_allowed_runtime_window("main"));
+        assert!(is_allowed_runtime_window(crate::tray_panel::LABEL));
+        assert!(!is_allowed_runtime_window("delivery-popup"));
+        assert!(!is_allowed_runtime_window("unknown"));
     }
 }

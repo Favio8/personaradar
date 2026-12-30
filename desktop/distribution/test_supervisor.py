@@ -1560,3 +1560,128 @@ def test_supervisor_feishu_on_demand_lifecycle_and_core_readiness_isolation(tmp_
     sup_src = Path(__file__).with_name("supervisor.py").read_text(encoding="utf-8")
     assert 'elif role == "feishu":' in sup_src
     assert '"feishu",' in sup_src
+
+
+def test_start_bundled_ollama_prefers_previous_port_then_falls_back(tmp_path: Path) -> None:
+    seen_ports: list[int] = []
+
+    class _Proc:
+        def __init__(self, code: int | None) -> None:
+            self.returncode = code
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def terminate(self) -> None:
+            self.returncode = 1
+
+        def wait(self, timeout: float | None = None) -> int:
+            return self.returncode or 0
+
+    def spawn_ok(name, args, *, extra=None, private=False):
+        port = int(extra["OLLAMA_HOST"].rsplit(":", 1)[1])
+        seen_ports.append(port)
+        return _Proc(None)
+
+    used_ports: set[int] = set()
+    port, proc = supervisor.start_bundled_ollama(
+        spawn_ok,
+        lambda _p: True,
+        lambda: False,
+        tmp_path / "models",
+        used_ports,
+        attempts=3,
+        limit=5,
+        preferred_port=49152,
+    )
+    assert port == 49152
+    assert seen_ports == [49152]
+    assert proc is not None and 49152 in used_ports
+
+    # When preferred_port fails to bind, retries on a fresh port.
+    fallback_ports: list[int] = []
+
+    def spawn_fail_first(name, args, *, extra=None, private=False):
+        p = int(extra["OLLAMA_HOST"].rsplit(":", 1)[1])
+        fallback_ports.append(p)
+        return _Proc(1 if p == 49152 else None)
+
+    used_ports.discard(49152)
+    port2, proc2 = supervisor.start_bundled_ollama(
+        spawn_fail_first,
+        lambda p: p == fallback_ports[-1],
+        lambda: False,
+        tmp_path / "models",
+        used_ports,
+        attempts=3,
+        limit=5,
+        preferred_port=49152,
+    )
+    assert fallback_ports[0] == 49152
+    assert len(fallback_ports) == 2
+    assert port2 != 49152
+    assert proc2 is not None and port2 in used_ports
+
+
+def test_reconcile_feishu_preserves_running_worker_on_transient_permission_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings_dir = tmp_path / "workspace_settings"
+    settings_dir.mkdir()
+    feishu_json = settings_dir / "feishu.json"
+    feishu_json.write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(supervisor.time, "sleep", lambda _s: None)
+    original_read_text = Path.read_text
+
+    def fail_feishu_read(self: Path, *args, **kwargs):
+        if self == feishu_json:
+            raise PermissionError(13, "Sharing violation")
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_feishu_read)
+    assert (
+        supervisor.desired_feishu_signature(settings_dir)
+        is supervisor.FEISHU_SIGNATURE_UNREADABLE
+    )
+
+    class _AliveProc:
+        returncode = None
+        stopped = False
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            self.stopped = True
+
+    proc = _AliveProc()
+    handles = {"feishu": proc}
+    services = {"feishu": "ready"}
+    sig = ("cli_demo", "hash", "feishu")
+    next_sig = supervisor.reconcile_feishu_service(
+        settings_dir,
+        handles=handles,
+        services=services,
+        service_markers={},
+        service_deadlines={},
+        restart_tracker=supervisor.ServiceRestartTracker(),
+        active_sig=sig,
+        start_background=lambda _r: (_ for _ in ()).throw(AssertionError("should not restart")),
+        now=100.0,
+        stopping=lambda: False,
+    )
+    assert next_sig == sig
+    assert proc.stopped is False
+    assert handles.get("feishu") is proc
+    assert services["feishu"] == "ready"
+
+
+def test_supervisor_source_enforces_pg_env_scrubbing_sslmode_and_feishu_hb_cleanup() -> None:
+    sup_src = Path(__file__).with_name("supervisor.py").read_text(encoding="utf-8")
+    assert 'if key.upper().startswith("PG"):' in sup_src
+    assert 'sslmode="disable"' in sup_src
+    assert "?sslmode=disable" in sup_src
+    assert "FEISHU_HEARTBEAT_KEY" in sup_src
+    assert "RUNTIME_MODEL_HOST_FILE" in sup_src
+    assert "PERSONARADAR_MODEL_HOST_FILE" in sup_src

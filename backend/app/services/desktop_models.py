@@ -19,7 +19,9 @@ _progress: dict[str, Any] = {"phase": "idle"}
 
 
 def _host() -> str:
-    return os.environ["PERSONARADAR_MODEL_HOST"]
+    from app.core.workspace_settings import resolve_bundled_model_host
+
+    return resolve_bundled_model_host() or os.environ["PERSONARADAR_MODEL_HOST"]
 
 
 def installed() -> set[str]:

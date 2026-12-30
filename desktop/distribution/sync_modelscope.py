@@ -21,7 +21,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -94,7 +94,8 @@ def parse_manifest_digest(manifest_text: str, filename: str) -> str:
             matches.append(digest.lower())
     if len(matches) != 1:
         raise ValueError(
-            f"Expected exactly 1 checksum entry for {filename} in SHA256SUMS.txt, found {len(matches)}"
+            f"Expected exactly 1 checksum entry for {filename} in SHA256SUMS.txt, "
+            f"found {len(matches)}"
         )
     return matches[0]
 
@@ -179,7 +180,7 @@ def build_release_metadata(
     version = valid_tag.removeprefix("v")
     filename = installer_filename(valid_tag)
     trimmed_notes = (notes or "").strip()[:MAX_NOTES_CHARS]
-    timestamp = (published_at or "").strip() or datetime.now(timezone.utc).strftime(
+    timestamp = (published_at or "").strip() or datetime.now(UTC).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
     )
     payload: dict[str, Any] = {
@@ -223,7 +224,8 @@ def build_dataset_readme(metadata: dict[str, Any]) -> str:
     mirror_url = metadata.get("mirror_download_url") or metadata["github_download_url"]
     return (
         f"# PersonaRadar Windows 官方安装包国内加速镜像\n\n"
-        f"本仓库由 [{REPO_OWNER}/{REPO_NAME}]({GITHUB_REPO_URL}) 的 GitHub Actions 发布流水线自动同步，"
+        f"本仓库由 [{REPO_OWNER}/{REPO_NAME}]({GITHUB_REPO_URL}) 的 "
+        f"GitHub Actions 发布流水线自动同步，"
         f"用于为中国大陆用户提供高速稳定的 Windows x64 安装包下载与桌面端应用内更新加速。\n\n"
         f"- **官方网站**：{WEBSITE_URL}\n"
         f"- **GitHub Releases**：{metadata['github_release_url']}\n"
@@ -246,26 +248,63 @@ def probe_modelscope_release_ready(
     tag: str,
     timeout: float = 10.0,
 ) -> bool:
-    """Return True only when both the installer and signature exist on ModelScope."""
+    """Return True only when manifest, valid signature, and installer exist on ModelScope."""
     valid_dataset = validate_dataset_id(dataset_id)
     valid_tag = validate_tag(tag)
     filename = installer_filename(valid_tag)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    for rel in (f"releases/{valid_tag}/SHA256SUMS.txt.sig", f"releases/{valid_tag}/{filename}"):
+
+    def _fetch_bounded(rel: str, max_bytes: int) -> bytes | None:
         url = modelscope_resolve_url(valid_dataset, rel)
         req = urllib.request.Request(
             url,
             method="GET",
-            headers={"User-Agent": "PersonaRadar-Release-Probe/1.0", "Range": "bytes=0-0"},
+            headers={"User-Agent": "PersonaRadar-Release-Probe/1.0"},
         )
         try:
             with opener.open(req, timeout=timeout) as resp:
                 if resp.status not in (200, 206):
-                    return False
-        except urllib.error.HTTPError:
-            return False
-        except Exception:
-            return False
+                    return None
+                data = resp.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    return None
+                return data
+        except (urllib.error.HTTPError, Exception):
+            return None
+
+    sig_bytes = _fetch_bounded(f"releases/{valid_tag}/SHA256SUMS.txt.sig", 1024)
+    if sig_bytes is None:
+        return False
+    try:
+        sig_text = sig_bytes.decode("ascii").strip()
+    except UnicodeDecodeError:
+        return False
+    if not HEX128_RE.fullmatch(sig_text):
+        return False
+
+    manifest_bytes = _fetch_bounded(f"releases/{valid_tag}/SHA256SUMS.txt", 16 * 1024)
+    if manifest_bytes is None:
+        return False
+    try:
+        parse_manifest_digest(manifest_bytes.decode("utf-8"), filename)
+    except (UnicodeDecodeError, ValueError):
+        return False
+
+    installer_url = modelscope_resolve_url(valid_dataset, f"releases/{valid_tag}/{filename}")
+    installer_req = urllib.request.Request(
+        installer_url,
+        method="GET",
+        headers={"User-Agent": "PersonaRadar-Release-Probe/1.0", "Range": "bytes=0-0"},
+    )
+    try:
+        with opener.open(installer_req, timeout=timeout) as resp:
+            if resp.status not in (200, 206):
+                return False
+            content_type = (resp.headers.get("Content-Type") or "").lower()
+            if "text/html" in content_type:
+                return False
+    except (urllib.error.HTTPError, Exception):
+        return False
     return True
 
 
@@ -360,7 +399,11 @@ def sync_to_modelscope(
         # Upload release-scoped artifacts first so latest.json never points to missing files.
         release_uploads = [
             (installer_path, f"releases/{valid_tag}/{filename}", f"Mirror {valid_tag} installer"),
-            (manifest_path, f"releases/{valid_tag}/SHA256SUMS.txt", f"Mirror {valid_tag} checksums"),
+            (
+                manifest_path,
+                f"releases/{valid_tag}/SHA256SUMS.txt",
+                f"Mirror {valid_tag} checksums",
+            ),
             (
                 signature_path,
                 f"releases/{valid_tag}/SHA256SUMS.txt.sig",
@@ -472,7 +515,10 @@ def export_pages_metadata(
         sha256 = parse_manifest_digest(manifest_bytes.decode("utf-8"), filename)
 
     asset_digest = str(installer_asset.get("digest") or "")
-    if asset_digest.startswith("sha256:") and asset_digest.removeprefix("sha256:").lower() != sha256:
+    if (
+        asset_digest.startswith("sha256:")
+        and asset_digest.removeprefix("sha256:").lower() != sha256
+    ):
         raise RuntimeError(
             f"GitHub asset digest {asset_digest} disagrees with signed manifest {sha256}"
         )
@@ -568,7 +614,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if not (args.tag and args.installer and args.manifest and args.signature):
-        parser.error("Provide --tag, --installer, --manifest, and --signature (or --from-github-release).")
+        parser.error(
+            "Provide --tag, --installer, --manifest, and --signature (or --from-github-release)."
+        )
     notes = args.notes_file.read_text(encoding="utf-8") if args.notes_file else ""
     sync_to_modelscope(
         dataset_id=args.dataset,

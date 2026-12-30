@@ -8,6 +8,15 @@ on:
         required: false
         default: "latest"
         type: string
+      update_latest:
+        description: "Update root latest.json ('auto' updates only when tag is 'latest' or matches current GitHub latest)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - "true"
+          - "false"
 
 permissions:
   contents: read
@@ -26,7 +35,11 @@ jobs:
           python-version: "3.11"
 
       - name: Install pinned mirror dependencies
-        run: python -m pip install --disable-pip-version-check --quiet "cryptography==50.0.1" "modelscope==1.40.3"
+        run: |
+          python -m pip install --disable-pip-version-check --quiet \
+            --require-hashes --only-binary=:all: \
+            -r desktop/distribution/requirements-signing.txt
+          python -m pip install --disable-pip-version-check --quiet "modelscope==1.40.3"
 
       - name: Verify Ed25519 signature and upload release assets to ModelScope
         env:
@@ -34,6 +47,7 @@ jobs:
           MODELSCOPE_TOKEN: ${{ secrets.MODELSCOPE_TOKEN }}
           MODELSCOPE_DATASET_ID: ${{ vars.MODELSCOPE_DATASET_ID }}
           INPUT_TAG: ${{ inputs.tag }}
+          INPUT_UPDATE_LATEST: ${{ inputs.update_latest }}
         run: |
           if [ -z "${MODELSCOPE_DATASET_ID}" ]; then
             echo "Set repository variable MODELSCOPE_DATASET_ID first." >&2
@@ -44,6 +58,18 @@ jobs:
             exit 1
           fi
           TAG="${INPUT_TAG:-latest}"
+          UPDATE_LATEST="${INPUT_UPDATE_LATEST:-auto}"
+          EXTRA_ARGS=()
+          if [ "${UPDATE_LATEST}" = "false" ]; then
+            EXTRA_ARGS+=(--no-update-latest)
+          elif [ "${UPDATE_LATEST}" != "true" ] && [ "${TAG}" != "latest" ]; then
+            LATEST_TAG="$(gh release view --repo Favio8/personaradar --json tagName --jq .tagName)"
+            if [ "${TAG}" != "${LATEST_TAG}" ]; then
+              echo "Backfilling ${TAG} while GitHub latest is ${LATEST_TAG}; passing --no-update-latest."
+              EXTRA_ARGS+=(--no-update-latest)
+            fi
+          fi
           python -X utf8 desktop/distribution/sync_modelscope.py \
             --dataset "${MODELSCOPE_DATASET_ID}" \
-            --from-github-release "${TAG}"
+            --from-github-release "${TAG}" \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}

@@ -59,6 +59,17 @@ VIAddVersionKey "LegalCopyright" "PersonaRadar contributors"
   ${EndIf}
 !macroend
 
+!macro RestoreStandaloneTag dir
+  ${If} ${FileExists} "${dir}\*.*"
+    ClearErrors
+    FileOpen $9 "${dir}\standalone-v1.tag" w
+    ${IfNot} ${Errors}
+      FileWrite $9 "${APPID}"
+      FileClose $9
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro RemoveDirRetry dir
   StrCpy $1 0
   ${Do}
@@ -68,21 +79,44 @@ VIAddVersionKey "LegalCopyright" "PersonaRadar contributors"
     ${EndIf}
     IntOp $1 $1 + 1
     ${If} $1 > 20
+      !insertmacro RestoreStandaloneTag "${dir}"
       Goto failed
     ${EndIf}
     Sleep 500
   ${Loop}
 !macroend
 
+!macro UnRemoveDirRetry dir
+  ${If} ${FileExists} "${dir}\standalone-v1.tag"
+    StrCpy $1 0
+    ${Do}
+      RMDir /r "${dir}"
+      ${IfNot} ${FileExists} "${dir}\*.*"
+        ${ExitDo}
+      ${EndIf}
+      IntOp $1 $1 + 1
+      ${If} $1 > 20
+        !insertmacro RestoreStandaloneTag "${dir}"
+        ${ExitDo}
+      ${EndIf}
+      Sleep 500
+    ${Loop}
+  ${EndIf}
+!macroend
+
 !macro CheckClosed
   check_window:
   StrCpy $1 0
   ${Do}
-    System::Call 'kernel32::OpenMutexW(i 0x100000,i 0,w "cn.personaradar.standalone-sim")p.r0'
+    System::Call 'kernel32::OpenMutexW(i 0x100000,i 0,w "cn.personaradar.standalone-sim")p.r0 ?e'
+    Pop $2
     ${If} $0 == 0
+    ${AndIf} $2 != 5
       ${ExitDo}
     ${EndIf}
-    System::Call 'kernel32::CloseHandle(p r0)'
+    ${If} $0 != 0
+      System::Call 'kernel32::CloseHandle(p r0)'
+    ${EndIf}
     IntOp $1 $1 + 1
     ${If} $1 > 50
       IfSilent busy
@@ -97,11 +131,15 @@ VIAddVersionKey "LegalCopyright" "PersonaRadar contributors"
   ; up to about a minute after the window closes. Wait for it before touching app\.
   StrCpy $1 0
   ${Do}
-    System::Call 'kernel32::OpenMutexW(i 0x100000,i 0,w "cn.personaradar.standalone-supervisor")p.r0'
+    System::Call 'kernel32::OpenMutexW(i 0x100000,i 0,w "cn.personaradar.standalone-supervisor")p.r0 ?e'
+    Pop $2
     ${If} $0 == 0
+    ${AndIf} $2 != 5
       ${ExitDo}
     ${EndIf}
-    System::Call 'kernel32::CloseHandle(p r0)'
+    ${If} $0 != 0
+      System::Call 'kernel32::CloseHandle(p r0)'
+    ${EndIf}
     IntOp $1 $1 + 1
     ${If} $1 > 400
       IfSilent busy_service
@@ -273,8 +311,10 @@ Section "工作台"
   IfFileExists "$INSTDIR\app\standalone-v1.tag" drop_staged 0
   IfFileExists "$INSTDIR\app.previous\standalone-v1.tag" keep_staged drop_staged
   drop_staged:
-  IfFileExists "$INSTDIR\app.new\standalone-v1.tag" 0 +2
-  RMDir /r "$INSTDIR\app.new"
+  ${If} ${FileExists} "$INSTDIR\app.new\standalone-v1.tag"
+    RMDir /r "$INSTDIR\app.new"
+    !insertmacro RestoreStandaloneTag "$INSTDIR\app.new"
+  ${EndIf}
   keep_staged:
   MessageBox MB_ICONSTOP "安装未完成。请确认磁盘空间充足、工作台已退出，然后重试。" /SD IDOK
   SetErrorLevel 4
@@ -291,12 +331,14 @@ Section "Uninstall"
   ReadRegStr $0 HKCU "${REGKEY}" "InstallLocation"
   StrCmp $0 "$INSTDIR" +2
   Abort
-  IfFileExists "$INSTDIR\app\standalone-v1.tag" 0 +2
-  RMDir /r "$INSTDIR\app"
-  IfFileExists "$INSTDIR\app.previous\standalone-v1.tag" 0 +2
-  RMDir /r "$INSTDIR\app.previous"
-  IfFileExists "$INSTDIR\app.new\standalone-v1.tag" 0 +2
-  RMDir /r "$INSTDIR\app.new"
+  !insertmacro UnRemoveDirRetry "$INSTDIR\app"
+  !insertmacro UnRemoveDirRetry "$INSTDIR\app.previous"
+  !insertmacro UnRemoveDirRetry "$INSTDIR\app.new"
+  ${If} ${FileExists} "$INSTDIR\app\*.*"
+    MessageBox MB_ICONSTOP "部分程序文件仍被占用，卸载未完成。请关闭 PersonaRadar 后重试卸载。" /SD IDOK
+    SetErrorLevel 32
+    Abort
+  ${EndIf}
   Delete "$DESKTOP\PersonaRadar.lnk"
   Delete "$SMPROGRAMS\PersonaRadar.lnk"
   Delete "$DESKTOP\PersonaRadar 独立版.lnk"
