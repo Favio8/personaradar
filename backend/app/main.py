@@ -4,12 +4,12 @@ from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
-from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
 from app.api.router import build_api_router
+from app.api.security import is_trusted_proxy_request
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.core.timezone import BeijingJSONResponse
@@ -31,6 +31,7 @@ _DEV_ORIGINS: tuple[str, ...] = (
     "http://127.0.0.1:5173",
 )
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def _single_user_allowed_origins(settings: Settings) -> list[str]:
@@ -38,6 +39,74 @@ def _single_user_allowed_origins(settings: Settings) -> list[str]:
     if settings.app_env == "development" and not settings.desktop_managed:
         origins.extend(_DEV_ORIGINS)
     return origins
+
+
+def _single_user_allowed_hosts(settings: Settings) -> frozenset[str]:
+    hosts: set[str] = set(_LOOPBACK_HOSTS)
+    if settings.app_env == "test":
+        hosts.add("testserver")
+    if settings.admin_frontend_url:
+        try:
+            parsed = urlsplit(settings.admin_frontend_url.strip())
+            if parsed.hostname:
+                hosts.add(parsed.hostname.rstrip(".").lower())
+        except ValueError:
+            pass
+    for entry in (settings.single_user_allowed_hosts or "").split(","):
+        token = entry.strip()
+        if not token:
+            continue
+        if "://" in token:
+            try:
+                parsed = urlsplit(token)
+                token = parsed.hostname or ""
+            except ValueError:
+                continue
+        else:
+            if token.startswith("[") and "]" in token:
+                token = token[1 : token.index("]")]
+            elif token.count(":") == 1:
+                token = token.split(":", 1)[0]
+        normalized = token.rstrip(".").lower()
+        if normalized:
+            hosts.add(normalized)
+    return frozenset(hosts)
+
+
+def _request_host_name(request: Request) -> str | None:
+    raw_host = (request.headers.get("host") or "").strip()
+    if not raw_host:
+        return None
+    try:
+        parsed = urlsplit(f"http://{raw_host}")
+    except ValueError:
+        return None
+    if parsed.username is not None or parsed.password is not None or not parsed.hostname:
+        return None
+    return parsed.hostname.rstrip(".").lower()
+
+
+def _is_allowed_single_user_host(
+    request: Request, allowed_hosts: frozenset[str]
+) -> bool:
+    hostname = _request_host_name(request)
+    if hostname is None:
+        return False
+    if hostname in allowed_hosts:
+        return True
+    # Allow Starlette's in-process ASGI TestClient ("testclient" is never a TCP IP).
+    return bool(
+        hostname == "testserver" and request.client and request.client.host == "testclient"
+    )
+
+
+def _effective_request_scheme(request: Request, settings: Settings) -> str:
+    if is_trusted_proxy_request(request, settings):
+        raw_proto = request.headers.get("x-forwarded-proto") or ""
+        forwarded = raw_proto.split(",", 1)[0].strip().lower()
+        if forwarded in {"http", "https"}:
+            return forwarded
+    return (request.url.scheme or "http").lower()
 
 
 def _origin_key(raw: str) -> tuple[str, str, int | None] | None:
@@ -54,22 +123,26 @@ def _origin_key(raw: str) -> tuple[str, str, int | None] | None:
             port = 80
         elif scheme == "https":
             port = 443
-    return (scheme, parsed.hostname.lower(), port)
+    return (scheme, parsed.hostname.rstrip(".").lower(), port)
 
 
 def _is_allowed_single_user_origin(
     origin: str,
     request: Request,
     allowed_origin_keys: frozenset[tuple[str, str, int | None]],
+    allowed_hosts: frozenset[str],
+    settings: Settings,
 ) -> bool:
     key = _origin_key(origin)
     if key is None:
         return False
     if key in allowed_origin_keys:
         return True
-    host = request.headers.get("host")
+    if not _is_allowed_single_user_host(request, allowed_hosts):
+        return False
+    host = (request.headers.get("host") or "").strip()
     if host:
-        same_origin = _origin_key(f"{request.url.scheme}://{host}")
+        same_origin = _origin_key(f"{_effective_request_scheme(request, settings)}://{host}")
         if same_origin is not None and key == same_origin:
             return True
     return False
@@ -120,6 +193,7 @@ def create_app() -> FastAPI:
         allowed_origin_keys = frozenset(
             key for origin in allowed_origins if (key := _origin_key(origin)) is not None
         )
+        allowed_hosts = _single_user_allowed_hosts(settings)
         application.add_middleware(
             CORSMiddleware,
             allow_origins=allowed_origins,
@@ -132,11 +206,18 @@ def create_app() -> FastAPI:
         async def single_user_csrf_guard(
             request: Request, call_next: Callable[[Request], Awaitable[Response]]
         ) -> Response:
+            if not _is_allowed_single_user_host(request, allowed_hosts):
+                return BeijingJSONResponse(
+                    status_code=400,
+                    content={"detail": "Invalid host header"},
+                )
             if request.method in _MUTATING_METHODS:
                 origin = request.headers.get("origin")
                 sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
                 if origin is not None:
-                    if not _is_allowed_single_user_origin(origin, request, allowed_origin_keys):
+                    if not _is_allowed_single_user_origin(
+                        origin, request, allowed_origin_keys, allowed_hosts, settings
+                    ):
                         return BeijingJSONResponse(
                             status_code=403,
                             content={"detail": "Cross-site request blocked"},
@@ -151,17 +232,12 @@ def create_app() -> FastAPI:
 
     @application.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> Response:
-        if request.url.path.startswith(
-            (
-                "/api/member/workspace-settings",
-                "/api/admin/auth",
-                "/api/member/auth",
-            )
-        ):
-            # Validation errors can carry the original body, including passwords or API keys.
-            errors = [{"loc": error["loc"], "msg": error["msg"]} for error in exc.errors()]
-            return BeijingJSONResponse(status_code=422, content={"detail": errors})
-        return await request_validation_exception_handler(request, exc)
+        # Never echo raw request ``input`` in 422 responses, which may contain passwords or keys.
+        errors = [
+            {"loc": error["loc"], "msg": error["msg"], "type": error.get("type", "value_error")}
+            for error in exc.errors()
+        ]
+        return BeijingJSONResponse(status_code=422, content={"detail": errors})
 
     @application.exception_handler(SupportError)
     async def support_error(request: Request, exc: SupportError) -> Response:
@@ -190,9 +266,13 @@ def create_app() -> FastAPI:
             )
         ) or (
             path.startswith(("/api/member/lab-directions/", "/api/admin/lab-directions/"))
-            and "/knowledge-entries" in path
+            and ("/knowledge-entries" in path or "/materials/" in path)
         ):
             response.headers["Cache-Control"] = "private, no-store"
+        if path.startswith("/api/"):
+            response.headers.setdefault(
+                "Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'"
+            )
         return response
 
     return application

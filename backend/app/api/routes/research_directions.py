@@ -10,6 +10,7 @@ from urllib.parse import unquote
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.api.security import MemberPrincipal, require_member
 from app.core.config import get_settings
@@ -217,51 +218,63 @@ async def upload_paper(
                 )
             chunks.extend(chunk)
         data = bytes(chunks)
-        digest = hashlib.sha256(data).hexdigest()
-        direction = research_directions.lock_direction(session, principal.account_id, direction_id)
-        if direction.archived_at is not None:
-            raise DirectionError("archived", "已归档方向需先恢复再编辑", 409)
-        if expected_revision is not None and expected_revision != direction.draft_revision:
-            raise DirectionError("revision_conflict", "草稿已变化，请加载最新内容后再上传", 409)
-        existing = session.scalar(
-            select(DirectionPaperReference).where(
-                DirectionPaperReference.scope_key == research_directions.draft_scope(direction.id),
-                DirectionPaperReference.dedupe_key == f"file:{digest}",
+
+        def _persist_upload() -> dict[str, object]:
+            digest = hashlib.sha256(data).hexdigest()
+            direction = research_directions.lock_direction(
+                session, principal.account_id, direction_id
             )
-        )
-        if existing is not None:
+            if direction.archived_at is not None:
+                raise DirectionError("archived", "已归档方向需先恢复再编辑", 409)
+            if expected_revision is not None and expected_revision != direction.draft_revision:
+                raise DirectionError("revision_conflict", "草稿已变化，请加载最新内容后再上传", 409)
+            existing = session.scalar(
+                select(DirectionPaperReference).where(
+                    DirectionPaperReference.scope_key
+                    == research_directions.draft_scope(direction.id),
+                    DirectionPaperReference.dedupe_key == f"file:{digest}",
+                )
+            )
+            if existing is not None:
+                session.commit()
+                return {
+                    "duplicate": True,
+                    "paper": research_directions.serialize_ref(existing),
+                    "draft_revision": direction.draft_revision,
+                }
+            file_row = save_upload(
+                session,
+                principal.account_id,
+                filename=filename,
+                content_type=content_type,
+                data=data,
+                settings=settings,
+            )
+            ref, duplicate = direction_papers.create_reference(
+                session,
+                principal.account_id,
+                direction_id,
+                expected_revision=research_directions.load_direction(
+                    session, principal.account_id, direction_id
+                ).draft_revision,
+                input_kind="pdf_upload",
+                reference_role=reference_role,
+                raw_input=filename,
+                dedupe_key=f"file:{digest}",
+                private_file_id=file_row.id,
+            )
             session.commit()
+            if not duplicate and enqueue_resolve_paper(ref.id) is None:
+                ref.parse_status = "failed"
+                ref.parse_error = "解析队列暂不可用，文件已保存，请稍后重试"
+                session.commit()
             return {
-                "duplicate": True,
-                "paper": research_directions.serialize_ref(existing),
+                "duplicate": duplicate,
+                "paper": research_directions.serialize_ref(ref),
                 "draft_revision": direction.draft_revision,
             }
-        file_row = save_upload(
-            session,
-            principal.account_id,
-            filename=filename,
-            content_type=content_type,
-            data=data,
-            settings=settings,
-        )
-        ref, duplicate = direction_papers.create_reference(
-            session,
-            principal.account_id,
-            direction_id,
-            expected_revision=research_directions.load_direction(
-                session, principal.account_id, direction_id
-            ).draft_revision,
-            input_kind="pdf_upload",
-            reference_role=reference_role,
-            raw_input=filename,
-            dedupe_key=f"file:{digest}",
-            private_file_id=file_row.id,
-        )
-        session.commit()
-        if not duplicate and enqueue_resolve_paper(ref.id) is None:
-            ref.parse_status = "failed"
-            ref.parse_error = "解析队列暂不可用，文件已保存，请稍后重试"
-            session.commit()
+
+        return await run_in_threadpool(_persist_upload)
     except DirectionError as exc:
         session.rollback()
         raise _fail(exc) from exc
@@ -270,11 +283,6 @@ async def upload_paper(
         raise HTTPException(
             status_code=422, detail={"code": "invalid_pdf", "message": str(exc)}
         ) from exc
-    return {
-        "duplicate": duplicate,
-        "paper": research_directions.serialize_ref(ref),
-        "draft_revision": direction.draft_revision,
-    }
 
 
 @router.post("/research-directions/{direction_id}/papers/{ref_id}/resolve")

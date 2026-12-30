@@ -142,6 +142,7 @@ class FollowGroupBinding(Base):
     __table_args__ = (
         UniqueConstraint("chat_id", "entity_id", name="uq_follow_group_binding"),
         Index("ix_follow_group_bindings_chat_id", "chat_id"),
+        Index("ix_follow_group_bindings_entity_id", "entity_id"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from app.db.session import SessionLocal
 from app.workers.celery_app import celery_app
@@ -125,12 +127,13 @@ def generate_lab_knowledge(version_id: str) -> None:
         generate(session, version_id)
 
 
-def enqueue_lab_knowledge(version_id: str) -> bool:
+def enqueue_lab_knowledge(version_id: str, *, session: Any | None = None) -> bool:
     from app.db.models_lab_knowledge import LabKnowledgeVersion
 
     now = datetime.now(UTC)
-    with SessionLocal() as session:
-        version = session.get(LabKnowledgeVersion, version_id, with_for_update=True)
+    ctx = nullcontext(session) if session is not None else SessionLocal()
+    with ctx as db:
+        version = db.get(LabKnowledgeVersion, version_id, with_for_update=True)
         if (
             version is None
             or version.status not in {"queued", "running"}
@@ -139,7 +142,7 @@ def enqueue_lab_knowledge(version_id: str) -> bool:
             return False
         version.status, version.lease_token = "queued", None
         version.lease_until = now + timedelta(minutes=5)
-        session.commit()
+        db.commit()
     try:
         generate_lab_knowledge.delay(version_id)
     except Exception:

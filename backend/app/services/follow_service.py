@@ -784,6 +784,7 @@ def follow_matches(
     session: Session,
     *,
     open_id: str,
+    account_id: int | None = None,
     days: int = 90,
     limit: int = 50,
 ) -> list[dict[str, Any]]:
@@ -803,12 +804,17 @@ def follow_matches(
     if not conditions:
         return []
     since = datetime.now(UTC) - timedelta(days=max(1, days))
-    rows = session.execute(
+    query = (
         select(Paper, PaperSummary.summary_zh)
         .outerjoin(PaperSummary, PaperSummary.paper_id == Paper.id)
         .where(Paper.published_at >= since, or_(*conditions))
-        .order_by(Paper.published_at.desc())
-        .limit(max(1, min(limit, 100)))
+    )
+    if account_id is not None:
+        from app.services.material_candidates import readable_papers_filter
+
+        query = query.where(readable_papers_filter(account_id))
+    rows = session.execute(
+        query.order_by(Paper.published_at.desc()).limit(max(1, min(limit, 100)))
     ).all()
     result: list[dict[str, Any]] = []
     for paper, summary in rows:

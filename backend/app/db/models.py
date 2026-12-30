@@ -356,7 +356,7 @@ class MemberRecommendation(Base):
     paper_id: Mapped[int] = mapped_column(ForeignKey("papers.id", ondelete="CASCADE"), index=True)
     content_lane: Mapped[str] = mapped_column(String(16), default="recent", server_default="recent")
     review_id: Mapped[str | None] = mapped_column(
-        ForeignKey("paper_reviews.id", ondelete="SET NULL"), nullable=True
+        ForeignKey("paper_reviews.id", ondelete="SET NULL"), nullable=True, index=True
     )
     classic_week: Mapped[date | None] = mapped_column(Date, nullable=True)
     score: Mapped[int] = mapped_column(Integer)
@@ -1022,7 +1022,9 @@ class HotPublisherFirstSeen(Base):
     event_id: Mapped[str] = mapped_column(
         ForeignKey("content_events.id", ondelete="CASCADE"), index=True
     )
-    feed_id: Mapped[int] = mapped_column(ForeignKey("news_feeds.id", ondelete="CASCADE"))
+    feed_id: Mapped[int] = mapped_column(
+        ForeignKey("news_feeds.id", ondelete="CASCADE"), index=True
+    )
     publisher_key: Mapped[str] = mapped_column(String(128))
     first_observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     first_source_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

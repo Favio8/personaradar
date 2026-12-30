@@ -18,6 +18,7 @@ from app.services.safe_http import (
     UnsafeUrlError,
     assert_public_http_url,
     assert_public_peer,
+    build_public_http_client,
 )
 from app.services.zotero_client import ZoteroClientError
 
@@ -148,8 +149,8 @@ class ZoteroWebDAVClient:
                     follow_redirects=False,
                 )
             with (
-                httpx.Client(
-                    timeout=timeout or self.timeout, trust_env=True, follow_redirects=False
+                build_public_http_client(
+                    timeout or self.timeout, trust_env=True
                 ) as client,
                 client.stream(
                     method, url, auth=self._auth(), content=content, headers=req_headers
@@ -183,6 +184,10 @@ class ZoteroWebDAVClient:
                     content=body,
                     request=response.request,
                 )
+        except UnsafeUrlError:
+            raise ZoteroClientError(
+                "webdav_invalid_url", "WebDAV 目标解析为内网或非法地址。"
+            ) from None
         except ZoteroClientError:
             raise
         except (httpx.RequestError, OSError) as exc:

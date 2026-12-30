@@ -217,21 +217,30 @@ def update_account(
     principal: Annotated[AdminPrincipal, Depends(require_admin)],
     session: Annotated[Session, Depends(get_db)],
 ) -> dict[str, object]:
-    account = session.get(MemberAccount, account_id)
+    try:
+        account = session.get(MemberAccount, account_id, with_for_update=True)
+    except TypeError:
+        account = session.get(MemberAccount, account_id)
     if account is None:
         raise HTTPException(status_code=404, detail="Member account not found")
     before = model_snapshot(account, exclude=ACCOUNT_SNAPSHOT_EXCLUDE)
+    revoke_sessions = False
     if payload.username is not None:
         account.username = payload.username.strip()
     if payload.open_id is not None:
-        account.open_id = payload.open_id.strip()
+        next_open_id = payload.open_id.strip()
+        if next_open_id != account.open_id:
+            account.open_id = next_open_id
+            revoke_sessions = True
     if payload.display_name is not None:
         account.display_name = payload.display_name
     if payload.enabled is not None:
         account.enabled = payload.enabled
         if not payload.enabled:
-            # Invalidate live sessions when the account is disabled.
-            account.token_version += 1
+            revoke_sessions = True
+    if revoke_sessions:
+        # Invalidate live sessions when identity bindings change or account is disabled.
+        account.token_version += 1
     try:
         session.flush()
     except IntegrityError as exc:

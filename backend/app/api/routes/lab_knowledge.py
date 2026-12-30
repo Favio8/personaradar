@@ -143,7 +143,7 @@ def create_version(
             session, direction, member.account_id, payload, entry
         )
         if version.status == "queued":
-            enqueue_lab_knowledge(version.id)
+            enqueue_lab_knowledge(version.id, session=session)
         return {"id": entry.id, "version_id": version.id}
     except LabDirectionError as exc:
         raise fail(exc) from exc
@@ -188,7 +188,7 @@ def _change(
         version.revision += 1
         session.commit()
         if action == "retry":
-            enqueue_lab_knowledge(version.id)
+            enqueue_lab_knowledge(version.id, session=session)
         return knowledge.describe(session, direction_id, version)
     except LabDirectionError as exc:
         raise fail(exc) from exc

@@ -1,4 +1,5 @@
 import secrets
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
@@ -33,7 +34,9 @@ router = APIRouter(prefix="/api/admin/auth", tags=["admin-auth"])
 password_hash = PasswordHash.recommended()
 _DUMMY_PASSWORD_HASH = password_hash.hash("persona-radar-admin-timing-dummy")
 _IP_MAX_ATTEMPTS = 5
+_IP_AGGREGATE_MAX_ATTEMPTS = 25
 _ACCOUNT_MAX_ATTEMPTS = 10
+_CHANGE_PASSWORD_MAX_ATTEMPTS = 5
 _RATE_LIMIT_WINDOW_SECONDS = 900
 
 
@@ -45,17 +48,28 @@ def _rate_key(request: Request, username: str) -> str:
     return f"research-radar:admin-login:{_client_ip(request)}:{username.casefold()}"
 
 
+def _ip_aggregate_rate_key(request: Request) -> str:
+    return f"research-radar:admin-login-ip:{_client_ip(request)}"
+
+
 def _account_rate_key(username: str) -> str:
     return f"research-radar:admin-login-account:{username.casefold()}"
+
+
+def _change_password_rate_key(user_id: int) -> str:
+    return f"research-radar:admin-change-pwd:{user_id}"
 
 
 def _check_rate_limit(request: Request, username: str) -> None:
     try:
         redis = get_redis()
         ip_attempts = redis.get(_rate_key(request, username))
+        ip_aggregate = redis.get(_ip_aggregate_rate_key(request))
         account_attempts = redis.get(_account_rate_key(username))
-        if (ip_attempts is not None and int(ip_attempts) >= _IP_MAX_ATTEMPTS) or (
-            account_attempts is not None and int(account_attempts) >= _ACCOUNT_MAX_ATTEMPTS
+        if (
+            (ip_attempts is not None and int(ip_attempts) >= _IP_MAX_ATTEMPTS)
+            or (ip_aggregate is not None and int(ip_aggregate) >= _IP_AGGREGATE_MAX_ATTEMPTS)
+            or (account_attempts is not None and int(account_attempts) >= _ACCOUNT_MAX_ATTEMPTS)
         ):
             raise HTTPException(
                 status_code=429, detail="Too many login attempts; retry in 15 minutes"
@@ -68,6 +82,9 @@ def _record_failed_login(request: Request, username: str) -> None:
     try:
         redis = get_redis()
         atomic_incr_with_ttl(redis, _rate_key(request, username), _RATE_LIMIT_WINDOW_SECONDS)
+        atomic_incr_with_ttl(
+            redis, _ip_aggregate_rate_key(request), _RATE_LIMIT_WINDOW_SECONDS
+        )
         atomic_incr_with_ttl(redis, _account_rate_key(username), _RATE_LIMIT_WINDOW_SECONDS)
     except RedisError:
         return
@@ -200,9 +217,22 @@ def change_password(
 ) -> AdminSessionResponse:
     if principal.user_id is None:
         raise HTTPException(status_code=403, detail="API token cannot change the admin password")
+    pwd_key = _change_password_rate_key(principal.user_id)
+    try:
+        attempts = get_redis().get(pwd_key)
+        if attempts is not None and int(attempts) >= _CHANGE_PASSWORD_MAX_ATTEMPTS:
+            raise HTTPException(
+                status_code=429, detail="Too many password change attempts; retry in 15 minutes"
+            )
+    except RedisError:
+        pass
     user = session.get(AdminUser, principal.user_id)
     if user is None or not password_hash.verify(payload.current_password, user.password_hash):
+        with suppress(RedisError):
+            atomic_incr_with_ttl(get_redis(), pwd_key, _RATE_LIMIT_WINDOW_SECONDS)
         raise HTTPException(status_code=400, detail="Current password is incorrect")
+    with suppress(RedisError):
+        get_redis().delete(pwd_key)
     user.password_hash = password_hash.hash(payload.new_password)
     user.token_version += 1
     record_audit(

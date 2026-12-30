@@ -148,24 +148,41 @@ def _apply_candidate(ref: DirectionPaperReference, candidate: dict[str, object])
     ref.parse_error = None
 
 
-def find_local_by_doi(session: Session, doi: str) -> Paper | None:
-    return session.scalar(select(Paper).where(func.lower(Paper.doi) == doi.lower()).limit(1))
+def find_local_by_doi(
+    session: Session, doi: str, *, account_id: int | None = None
+) -> Paper | None:
+    query = select(Paper).where(func.lower(Paper.doi) == doi.lower())
+    if account_id is not None:
+        from app.services.material_candidates import readable_papers_filter
+
+        query = query.where(readable_papers_filter(account_id))
+    return session.scalar(query.limit(1))
 
 
-def find_local_by_arxiv(session: Session, arxiv: str) -> Paper | None:
+def find_local_by_arxiv(
+    session: Session, arxiv: str, *, account_id: int | None = None
+) -> Paper | None:
     base = arxiv_base(arxiv)
-    return session.scalar(
-        select(Paper).where(Paper.source == "arxiv", Paper.external_id == base).limit(1)
-    )
+    query = select(Paper).where(Paper.source == "arxiv", Paper.external_id == base)
+    if account_id is not None:
+        from app.services.material_candidates import readable_papers_filter
+
+        query = query.where(readable_papers_filter(account_id))
+    return session.scalar(query.limit(1))
 
 
-def search_local_title(session: Session, title: str, *, limit: int = 5) -> list[Paper]:
+def search_local_title(
+    session: Session, title: str, *, limit: int = 5, account_id: int | None = None
+) -> list[Paper]:
     cleaned = title.strip()
     if len(cleaned) < 3:
         return []
-    rows = list(
-        session.scalars(select(Paper).where(Paper.title.ilike(f"%{cleaned[:120]}%")).limit(limit))
-    )
+    query = select(Paper).where(Paper.title.ilike(f"%{cleaned[:120]}%"))
+    if account_id is not None:
+        from app.services.material_candidates import readable_papers_filter
+
+        query = query.where(readable_papers_filter(account_id))
+    rows = list(session.scalars(query.limit(limit)))
     ranked = sorted(rows, key=lambda paper: title_similarity(cleaned, paper.title), reverse=True)
     return [paper for paper in ranked if title_similarity(cleaned, paper.title) >= 0.6]
 
@@ -617,6 +634,10 @@ def resolve_reference(session: Session, ref: DirectionPaperReference) -> Directi
 
 
 def _resolve(session: Session, ref: DirectionPaperReference, *, settings: Settings) -> None:
+    from app.db.models_research_directions import ResearchDirection
+
+    owner_direction = session.get(ResearchDirection, ref.direction_id)
+    owner_account_id = owner_direction.owner_account_id if owner_direction is not None else None
     kind = ref.input_kind
     value = ref.raw_input
     if kind == "doi":
@@ -624,7 +645,7 @@ def _resolve(session: Session, ref: DirectionPaperReference, *, settings: Settin
         if doi is None:
             raise DirectionError("invalid_doi", "未识别到合法 DOI", 422)
         ref.canonical_doi = doi
-        local = find_local_by_doi(session, doi)
+        local = find_local_by_doi(session, doi, account_id=owner_account_id)
         if local is not None:
             _apply_paper(ref, local)
             return
@@ -640,7 +661,7 @@ def _resolve(session: Session, ref: DirectionPaperReference, *, settings: Settin
         if arxiv is None:
             raise DirectionError("invalid_arxiv", "未识别到合法 arXiv 编号", 422)
         ref.canonical_arxiv = arxiv
-        local = find_local_by_arxiv(session, arxiv)
+        local = find_local_by_arxiv(session, arxiv, account_id=owner_account_id)
         if local is not None:
             _apply_paper(ref, local)
             return
@@ -654,7 +675,7 @@ def _resolve(session: Session, ref: DirectionPaperReference, *, settings: Settin
     if kind == "title":
         cleaned = value.strip()
         ref.title = cleaned[:1000]
-        title_matches = search_local_title(session, cleaned)
+        title_matches = search_local_title(session, cleaned, account_id=owner_account_id)
         if len(title_matches) == 1:
             _apply_paper(ref, title_matches[0])
             return
@@ -695,10 +716,14 @@ def _resolve(session: Session, ref: DirectionPaperReference, *, settings: Settin
         local = None
         if host in {"doi.org", "dx.doi.org"}:
             doi = normalize_doi(value)
-            local = find_local_by_doi(session, doi) if doi else None
+            local = find_local_by_doi(session, doi, account_id=owner_account_id) if doi else None
         elif host in {"arxiv.org", "export.arxiv.org"}:
             arxiv = normalize_arxiv(value)
-            local = find_local_by_arxiv(session, arxiv) if arxiv else None
+            local = (
+                find_local_by_arxiv(session, arxiv, account_id=owner_account_id)
+                if arxiv
+                else None
+            )
         if local is not None:
             _apply_paper(ref, local)
             return
@@ -813,8 +838,10 @@ def verify_reference(
     if ref is None or ref.direction_id != direction.id or ref.version_id is not None:
         raise DirectionError("not_found", "代表论文条目不存在", 404)
     if paper_id is not None:
+        from app.services.material_candidates import paper_readable
+
         paper = session.get(Paper, paper_id)
-        if paper is None:
+        if paper is None or not paper_readable(session, paper, account_id):
             raise DirectionError("not_found", "选中的论文不存在", 404)
         _apply_paper(ref, paper)
     elif candidate_index is not None:

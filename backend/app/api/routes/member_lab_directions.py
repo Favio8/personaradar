@@ -8,6 +8,7 @@ from urllib.parse import quote, unquote
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.api.security import MemberPrincipal, require_member
 from app.core.config import get_settings
@@ -369,29 +370,34 @@ async def upload_material(
                     detail={"code": "file_too_large", "message": "PDF 超过大小上限"},
                 )
             chunks.extend(chunk)
-        direction = lab_directions.load_for_member(session, principal.account_id, direction_id)
-        material, duplicate = lab_materials.create_upload(
-            session,
-            direction,
-            principal.account_id,
-            filename=filename,
-            content_type=content_type,
-            data=bytes(chunks),
-            kind=kind,
-        )
-        session.commit()
-        if not duplicate:
-            _process_after_create(session, material)
+        data = bytes(chunks)
+
+        def _persist_upload() -> dict[str, object]:
+            direction = lab_directions.load_for_member(session, principal.account_id, direction_id)
+            material, duplicate = lab_materials.create_upload(
+                session,
+                direction,
+                principal.account_id,
+                filename=filename,
+                content_type=content_type,
+                data=data,
+                kind=kind,
+            )
             session.commit()
-            session.refresh(material)
-        return {
-            "duplicate": duplicate,
-            "material": lab_materials.serialize_material(
-                material,
-                viewer_account_id=principal.account_id,
-                direction=direction,
-            ),
-        }
+            if not duplicate:
+                _process_after_create(session, material)
+                session.commit()
+                session.refresh(material)
+            return {
+                "duplicate": duplicate,
+                "material": lab_materials.serialize_material(
+                    material,
+                    viewer_account_id=principal.account_id,
+                    direction=direction,
+                ),
+            }
+
+        return await run_in_threadpool(_persist_upload)
     except LabDirectionError as exc:
         session.rollback()
         raise _fail(exc) from exc
@@ -515,6 +521,7 @@ def download_material(
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
             "Content-Length": str(len(data)),
             "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
         },
     )
 
@@ -530,7 +537,11 @@ def search_papers(
         _require_enabled()
     except LabDirectionError as exc:
         raise _fail(exc) from exc
-    return {"items": lab_materials.paper_search(session, q, limit=limit)}
+    return {
+        "items": lab_materials.paper_search(
+            session, q, limit=limit, account_id=principal.account_id
+        )
+    }
 
 
 @router.put("/{direction_id}/membership")

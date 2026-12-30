@@ -77,6 +77,15 @@ def sanitize_ip_address(raw: str | None) -> str | None:
     return cleaned[:64]
 
 
+def is_trusted_proxy_request(request: Request, settings: Settings | None = None) -> bool:
+    """Return True when the direct peer IP belongs to ``settings.trusted_proxies``."""
+    active_settings = settings if settings is not None else get_settings()
+    peer_raw = request.client.host if request.client and request.client.host else ""
+    peer_ip = _parse_ip(peer_raw)
+    networks = _trusted_proxy_networks(active_settings.trusted_proxies)
+    return bool(peer_ip is not None and networks and _is_trusted_proxy(peer_ip, networks))
+
+
 def extract_client_ip(request: Request, settings: Settings | None = None) -> str:
     """Resolve the client IP, honoring X-Forwarded-For only from configured trusted proxies."""
     active_settings = settings if settings is not None else get_settings()

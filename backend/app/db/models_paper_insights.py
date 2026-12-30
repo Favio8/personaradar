@@ -63,7 +63,9 @@ class PaperReview(Base):
     paper_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("papers.id", ondelete="CASCADE"), index=True
     )
-    document_id: Mapped[str] = mapped_column(ForeignKey("paper_documents.id", ondelete="CASCADE"))
+    document_id: Mapped[str] = mapped_column(
+        ForeignKey("paper_documents.id", ondelete="CASCADE"), index=True
+    )
     version_key: Mapped[str] = mapped_column(String(64))
     input_hash: Mapped[str] = mapped_column(String(64))
     model: Mapped[str] = mapped_column(String(128))
@@ -129,10 +131,13 @@ class PaperClassicSlot(TimestampMixin, Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     chat_id: Mapped[str] = mapped_column(String(128), index=True)
     member_profile_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("member_profiles.id", ondelete="CASCADE")
+        BigInteger, ForeignKey("member_profiles.id", ondelete="CASCADE"), index=True
     )
     week: Mapped[date] = mapped_column(Date)
     recommendation_id: Mapped[int | None] = mapped_column(
-        BigInteger, ForeignKey("member_recommendations.id", ondelete="SET NULL"), nullable=True
+        BigInteger,
+        ForeignKey("member_recommendations.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
     status: Mapped[str] = mapped_column(String(20), default="reserved")

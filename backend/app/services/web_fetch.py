@@ -13,11 +13,15 @@ from zoneinfo import ZoneInfo
 import httpx
 import trafilatura
 
+from app.api.security import atomic_incr_with_ttl
 from app.core.config import Settings, get_settings
 from app.core.redis import get_redis
 from app.services.safe_http import (
     MAX_BODY_BYTES,
+    ResponseTooLargeError,
+    UnsafeRedirectError,
     UnsafeUrlError,
+    UnsafeUrlShapeError,
     assert_public_http_shape,
     fetch_public_http,
 )
@@ -92,9 +96,7 @@ def reserve_firecrawl_budget(
     if redis_client is None:
         return 1
     try:
-        used = int(redis_client.incr(key))
-        if used == 1:
-            redis_client.expire(key, BUDGET_TTL_SECONDS)
+        used = atomic_incr_with_ttl(redis_client, key, BUDGET_TTL_SECONDS)
         if used > settings.lab_firecrawl_daily_limit:
             raise FetchError("budget_exhausted", "今日 Firecrawl 调用额度已用完")
         return used
@@ -105,24 +107,50 @@ def reserve_firecrawl_budget(
         return 1
 
 
+def _is_split_horizon_allowed(url: str, settings: Settings) -> bool:
+    raw_hosts = (settings.lab_firecrawl_split_horizon_hosts or "").strip()
+    if not raw_hosts:
+        return False
+    from urllib.parse import urlparse
+
+    host = (urlparse(url).hostname or "").rstrip(".").casefold()
+    if not host:
+        return False
+    for entry in raw_hosts.split(","):
+        token = entry.strip().rstrip(".").casefold()
+        if not token:
+            continue
+        if token.startswith("."):
+            if host.endswith(token):
+                return True
+        elif host == token or host.endswith(f".{token}"):
+            return True
+    return False
+
+
 def _fetch_direct(url: str, settings: Settings) -> FetchedPage:
     started = time.monotonic()
-    # A syntactically unsafe URL must never reach either fetcher. A public
-    # hostname that only resolves to an internal address locally is the
-    # split-horizon case Firecrawl is meant to solve, so it stays retryable.
+    # A syntactically unsafe URL must never reach either fetcher.
     try:
-        assert_public_http_shape(url)
+        url = assert_public_http_shape(url)
     except UnsafeUrlError as exc:
         raise FetchError("unsafe_url", str(exc)) from exc
+    max_pdf_bytes = max(MAX_BODY_BYTES, min(settings.lab_max_upload_mb, 200) * 1024 * 1024)
     try:
         response = fetch_public_http(
             url,
             headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/pdf"},
             timeout=float(settings.lab_url_fetch_timeout_seconds),
-            max_bytes=MAX_BODY_BYTES,
+            max_bytes=max_pdf_bytes,
         )
+    except ResponseTooLargeError as exc:
+        raise FetchError("unsafe_url", str(exc)) from exc
+    except (UnsafeUrlShapeError, UnsafeRedirectError) as exc:
+        raise FetchError("unsafe_url", str(exc)) from exc
     except UnsafeUrlError as exc:
-        raise FetchError("private_resolution", str(exc)) from exc
+        if _is_split_horizon_allowed(url, settings):
+            raise FetchError("private_resolution", str(exc)) from exc
+        raise FetchError("unsafe_url", str(exc)) from exc
     except httpx.TimeoutException as exc:
         raise FetchError("timeout", "抓取超时") from exc
     except httpx.HTTPStatusError as exc:
@@ -153,6 +181,8 @@ def _fetch_direct(url: str, settings: Settings) -> FetchedPage:
             body_chars=0,
             duration_ms=duration_ms,
         )
+    if len(response.content) > max(MAX_BODY_BYTES, 5 * 1024 * 1024):
+        raise FetchError("unsafe_url", "响应内容过大")
     text = extract_html_text(response.text)
     return FetchedPage(
         url=url,
@@ -189,7 +219,7 @@ def _fetch_firecrawl(
     url: str, settings: Settings, redis_client: Any | None
 ) -> FetchedPage:
     try:
-        assert_public_http_shape(url)
+        url = assert_public_http_shape(url)
     except UnsafeUrlError as exc:
         raise FetchError("unsafe_url", str(exc)) from exc
     reserve_firecrawl_budget(redis_client, settings)

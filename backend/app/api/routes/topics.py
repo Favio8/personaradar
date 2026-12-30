@@ -157,7 +157,7 @@ def build_router(*, member: bool, personal_workspace: bool = False) -> APIRouter
                 after={"topic": row.topic, "mode": row.mode},
             )
         session.commit()
-        enqueue_topic("report", row.id, row.generation)
+        enqueue_topic("report", row.id, row.generation, session=session)
         session.refresh(row)
         return report_data(row, principal, detail=True)
 
@@ -279,7 +279,7 @@ def build_router(*, member: bool, personal_workspace: bool = False) -> APIRouter
         row.started_at, row.heartbeat_at, row.search_diagnostics = None, None, []
         row.coverage = {}
         session.commit()
-        enqueue_topic("report", row.id, row.generation)
+        enqueue_topic("report", row.id, row.generation, session=session)
         session.refresh(row)
         return report_data(row, principal, detail=True)
 
@@ -300,7 +300,7 @@ def build_router(*, member: bool, personal_workspace: bool = False) -> APIRouter
             )
         session.commit()
         for row in pending:
-            enqueue_topic("delivery", row.id, row.generation)
+            enqueue_topic("delivery", row.id, row.generation, session=session)
         for row in rows:
             session.refresh(row)
         return {"items": [delivery_data(row) for row in rows]}
@@ -383,7 +383,7 @@ def build_router(*, member: bool, personal_workspace: bool = False) -> APIRouter
         session.add(row)
         session.commit()
         if row.kind == "question":
-            enqueue_topic("question", row.id, row.generation)
+            enqueue_topic("question", row.id, row.generation, session=session)
         session.refresh(row)
         return discussion_data(row, principal)
 
@@ -410,7 +410,7 @@ def build_router(*, member: bool, personal_workspace: bool = False) -> APIRouter
         row.status, row.error = "queued", None
         row.generation += 1
         session.commit()
-        enqueue_topic("question", row.id, row.generation)
+        enqueue_topic("question", row.id, row.generation, session=session)
         session.refresh(row)
         return discussion_data(row, principal)
 

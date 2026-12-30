@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     admin_session_hours: int = Field(default=8, ge=1, le=72)
     admin_cookie_secure: bool | None = None
     trusted_proxies: str = ""
+    single_user_allowed_hosts: str = ""
 
     database_url: str = Field(
         default="postgresql+psycopg://research_radar:research_radar_dev@localhost:5432/research_radar"
@@ -249,6 +250,7 @@ class Settings(BaseSettings):
     lab_firecrawl_daily_limit: int = Field(default=200, ge=0)
     lab_firecrawl_min_body_chars: int = Field(default=800, ge=0, le=20000)
     lab_firecrawl_only_main_content: bool = True
+    lab_firecrawl_split_horizon_hosts: str = ""
 
     # Continuous ingest + daytime realtime push (phase 4)
     ingest_enabled: bool = True

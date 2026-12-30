@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.security import AdminPrincipal, require_admin
+from app.api.security import AdminPrincipal, extract_client_ip, require_admin
 from app.core.config import get_settings
 from app.db.models import MemberAccount
 from app.db.models_lab_directions import LabDirection
@@ -86,7 +86,7 @@ def review_check(
         "profile_check",
         key,
         after={"fingerprint": payload.fingerprint, "note": note, "snapshot": item},
-        ip_address=request.client.host if request.client else None,
+        ip_address=extract_client_ip(request, get_settings()),
     )
     session.commit()
     return {"ok": True}

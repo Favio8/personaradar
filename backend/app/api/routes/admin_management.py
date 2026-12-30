@@ -507,7 +507,7 @@ def trigger_chat_digest(
     chat = session.get(FeishuChat, chat_id)
     if chat is None:
         raise HTTPException(status_code=404, detail="Chat not found")
-    job_id, task_id = enqueue_digest("manual_digest", chat.chat_id)
+    job_id, task_id = enqueue_digest("manual_digest", chat.chat_id, session=session)
     record_audit(
         session,
         principal,
@@ -531,7 +531,7 @@ def trigger_chat_news_digest(
     chat = session.get(FeishuChat, chat_id)
     if chat is None:
         raise HTTPException(status_code=404, detail="Chat not found")
-    job_id, task_id = enqueue_news_digest(chat.chat_id)
+    job_id, task_id = enqueue_news_digest(chat.chat_id, session=session)
     record_audit(
         session,
         principal,
@@ -1207,7 +1207,7 @@ def trigger_member_digest(
     chat = session.scalar(select(FeishuChat).where(FeishuChat.chat_id == chat_id_value))
     if chat is None or not chat.enabled:
         raise HTTPException(status_code=409, detail="Member's Feishu chat is disabled or missing")
-    job_id, task_id = enqueue_member_digest(member.id, chat_id_value)
+    job_id, task_id = enqueue_member_digest(member.id, chat_id_value, session=session)
     record_audit(
         session,
         principal,
@@ -1373,7 +1373,7 @@ def reanalyze_paper(
 ) -> dict[str, str]:
     if session.get(Paper, paper_id) is None:
         raise HTTPException(status_code=404, detail="Paper not found")
-    job_id, task_id = enqueue_paper_analysis(paper_id, chat_id)
+    job_id, task_id = enqueue_paper_analysis(paper_id, chat_id, session=session)
     record_audit(
         session,
         principal,
@@ -1502,7 +1502,7 @@ def retry_push(
     log = session.get(PushLog, push_id)
     if log is None:
         raise HTTPException(status_code=404, detail="Push log not found")
-    job_id, task_id = enqueue_repush(push_id)
+    job_id, task_id = enqueue_repush(push_id, session=session)
     record_audit(
         session,
         principal,
@@ -1566,17 +1566,18 @@ def retry_job(
     if job.kind == "paper_discovery" and job.chat_id:
         from app.workers.paper_tasks import enqueue_catalog
 
-        new_job_id = enqueue_catalog(job.chat_id, force=True)
+        new_job_id = enqueue_catalog(job.chat_id, force=True, session=session)
         new_job = session.get(JobRun, new_job_id)
         task_id = str(new_job.celery_task_id) if new_job else ""
     elif job.kind in {"news_digest", "manual_news_digest"} and job.chat_id:
-        new_job_id, task_id = enqueue_news_digest(job.chat_id, force=True)
+        new_job_id, task_id = enqueue_news_digest(job.chat_id, force=True, session=session)
     else:
         new_job_id, task_id = enqueue_digest(
             f"retry_{job.kind}"[:64],
             job.chat_id,
             query=str(query) if query else None,
             max_results=int(max_results) if isinstance(max_results, int) else None,
+            session=session,
         )
     record_audit(
         session,

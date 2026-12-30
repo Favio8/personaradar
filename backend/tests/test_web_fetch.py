@@ -302,7 +302,30 @@ def test_auto_falls_back_on_short_body(monkeypatch: pytest.MonkeyPatch) -> None:
     assert page.fallback_reason == "direct_short_body"
 
 
-def test_auto_falls_back_when_public_host_resolves_privately(
+def test_auto_does_not_fall_back_on_private_resolution_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def private(*args: Any, **kwargs: Any) -> Any:
+        raise UnsafeUrlError("不允许订阅内网或本机地址")
+
+    called: list[str] = []
+    monkeypatch.setattr(web_fetch, "fetch_public_http", private)
+    monkeypatch.setattr(
+        web_fetch,
+        "_fetch_firecrawl",
+        lambda *a, **k: called.append("firecrawl") or _page("firecrawl"),
+    )
+    with pytest.raises(FetchError) as exc:
+        fetch_page(
+            "https://example.com/article",
+            settings=_settings(),
+            redis_client=FakeRedis(),
+        )
+    assert exc.value.reason == "unsafe_url"
+    assert called == []
+
+
+def test_auto_allows_explicitly_allowlisted_split_horizon_host(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def private(*args: Any, **kwargs: Any) -> Any:
@@ -313,8 +336,8 @@ def test_auto_falls_back_when_public_host_resolves_privately(
         web_fetch, "_fetch_firecrawl", lambda *a, **k: _page("firecrawl")
     )
     page = fetch_page(
-        "https://example.com/article",
-        settings=_settings(),
+        "https://docs.example.com/article",
+        settings=_settings(lab_firecrawl_split_horizon_hosts="example.com"),
         redis_client=FakeRedis(),
     )
     assert page.provider == "firecrawl"

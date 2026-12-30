@@ -7,6 +7,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.api.security import AdminPrincipal, MemberPrincipal, require_admin, require_member
 from app.core.config import get_settings
@@ -187,46 +188,68 @@ def build_router(*, member: bool) -> APIRouter:
         report_id: str, resource_id: str, request: Request, principal: Principal, session: Db
     ) -> dict[str, Any]:
         knowledge.require_enabled()
-        report = get_report(session, principal, report_id, lock=True)
-        if not can_manage(report, principal):
-            raise HTTPException(403, "只有创建者或管理员可以补传资料")
-        resource, old = resource_for(session, report, resource_id)
-        _, current = knowledge.get_version(session, report)
-        if old.id != current.id:
-            raise HTTPException(409, "请在当前知识库版本补传")
+
+        def _precheck() -> None:
+            report = get_report(session, principal, report_id, lock=False)
+            if not can_manage(report, principal):
+                raise HTTPException(403, "只有创建者或管理员可以补传资料")
+            _resource, old = resource_for(session, report, resource_id)
+            _, current = knowledge.get_version(session, report)
+            if old.id != current.id:
+                raise HTTPException(409, "请在当前知识库版本补传")
+            if old.status in {"queued", "building"}:
+                raise HTTPException(409, "资料获取中，请稍后补传")
+
+        await run_in_threadpool(_precheck)
+        limit = get_settings().topic_knowledge_max_file_mb * 1024 * 1024
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > limit:
+            raise HTTPException(413, "文件超过大小限制")
         data = bytearray()
         async for chunk in request.stream():
-            data.extend(chunk)
-            if len(data) > get_settings().topic_knowledge_max_file_mb * 1024 * 1024:
+            if len(data) + len(chunk) > limit:
                 raise HTTPException(413, "文件超过大小限制")
-        try:
-            knowledge.pdf_content(bytes(data))
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-        if old.status in {"queued", "building"}:
-            raise HTTPException(409, "资料获取中，请稍后补传")
-        version = knowledge.create_version(session, report, force=True)
-        target = session.scalar(
-            select(TopicKnowledgeResource).where(
-                TopicKnowledgeResource.version_id == version.id,
-                TopicKnowledgeResource.source_id == resource.source_id,
-            )
-        )
-        if target is None:
-            raise HTTPException(409, "当前报告资料已变化，请重新打开知识库")
-        knowledge.fill_pdf(target, version.kb_id, bytes(data))
-        target.metadata_snapshot = {
-            **target.metadata_snapshot,
-            "upload_actor": actor_key(principal),
-            "user_provided": True,
-        }
-        session.flush()
-        knowledge.finish_version(session, version)
-        session.commit()
-        from app.workers.knowledge_tasks import enqueue_version
+            data.extend(chunk)
+        raw_bytes = bytes(data)
 
-        enqueue_version(version.id)
-        return {"version_id": version.id, "resource": knowledge.resource_data(target)}
+        def _validate_and_persist() -> dict[str, Any]:
+            try:
+                knowledge.pdf_content(raw_bytes)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            report = get_report(session, principal, report_id, lock=True)
+            if not can_manage(report, principal):
+                raise HTTPException(403, "只有创建者或管理员可以补传资料")
+            resource, old = resource_for(session, report, resource_id)
+            _, current = knowledge.get_version(session, report)
+            if old.id != current.id:
+                raise HTTPException(409, "请在当前知识库版本补传")
+            if old.status in {"queued", "building"}:
+                raise HTTPException(409, "资料获取中，请稍后补传")
+            version = knowledge.create_version(session, report, force=True)
+            target = session.scalar(
+                select(TopicKnowledgeResource).where(
+                    TopicKnowledgeResource.version_id == version.id,
+                    TopicKnowledgeResource.source_id == resource.source_id,
+                )
+            )
+            if target is None:
+                raise HTTPException(409, "当前报告资料已变化，请重新打开知识库")
+            knowledge.fill_pdf(target, version.kb_id, raw_bytes)
+            target.metadata_snapshot = {
+                **target.metadata_snapshot,
+                "upload_actor": actor_key(principal),
+                "user_provided": True,
+            }
+            session.flush()
+            knowledge.finish_version(session, version)
+            session.commit()
+            from app.workers.knowledge_tasks import enqueue_version
+
+            enqueue_version(version.id)
+            return {"version_id": version.id, "resource": knowledge.resource_data(target)}
+
+        return await run_in_threadpool(_validate_and_persist)
 
     @router.post("/{report_id}/knowledge-base/ask")
     def ask(

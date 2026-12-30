@@ -103,7 +103,12 @@ class SupportEntry(Base):
 
 class SupportUploadSession(Base):
     __tablename__ = "support_upload_sessions"
-    __table_args__ = (Index("ix_support_upload_expiry", "expires_at"),)
+    __table_args__ = (
+        Index("ix_support_upload_expiry", "expires_at"),
+        Index("ix_support_upload_sessions_ticket_id", "ticket_id"),
+        Index("ix_support_upload_sessions_result_ticket_id", "result_ticket_id"),
+        Index("ix_support_upload_sessions_result_entry_id", "result_entry_id"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     owner_key: Mapped[str] = mapped_column(String(160))
     ticket_id: Mapped[str | None] = mapped_column(
@@ -126,6 +131,7 @@ class SupportAttachment(Base):
     __table_args__ = (
         UniqueConstraint("upload_session_id", "sha256", name="uq_support_upload_content"),
         Index("ix_support_attachment_ticket", "ticket_id"),
+        Index("ix_support_attachments_entry_id", "entry_id"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     owner_key: Mapped[str] = mapped_column(String(160))

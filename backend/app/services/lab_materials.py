@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.db.models import MemberAccount, Paper, PaperSummary
 from app.db.models_lab_directions import (
+    ACTOR_ADMIN,
     ACTOR_MEMBER,
     AI_FAILED,
     AI_PENDING,
@@ -741,11 +742,16 @@ def create_from_library(
     if direction.status != DIRECTION_ACTIVE:
         _ensure_capacity(session, direction)
     unique_ids = list(dict.fromkeys(paper_ids))[:20]
-    rows = session.execute(
+    from app.services.material_candidates import readable_papers_filter, review_source_visible
+
+    paper_query = (
         select(Paper, PaperSummary)
         .outerjoin(PaperSummary, PaperSummary.paper_id == Paper.id)
         .where(Paper.id.in_(unique_ids))
-    ).all()
+    )
+    if actor_kind != ACTOR_ADMIN and account_id is not None:
+        paper_query = paper_query.where(readable_papers_filter(account_id))
+    rows = session.execute(paper_query).all()
     papers = {paper.id: (paper, summary) for paper, summary in rows}
     created: list[dict[str, object]] = []
     skipped: list[dict[str, object]] = []
@@ -779,6 +785,13 @@ def create_from_library(
         from app.services.paper_reviews import current_review
 
         review = current_review(session, paper, _settings())
+        if (
+            review is not None
+            and actor_kind != ACTOR_ADMIN
+            and account_id is not None
+            and not review_source_visible(session, review.usage or {}, account_id)
+        ):
+            review = None
         recommendation = (
             session.scalar(
                 select(MemberRecommendation)
@@ -1207,13 +1220,19 @@ def mark_ai_failed(
     material.ai_meta = ai_meta
 
 
-def paper_search(session: Session, q: str, *, limit: int = 20) -> list[dict[str, object]]:
+def paper_search(
+    session: Session, q: str, *, limit: int = 20, account_id: int | None = None
+) -> list[dict[str, object]]:
     query = (
         select(Paper, PaperSummary)
         .outerjoin(PaperSummary, PaperSummary.paper_id == Paper.id)
         .order_by(Paper.published_at.desc())
         .limit(min(max(1, limit), 50))
     )
+    if account_id is not None:
+        from app.services.material_candidates import readable_papers_filter
+
+        query = query.where(readable_papers_filter(account_id))
     text = (q or "").strip()
     if text:
         pattern = f"%{text}%"

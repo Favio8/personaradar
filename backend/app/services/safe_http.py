@@ -7,9 +7,11 @@ import socket
 import time
 import urllib.request
 from collections.abc import Callable
-from urllib.parse import urljoin, urlparse
+from urllib.parse import ParseResult, urljoin, urlparse, urlunparse
 
+import httpcore
 import httpx
+import idna
 
 MAX_REDIRECTS = 3
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -45,10 +47,26 @@ _MAX_ERROR_BODY_BYTES = 64 * 1024
 _FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
 # RFC 6052 Well-Known Prefix for IPv4-embedded IPv6 (NAT64).
 _NAT64_NETWORK = ipaddress.ip_network("64:ff9b::/96")
+# Deprecated IPv4-compatible IPv6 (::/96) and RFC 2765 IPv4-translated IPv6 (::ffff:0:0/96).
+_IPV4_COMPAT_NETWORK = ipaddress.ip_network("::/96")
+_IPV4_TRANSLATED_NETWORK = ipaddress.ip_network("::ffff:0:0/96")
+_SENSITIVE_REDIRECT_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization"})
 
 
 class UnsafeUrlError(ValueError):
     """URL is not a public http(s) target."""
+
+
+class UnsafeUrlShapeError(UnsafeUrlError):
+    """URL syntax, scheme, credentials, port, or literal host is unsafe."""
+
+
+class ResponseTooLargeError(UnsafeUrlError):
+    """Response body exceeded the configured byte cap."""
+
+
+class UnsafeRedirectError(UnsafeUrlError):
+    """Redirect chain was invalid, exceeded max hops, or targeted a blocked host."""
 
 
 class ClosedConnectionPeerError(RuntimeError):
@@ -130,9 +148,11 @@ def is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
         mapped = ip.ipv4_mapped
         if mapped is not None:
             return is_blocked_ip(mapped)
-        if ip in _NAT64_NETWORK:
+        if ip in _NAT64_NETWORK or ip in _IPV4_TRANSLATED_NETWORK:
             embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
             return is_blocked_ip(embedded)
+        if ip in _IPV4_COMPAT_NETWORK:
+            return True
         sixtofour = ip.sixtofour
         if sixtofour is not None:
             return is_blocked_ip(sixtofour)
@@ -140,7 +160,15 @@ def is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
         if teredo is not None:
             server, client = teredo
             return is_blocked_ip(server) or is_blocked_ip(client)
-    return not ip.is_global
+    return (
+        ip.is_multicast
+        or ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_unspecified
+        or not ip.is_global
+    )
 
 
 def _host_is_blocked_name(host: str) -> bool:
@@ -148,6 +176,61 @@ def _host_is_blocked_name(host: str) -> bool:
     if not name or name in _BLOCKED_HOSTS:
         return True
     return any(name.endswith(suffix) for suffix in _BLOCKED_HOST_SUFFIXES)
+
+
+def _normalize_host_and_url(
+    raw: str, parsed: ParseResult, *, blocked_message: str
+) -> tuple[str, str, ipaddress.IPv4Address | ipaddress.IPv6Address | None]:
+    if "%" in (parsed.netloc or ""):
+        raise UnsafeUrlShapeError("地址包含非法字符")
+    host = parsed.hostname
+    if not host:
+        raise UnsafeUrlShapeError("地址缺少主机名")
+    if ":" in host:
+        literal = parse_ip_literal(host)
+        if literal is None:
+            raise UnsafeUrlShapeError("地址主机名不合法")
+        if is_blocked_ip(literal):
+            raise UnsafeUrlShapeError(blocked_message)
+        return raw, str(literal), literal
+
+    try:
+        remapped = idna.uts46_remap(host, std3_rules=False, transitional=False)
+    except idna.IDNAError as exc:
+        raise UnsafeUrlShapeError("地址主机名不合法") from exc
+    if not remapped or "%" in remapped or any(
+        ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in remapped
+    ):
+        raise UnsafeUrlShapeError("地址主机名不合法")
+    stripped = remapped.rstrip(".")
+    if not stripped or stripped.startswith(".") or ".." in stripped:
+        raise UnsafeUrlShapeError("地址主机名不合法")
+    if not stripped.isascii():
+        try:
+            canonical = idna.encode(stripped, uts46=True).decode("ascii").casefold()
+        except idna.IDNAError as exc:
+            raise UnsafeUrlShapeError("地址主机名不合法") from exc
+    else:
+        canonical = stripped.casefold()
+    if not canonical or _host_is_blocked_name(canonical):
+        raise UnsafeUrlShapeError(blocked_message)
+    literal = parse_ip_literal(canonical)
+    if literal is not None and is_blocked_ip(literal):
+        raise UnsafeUrlShapeError(blocked_message)
+    if canonical != host.casefold() or remapped != host:
+        port = parsed.port
+        netloc = f"{canonical}:{port}" if port is not None else canonical
+        raw = urlunparse(
+            (
+                parsed.scheme,
+                netloc,
+                parsed.path,
+                parsed.params,
+                parsed.query,
+                parsed.fragment,
+            )
+        )
+    return raw, canonical, literal
 
 
 def safe_article_url(url: str) -> str | None:
@@ -164,15 +247,14 @@ def safe_article_url(url: str) -> str | None:
         return None
     if parsed.username is not None or parsed.password is not None:
         return None
-    host = parsed.hostname
-    if not host:
+    try:
+        _ = parsed.port
+        canonical_url, _, _ = _normalize_host_and_url(
+            raw, parsed, blocked_message="不允许内网或本机地址"
+        )
+    except (ValueError, UnsafeUrlError):
         return None
-    if _host_is_blocked_name(host):
-        return None
-    literal = parse_ip_literal(host)
-    if literal is not None and is_blocked_ip(literal):
-        return None
-    return raw.replace("(", "%28").replace(")", "%29")
+    return canonical_url.replace("(", "%28").replace(")", "%29")
 
 
 def _validate_public_http_base(
@@ -180,31 +262,26 @@ def _validate_public_http_base(
 ) -> tuple[str, str, str, int | None, ipaddress.IPv4Address | ipaddress.IPv6Address | None]:
     raw = (url or "").strip()
     if not raw or len(raw) > 2048:
-        raise UnsafeUrlError("地址为空或过长")
+        raise UnsafeUrlShapeError("地址为空或过长")
     if "\\" in raw or any(
         ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw
     ):
-        raise UnsafeUrlError("地址包含非法字符")
+        raise UnsafeUrlShapeError("地址包含非法字符")
     parsed = urlparse(raw)
     if parsed.scheme not in {"http", "https"}:
-        raise UnsafeUrlError("只允许 http 或 https 地址")
+        raise UnsafeUrlShapeError("只允许 http 或 https 地址")
     if parsed.username is not None or parsed.password is not None:
-        raise UnsafeUrlError("不允许带用户名或密码的地址")
-    host = parsed.hostname
-    if not host:
-        raise UnsafeUrlError("地址缺少主机名")
+        raise UnsafeUrlShapeError("不允许带用户名或密码的地址")
     try:
         port = parsed.port
     except ValueError as exc:
-        raise UnsafeUrlError("端口不合法") from exc
+        raise UnsafeUrlShapeError("端口不合法") from exc
     if port == 0:
-        raise UnsafeUrlError("不允许访问该端口")
-    if _host_is_blocked_name(host):
-        raise UnsafeUrlError(blocked_message)
-    literal = parse_ip_literal(host)
-    if literal is not None and is_blocked_ip(literal):
-        raise UnsafeUrlError(blocked_message)
-    return raw, parsed.scheme, host, port, literal
+        raise UnsafeUrlShapeError("不允许访问该端口")
+    canonical_url, host, literal = _normalize_host_and_url(
+        raw, parsed, blocked_message=blocked_message
+    )
+    return canonical_url, parsed.scheme, host, port, literal
 
 
 def assert_public_http_shape(url: str) -> str:
@@ -220,7 +297,7 @@ def assert_public_http_shape(url: str) -> str:
     if literal is not None:
         return raw
     if "." not in _hostname(host):
-        raise UnsafeUrlError("不允许抓取内网或单标签主机名")
+        raise UnsafeUrlShapeError("不允许抓取内网或单标签主机名")
     return raw
 
 
@@ -267,9 +344,73 @@ def assert_public_http_url(
     return raw
 
 
+class _PinnedPublicNetworkBackend(httpcore.SyncBackend):
+    """Resolve direct TCP targets once and connect to a validated public IP.
+
+    Because httpcore invokes ``start_tls`` using the original hostname from the
+    request origin, connecting to the validated IP eliminates DNS-rebinding
+    TOCTOU without breaking TLS SNI or certificate hostname verification.
+    """
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: object = None,
+    ) -> httpcore.NetworkStream:
+        cleaned = host.strip().strip("[]")
+        literal = parse_ip_literal(cleaned)
+        if literal is not None:
+            if is_blocked_ip(literal):
+                raise UnsafeUrlError("不允许访问内网或本机地址")
+            target = str(literal)
+        else:
+            if _host_is_blocked_name(cleaned):
+                raise UnsafeUrlError("不允许访问内网或本机地址")
+            infos = socket.getaddrinfo(cleaned, port, type=socket.SOCK_STREAM)
+            if not infos:
+                raise UnsafeUrlError("无法解析该主机名")
+            validated: list[str] = []
+            for info in infos:
+                ip_text = str(info[4][0]).split("%", 1)[0]
+                ip = ipaddress.ip_address(ip_text)
+                if is_blocked_ip(ip):
+                    raise UnsafeUrlError("不允许访问内网或本机地址")
+                validated.append(ip_text)
+            target = validated[0]
+        return super().connect_tcp(
+            target,
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,  # type: ignore[arg-type]
+        )
+
+
+def build_public_http_client(
+    timeout: float,
+    *,
+    proxy_url: str | None = None,
+    trust_env: bool = True,
+) -> httpx.Client:
+    """Create an httpx.Client whose direct transport pins validated public IPs."""
+    client = httpx.Client(
+        timeout=timeout,
+        proxy=proxy_url,
+        trust_env=trust_env,
+        follow_redirects=False,
+    )
+    pool = getattr(getattr(client, "_transport", None), "_pool", None)
+    if isinstance(pool, httpcore.ConnectionPool):
+        pool._network_backend = _PinnedPublicNetworkBackend()
+    return client
+
+
 def _client(timeout: float) -> httpx.Client:
     """Build the outbound client. Tests replace this with a MockTransport client."""
-    return httpx.Client(timeout=timeout, follow_redirects=False)
+    return build_public_http_client(timeout, trust_env=True)
 
 
 def _host_bypasses_proxy(host: str, no_proxy: str) -> bool:
@@ -428,17 +569,40 @@ _assert_public_peer = assert_public_peer
 def _read_limited(response: httpx.Response, max_bytes: int, deadline: float) -> bytes:
     length = response.headers.get("content-length")
     if length and length.isdigit() and int(length) > max_bytes:
-        raise UnsafeUrlError("响应内容过大")
+        raise ResponseTooLargeError("响应内容过大")
     chunks: list[bytes] = []
     size = 0
     for chunk in response.iter_bytes():
         size += len(chunk)
         if size > max_bytes:
-            raise UnsafeUrlError("响应内容过大")
+            raise ResponseTooLargeError("响应内容过大")
         if time.monotonic() > deadline:
             raise httpx.ReadTimeout("响应读取超时", request=response.request)
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+def _origin_tuple(url: str) -> tuple[str, str, int] | None:
+    parsed = urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").rstrip(".").casefold()
+    if scheme not in {"http", "https"} or not host:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return (scheme, host, port)
+
+
+def _strip_sensitive_headers(headers: dict[str, str]) -> dict[str, str]:
+    return {
+        key: value
+        for key, value in headers.items()
+        if key.lower() not in _SENSITIVE_REDIRECT_HEADERS
+    }
 
 
 def _detached(response: httpx.Response, body: bytes) -> httpx.Response:
@@ -480,18 +644,27 @@ def fetch_public_http(
         max_total_seconds if max_total_seconds is not None else timeout * TOTAL_TIMEOUT_FACTOR
     )
     deadline = time.monotonic() + max(0.5, total_budget)
+    initial_origin = _origin_tuple(current)
+    req_headers = dict(headers)
     with _client(timeout) as client:
-        for _ in range(max_redirects + 1):
+        for hop in range(max_redirects + 1):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise httpx.ReadTimeout("请求总耗时超限")
-            assert_public_http_url(current, resolve=True)
-            if validate_url is not None:
-                validate_url(current)
+            try:
+                current = assert_public_http_url(current, resolve=True)
+                if validate_url is not None:
+                    current = validate_url(current)
+            except UnsafeUrlError as exc:
+                if hop > 0 and not isinstance(exc, UnsafeRedirectError):
+                    raise UnsafeRedirectError(str(exc)) from exc
+                raise
+            if hop > 0 and _origin_tuple(current) != initial_origin:
+                req_headers = _strip_sensitive_headers(req_headers)
             with client.stream(
                 "GET",
                 current,
-                headers=headers,
+                headers=req_headers,
                 timeout=min(timeout, remaining),
             ) as response:
                 _assert_public_peer(response)
@@ -500,7 +673,7 @@ def fetch_public_http(
                 if response.is_redirect:
                     location = response.headers.get("location")
                     if not location:
-                        raise UnsafeUrlError("重定向缺少 Location")
+                        raise UnsafeRedirectError("重定向缺少 Location")
                     current = urljoin(str(response.url), location)
                     continue
                 if response.is_error:
@@ -513,4 +686,4 @@ def fetch_public_http(
                     _detached(response, error_body).raise_for_status()
                 body = _read_limited(response, max_bytes, deadline)
                 return _detached(response, body)
-    raise UnsafeUrlError("重定向次数过多")
+    raise UnsafeRedirectError("重定向次数过多")

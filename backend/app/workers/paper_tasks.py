@@ -1,6 +1,8 @@
 """Paper catalog preparation and isolated, resumable full-text review work."""
 
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, func, or_, select, update
@@ -84,25 +86,28 @@ def route_reviewed_paper(paper_id: int) -> dict[str, object]:
         return {"chats": results}
 
 
-def enqueue_catalog(chat_id: str, *, force: bool = False) -> str:
+def enqueue_catalog(
+    chat_id: str, *, force: bool = False, session: Any | None = None
+) -> str:
     settings = get_settings()
     day = datetime.now(ZoneInfo(settings.schedule_timezone)).date()
-    with SessionLocal() as session:
+    ctx = nullcontext(session) if session is not None else SessionLocal()
+    with ctx as db:
         key = "paper-catalog:" + chat_id + ":" + day.isoformat()
-        session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
-        existing = session.scalar(select(JobRun).where(JobRun.dedupe_key == key))
+        db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
+        existing = db.scalar(select(JobRun).where(JobRun.dedupe_key == key))
         if existing is not None and not force:
             return existing.id
-        job = create_job(session, "paper_discovery", chat_id, dedupe_key=None if force else key)
-        session.commit()
+        job = create_job(db, "paper_discovery", chat_id, dedupe_key=None if force else key)
+        db.commit()
         try:
             task = run_paper_discovery.delay(job.id)
         except Exception:
             mark_job_failed(job, "Catalog queue unavailable, retry from the job center")
-            session.commit()
+            db.commit()
             raise
         job.celery_task_id = str(task.id)
-        session.commit()
+        db.commit()
         return job.id
 
 

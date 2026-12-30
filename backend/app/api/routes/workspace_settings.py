@@ -15,6 +15,7 @@ from app.core.workspace_settings import (
     FIELDS,
     SECRETS,
     Section,
+    resolve_bundled_model_host,
     save_section,
     write_workspace_preferences,
 )
@@ -164,7 +165,9 @@ def public_settings(settings: Settings) -> dict[str, object]:
         ),
         "feishu_meta": read_feishu_meta(settings).model_dump(mode="json"),
         "zotero_local_base_url": settings.zotero_local_base_url,
-        "desktop_ollama_url": os.environ.get("PERSONARADAR_MODEL_HOST")
+        "desktop_ollama_url": (
+            resolve_bundled_model_host() or os.environ.get("PERSONARADAR_MODEL_HOST")
+        )
         if settings.desktop_managed
         else None,
     }
@@ -290,6 +293,25 @@ def save_model(data: ModelInput, settings: Config) -> dict[str, object]:
     return persist("model", model_candidate(settings, data))
 
 
+_MAX_MODEL_PROBE_BYTES = 1 * 1024 * 1024
+
+
+def _read_bounded_probe_bytes(
+    response: httpx.Response, *, max_bytes: int = _MAX_MODEL_PROBE_BYTES
+) -> bytes:
+    raw_len = response.headers.get("content-length")
+    if raw_len and raw_len.isdigit() and int(raw_len) > max_bytes:
+        raise ValueError("模型接口响应超出大小限制")
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.iter_bytes():
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError("模型接口响应超出大小限制")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 @router.post("/model/test")
 def test_model(
     settings: Config, data: ModelInput | None = None, text_only: bool = False
@@ -306,28 +328,33 @@ def test_model(
             base_url = candidate.openai_base_url.rstrip("/")
             host = (urlparse(base_url).hostname or "").lower()
             use_env_proxy = host not in {"127.0.0.1", "localhost", "::1"}
-            response = httpx.get(
-                base_url + "/models",
-                headers=headers,
-                timeout=8,
-                trust_env=use_env_proxy,
-            )
-            if response.status_code == 404:
-                probe = httpx.post(
-                    base_url + "/chat/completions",
-                    headers=headers,
-                    json={
-                        "model": candidate.openai_model,
-                        "messages": [{"role": "user", "content": "ping"}],
-                        "max_tokens": 1,
-                    },
-                    timeout=10,
-                    trust_env=use_env_proxy,
-                )
-                probe.raise_for_status()
-                return {"detail": "已连接，对话接口响应正常。"}
-            response.raise_for_status()
-            models = {row["id"] for row in response.json()["data"]}
+            with httpx.Client(trust_env=use_env_proxy, follow_redirects=False) as client:
+                with client.stream(
+                    "GET", base_url + "/models", headers=headers, timeout=8
+                ) as response:
+                    status_code = response.status_code
+                    body = b"" if status_code == 404 else _read_bounded_probe_bytes(response)
+                    if status_code != 404:
+                        response.raise_for_status()
+                if status_code == 404:
+                    with client.stream(
+                        "POST",
+                        base_url + "/chat/completions",
+                        headers=headers,
+                        json={
+                            "model": candidate.openai_model,
+                            "messages": [{"role": "user", "content": "ping"}],
+                            "max_tokens": 1,
+                        },
+                        timeout=10,
+                    ) as probe:
+                        _read_bounded_probe_bytes(probe)
+                        probe.raise_for_status()
+                    return {"detail": "已连接，对话接口响应正常。"}
+            import json
+
+            parsed = json.loads(body.decode("utf-8"))
+            models = {row["id"] for row in parsed["data"]}
             if candidate.openai_model not in models:
                 raise HTTPException(422, "服务可达，模型列表中没有该模型。")
     except (LlmConfigurationError, LlmUnavailableError) as exc:
@@ -378,29 +405,34 @@ def save_zotero(data: ZoteroInput, settings: Config) -> dict[str, object]:
     else:
         next_pwd = SecretStr(settings.zotero_webdav_password.get_secret_value().strip())
 
-    if data.mode == "web" and strategy == "webdav":
+    prev_norm = ""
+    if settings.zotero_webdav_url.strip():
         try:
-            normalized_url = normalize_webdav_base_url(next_url)
+            prev_norm = normalize_webdav_base_url(settings.zotero_webdav_url)
+        except ZoteroClientError:
+            prev_norm = settings.zotero_webdav_url.strip()
+
+    normalized_next_url = ""
+    if next_url:
+        try:
+            normalized_next_url = normalize_webdav_base_url(next_url)
         except ZoteroClientError as exc:
             raise HTTPException(422, exc.message) from exc
+
+    url_changed = normalized_next_url != prev_norm
+    if data.mode == "web" and strategy == "webdav":
+        if not normalized_next_url:
+            raise HTTPException(422, "请填写有效的 WebDAV 地址。")
         if not next_user:
             raise HTTPException(422, "使用 WebDAV 直传时，请填写 WebDAV 用户名。")
-        prev_norm = ""
-        if settings.zotero_webdav_url.strip():
-            try:
-                prev_norm = normalize_webdav_base_url(settings.zotero_webdav_url)
-            except ZoteroClientError:
-                prev_norm = settings.zotero_webdav_url.strip()
-        if not next_pwd.get_secret_value() or (
-            prev_norm and normalized_url != prev_norm and cleaned_dav_pwd is None
-        ):
+        if not next_pwd.get_secret_value() or (url_changed and cleaned_dav_pwd is None):
             raise HTTPException(422, "请为此 WebDAV 地址输入密码或应用专用密码。")
-        next_url = normalized_url
-    elif next_url:
-        try:
-            next_url = normalize_webdav_base_url(next_url)
-        except ZoteroClientError as exc:
-            raise HTTPException(422, exc.message) from exc
+        next_url = normalized_next_url
+    else:
+        # Never bind a previously saved password to a different or cleared WebDAV URL.
+        if url_changed and cleaned_dav_pwd is None and next_pwd.get_secret_value():
+            next_pwd = SecretStr("")
+        next_url = normalized_next_url
 
     updates.update(
         zotero_webdav_url=next_url,

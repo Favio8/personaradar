@@ -135,7 +135,7 @@ def start_search(
         payload.request_key,
     )
     session.commit()
-    dispatch_research_job(job.id)
+    dispatch_research_job(job.id, session=session)
     return {"id": job.id, "status": job.status}
 
 
@@ -165,7 +165,7 @@ def retry_search(
     if job.status != "pending":
         job.status, job.celery_task_id, job.error, job.finished_at = "pending", None, None, None
     session.commit()
-    dispatch_research_job(job.id)
+    dispatch_research_job(job.id, session=session)
     return {"id": job.id, "status": job.status}
 
 
@@ -234,7 +234,7 @@ def _candidate_command(
         raise HTTPException(exc.status_code, exc.message) from exc
     session.commit()
     if not withdraw and origin.job_id:
-        dispatch_research_job(origin.job_id)
+        dispatch_research_job(origin.job_id, session=session)
     return candidate_payload(
         session, _material(session, direction_id, material_id, account_id, admin)
     )

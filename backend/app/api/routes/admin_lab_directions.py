@@ -8,8 +8,9 @@ from urllib.parse import quote, unquote
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
-from app.api.security import AdminPrincipal, require_admin
+from app.api.security import AdminPrincipal, extract_client_ip, require_admin
 from app.core.config import get_settings
 from app.db.models_lab_directions import (
     AI_FAILED,
@@ -82,7 +83,7 @@ def _audit(
         direction_id,
         before=before,
         after=after,
-        ip_address=request.client.host if request.client else None,
+        ip_address=extract_client_ip(request, get_settings()),
     )
 
 
@@ -311,6 +312,9 @@ def restore_direction(
     except LabDirectionError as exc:
         session.rollback()
         raise _fail(exc) from exc
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(409, "已有同名的待审批或进行中方向") from exc
 
 
 @router.delete("/{direction_id}")
@@ -506,29 +510,34 @@ async def upload_material(
                     detail={"code": "file_too_large", "message": "PDF 超过大小上限"},
                 )
             chunks.extend(chunk)
-        direction = lab_directions.load_direction(session, direction_id)
-        material, duplicate = lab_materials.create_upload(
-            session,
-            direction,
-            None,
-            filename=filename,
-            content_type=content_type,
-            data=bytes(chunks),
-            kind=kind,
-            actor_kind="admin",
-            actor_admin_id=principal.user_id,
-        )
-        session.commit()
-        if not duplicate:
-            _process_after_create(session, material)
+        data = bytes(chunks)
+
+        def _persist_upload() -> dict[str, object]:
+            direction = lab_directions.load_direction(session, direction_id)
+            material, duplicate = lab_materials.create_upload(
+                session,
+                direction,
+                None,
+                filename=filename,
+                content_type=content_type,
+                data=data,
+                kind=kind,
+                actor_kind="admin",
+                actor_admin_id=principal.user_id,
+            )
             session.commit()
-            session.refresh(material)
-        return {
-            "duplicate": duplicate,
-            "material": lab_materials.serialize_material(
-                material, is_admin=True, direction=direction
-            ),
-        }
+            if not duplicate:
+                _process_after_create(session, material)
+                session.commit()
+                session.refresh(material)
+            return {
+                "duplicate": duplicate,
+                "material": lab_materials.serialize_material(
+                    material, is_admin=True, direction=direction
+                ),
+            }
+
+        return await run_in_threadpool(_persist_upload)
     except LabDirectionError as exc:
         session.rollback()
         raise _fail(exc) from exc
@@ -671,6 +680,7 @@ def download_material(
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
             "Content-Length": str(len(data)),
             "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
         },
     )
 
