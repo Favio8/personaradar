@@ -377,6 +377,9 @@ def restore(session: Session, admin_id: int | None, direction_id: int) -> LabDir
     direction = load_direction(session, direction_id, for_update=True)
     if direction.status != DIRECTION_ARCHIVED:
         raise LabDirectionError("invalid_state", "仅已归档方向可恢复", 409)
+    _ensure_live_name_free(session, direction.name_key, exclude_id=direction.id)
+    if direction.owner_account_id is not None:
+        validate_owner(session, direction.owner_account_id)
     direction.status = DIRECTION_ACTIVE
     direction.archived_at = None
     _touch(direction)

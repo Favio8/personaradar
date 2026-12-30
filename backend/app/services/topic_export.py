@@ -23,9 +23,6 @@ from docx.text.run import Run
 from fastapi import HTTPException
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
-from redis import Redis
-from redis.backoff import NoBackoff
-from redis.retry import Retry
 
 from app.core.config import get_settings
 from app.services.safe_http import safe_article_url
@@ -114,27 +111,20 @@ def snapshot(data: dict[str, Any]) -> ReportDocument:
 
 
 def limit_export(actor: str) -> None:
-    client = Redis.from_url(
-        get_settings().redis_url,
-        socket_connect_timeout=1,
-        socket_timeout=2,
-        retry=Retry(NoBackoff(), 0),
-    )
+    from app.api.security import atomic_incr_with_ttl
+    from app.core.redis import get_redis
+
     key = "topic-export:" + hashlib.sha256(actor.encode()).hexdigest()
     key += datetime.now(ZoneInfo("Asia/Shanghai")).strftime(":%Y%m%d%H%M")
     try:
-        with client.pipeline() as pipeline:
-            pipeline.incr(key)
-            pipeline.expire(key, 120)
-            count, _ = pipeline.execute()
-        if int(count) > 10:
+        client = get_redis(redis_url=get_settings().redis_url)
+        count = atomic_incr_with_ttl(client, key, 120)
+        if count > 10:
             raise HTTPException(429, "导出过于频繁，请稍后再试")
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(503, "导出限流服务暂不可用，请稍后再试") from exc
-    finally:
-        client.close()
 
 
 def filename(title: str, format: ExportFormat) -> str:

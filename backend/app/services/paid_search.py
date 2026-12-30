@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -17,6 +18,8 @@ from app.core.config import Settings
 from app.core.redis import get_redis
 from app.db.models import PaidSearchDailyBudget, PaidSearchReceipt, TopicReport
 from app.services.safe_http import UnsafeUrlError, assert_public_http_url, safe_article_url
+
+logger = logging.getLogger(__name__)
 
 TAVILY_URL = "https://api.tavily.com/search"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -327,7 +330,10 @@ class PaidSearchService:
             delay = max(60, int((until - now).total_seconds()) if until else 60)
             if response.status_code in {432, 433}:
                 delay = 86400
-            self._redis.set("paid-search:tavily:cooldown", "1", ex=delay)
+            try:
+                self._redis.set("paid-search:tavily:cooldown", "1", ex=delay)
+            except Exception:
+                logger.warning("Failed to record Tavily cooldown key in Redis")
             self._mark_unknown(receipt, str(response.status_code))
             raise PaidSearchBlocked("unknown")
         if response.status_code >= 300:
@@ -458,18 +464,6 @@ class PaidSearchService:
         )
         if scope_limit > 0 and len(list(used)) >= scope_limit:
             raise PaidSearchBlocked("report_limit")
-        if scope_kind != "topic_report":
-            from app.services.paper_budgets import PaperWorkPaused, reserve_request
-
-            try:
-                reserve_request(
-                    self._session,
-                    "paper_tencent",
-                    self._settings.paper_search_tencent_daily_calls,
-                    commit=False,
-                )
-            except PaperWorkPaused:
-                raise PaidSearchBlocked("daily_budget") from None
         database_now = self._session.scalar(select(func.now()))
         day = shanghai_budget_date(database_now or now)
         budget = self._lock_budget(day, create=True)
@@ -483,6 +477,18 @@ class PaidSearchService:
             raise PaidSearchBlocked("daily_budget")
         if budget.blocked_reason in {"daily_budget", "budget_zero"}:
             budget.blocked_reason = None
+        if scope_kind != "topic_report":
+            from app.services.paper_budgets import PaperWorkPaused, reserve_request
+
+            try:
+                reserve_request(
+                    self._session,
+                    "paper_tencent",
+                    self._settings.paper_search_tencent_daily_calls,
+                    commit=False,
+                )
+            except PaperWorkPaused:
+                raise PaidSearchBlocked("daily_budget") from None
         receipt = PaidSearchReceipt(
             provider=self.provider,
             report_id=report_id if scope_kind == "topic_report" else None,
@@ -554,8 +560,15 @@ class PaidSearchService:
             client.close()
 
     def _release_failed(self, receipt: PaidSearchReceipt, code: str) -> None:
+        self._session.refresh(receipt, with_for_update=True)
+        if receipt.status not in {"in_flight", "unknown"}:
+            return
+        previous_status = receipt.status
         budget = self._lock_budget(receipt.budget_date)
-        budget.reserved_credits = max(0, budget.reserved_credits - receipt.reserved_credits)
+        if previous_status == "unknown":
+            budget.unknown_credits = max(0, budget.unknown_credits - receipt.reserved_credits)
+        else:
+            budget.reserved_credits = max(0, budget.reserved_credits - receipt.reserved_credits)
         receipt.status = "failed"
         receipt.error_code = code
         receipt.finished_at = datetime.now(UTC)

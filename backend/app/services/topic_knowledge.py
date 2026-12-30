@@ -16,13 +16,12 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from pypdf import PdfReader
-from redis import Redis
-from redis.backoff import NoBackoff
-from redis.retry import Retry
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.security import atomic_incr_with_ttl
 from app.core.config import get_settings
+from app.core.redis import get_redis
 from app.db.models import KnowledgeBase, TopicReport
 from app.db.models_libraries import (
     TopicKnowledgeAnswer,
@@ -450,44 +449,46 @@ def fetch_resource(session: Session, resource_id: str) -> dict[str, object]:
         )
     except Exception:
         row.error, row.status = "资料获取或解析失败，可稍后重试或补传", "failed"
-    session.refresh(report)
-    session.refresh(kb)
-    if report.generation != version.report_generation or kb.version != version.version:
+    fresh_report = session.get(TopicReport, kb.report_id, populate_existing=True)
+    fresh_kb = session.get(KnowledgeBase, version.kb_id, populate_existing=True)
+    locked_version = session.scalar(
+        select(TopicKnowledgeVersion)
+        .where(TopicKnowledgeVersion.id == version.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if (
+        fresh_report is None
+        or fresh_kb is None
+        or locked_version is None
+        or fresh_report.generation != locked_version.report_generation
+        or fresh_kb.version != locked_version.version
+    ):
         session.rollback()
         return {"ok": False, "reason": "stale_generation"}
     session.flush()
-    finish_version(session, version)
+    finish_version(session, locked_version)
     session.commit()
     return {"ok": row.status in {"pdf", "html", "abstract"}, "status": row.status}
 
 
 def limit_ask(actor: str) -> None:
     settings = get_settings()
-    client = Redis.from_url(
-        settings.redis_url, socket_connect_timeout=2, socket_timeout=2, retry=Retry(NoBackoff(), 0)
-    )
     now = datetime.now(ZoneInfo(settings.schedule_timezone))
     base = "topic-kb:ask:" + hashlib.sha256(actor.encode()).hexdigest()
     try:
-        with client.pipeline() as pipeline:
-            for suffix, ttl in (
-                (now.strftime("%Y%m%d%H%M"), 120),
-                (now.strftime("%Y%m%d"), 172800),
-            ):
-                pipeline.incr(base + suffix)
-                pipeline.expire(base + suffix, ttl)
-            values = pipeline.execute()
+        client = get_redis(redis_url=settings.redis_url)
+        minute_count = atomic_incr_with_ttl(client, base + now.strftime("%Y%m%d%H%M"), 120)
+        day_count = atomic_incr_with_ttl(client, base + now.strftime("%Y%m%d"), 172800)
         if (
-            int(values[0]) > settings.topic_knowledge_ask_per_minute
-            or int(values[2]) > settings.topic_knowledge_ask_per_day
+            minute_count > settings.topic_knowledge_ask_per_minute
+            or day_count > settings.topic_knowledge_ask_per_day
         ):
             raise HTTPException(429, "提问次数已达上限，请稍后再试")
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(503, "问答限流服务暂不可用，请稍后再试") from exc
-    finally:
-        client.close()
 
 
 STOP_TERMS = {

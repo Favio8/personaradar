@@ -53,8 +53,11 @@ def paper_input_hash(paper: Paper) -> str:
 def model_configuration(settings: Settings) -> str:
     return fingerprint(
         [
+            settings.llm_provider,
             settings.openai_model,
             settings.openai_base_url,
+            settings.ollama_base_url if settings.llm_provider == "ollama" else "",
+            settings.minicpm_text_model if settings.llm_provider == "ollama" else "",
             settings.fallback_openai_model,
             settings.fallback_openai_base_url,
         ]
@@ -85,11 +88,14 @@ def current_review(session: Session, paper: Paper, settings: Settings) -> PaperR
     if task is None or task.status != "ready" or not task.review_id:
         return None
     review = session.get(PaperReview, task.review_id)
+    allowed_models = {settings.openai_model, settings.fallback_openai_model}
+    if settings.llm_provider == "ollama" and settings.minicpm_text_model:
+        allowed_models.add(settings.minicpm_text_model)
     if (
         review is None
         or review.input_hash != paper_input_hash(paper)
         or review.rule_version != settings.paper_review_rule_version
-        or review.model not in {settings.openai_model, settings.fallback_openai_model}
+        or review.model not in allowed_models
         or review.usage.get("model_configuration") != model_configuration(settings)
     ):
         return None
@@ -309,16 +315,24 @@ def supplementary_resources(
     for url in candidates[:4]:
         try:
             body, mime, final_url = fetch_bytes(url, settings, min(deadline, time.monotonic() + 15))
-            text = (
+            normalized_mime = (mime or "").split(";", 1)[0].strip().casefold()
+            is_text_like = normalized_mime.startswith("text/") or any(
+                token in normalized_mime for token in ("html", "json", "xml", "markdown")
+            )
+            if not is_text_like:
+                statuses[url] = "verified"
+                continue
+            raw_text = (
                 str(trafilatura.extract(body, include_tables=True) or "")
-                if "html" in mime
+                if "html" in normalized_mime
                 else body.decode("utf-8", "replace")
             )
+            text = raw_text.replace("\x00", "")
             locator = "resource:" + hashlib.sha256(url.encode()).hexdigest()[:12]
             segments.append({"locator": locator, "source_url": url, "text": text[:12000]})
             parser = DocumentLinks(final_url)
-            if "html" in mime:
-                parser.feed(body.decode("utf-8", "replace"))
+            if "html" in normalized_mime:
+                parser.feed(body.decode("utf-8", "replace").replace("\x00", ""))
             links.extend(
                 {"url": value, "locator": locator}
                 for value in dict.fromkeys([*parser.links, *observed_urls(text)])

@@ -26,6 +26,10 @@ def _build_beat_schedule(cfg: Settings) -> dict[str, dict[str, object]]:
             "task": "research_radar.daily_profile_decay",
             "schedule": crontab(hour=3, minute=0),
         },
+        "cleanup-stale-records": {
+            "task": "research_radar.cleanup_stale_records",
+            "schedule": crontab(hour=3, minute=55),
+        },
         "process-night-queue": {
             "task": "research_radar.process_night_queue",
             "schedule": crontab(),
@@ -174,6 +178,7 @@ def _build_beat_schedule(cfg: Settings) -> dict[str, dict[str, object]]:
         desktop_allowed = {
             "reconcile-stuck-jobs",
             "daily-profile-decay",
+            "cleanup-stale-records",
             "expire-direction-tasks",
             "cleanup-direction-files",
             "reconcile-research-updates",
@@ -260,7 +265,10 @@ celery_app.conf.update(
         "research_radar.reconcile_research_updates": {
             "queue": "desktop_maintenance" if settings.desktop_managed else "core",
         },
-        "research_radar.reconcile_topic_research": {
+        "research_radar.reconcile_topics": {
+            "queue": "desktop_maintenance" if settings.desktop_managed else "core",
+        },
+        "research_radar.recover_primary_model": {
             "queue": "desktop_maintenance" if settings.desktop_managed else "core",
         },
         "research_radar.expire_direction_tasks": {
@@ -272,14 +280,21 @@ celery_app.conf.update(
         "research_radar.daily_profile_decay": {
             "queue": "desktop_maintenance" if settings.desktop_managed else "core",
         },
+        "research_radar.cleanup_stale_records": {
+            "queue": "desktop_maintenance" if settings.desktop_managed else "core",
+        },
         "research_radar.run_paper_abstract_translation": {
             "queue": "desktop_interactive" if settings.desktop_managed else "llm",
         },
         "research_radar.run_zotero_export": {
             "queue": "desktop_interactive" if settings.desktop_managed else "core",
         },
-        "research_radar.run_desktop_news": {"queue": "desktop_news"},
-        "research_radar.run_subscription_news_summary": {"queue": "desktop_interactive"},
+        "research_radar.run_desktop_news": {
+            "queue": "desktop_news" if settings.desktop_managed else "core",
+        },
+        "research_radar.run_subscription_news_summary": {
+            "queue": "desktop_interactive" if settings.desktop_managed else "llm",
+        },
         "research_radar.enrich_lab_material": {"queue": "llm"},
         "research_radar.generate_lab_knowledge": {"queue": "llm"},
         "research_radar.rebuild_lab_profile": {"queue": "llm"},

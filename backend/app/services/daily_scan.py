@@ -1,7 +1,7 @@
 """Daily desktop scans use the same persisted jobs as scans started by hand."""
 
 import logging
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
@@ -109,7 +109,7 @@ def preparation_slot(
         today.date() + timedelta(days=1), time.fromisoformat(prefs.time_of_day), today.tzinfo
     )
     lead = PAPER_PREPARE_LEAD if settings.desktop_managed else timedelta()
-    return tomorrow if tomorrow - lead <= now else today
+    return tomorrow if tomorrow.astimezone(UTC) - lead <= now.astimezone(UTC) else today
 
 def slot_key(account_id: int, scheduled_for: datetime) -> str:
     return f"daily-radar-scan:{account_id}:{scheduled_for.date().isoformat()}"
@@ -143,8 +143,8 @@ def preferences_payload(
     lead = PAPER_PREPARE_LEAD if settings.desktop_managed else timedelta()
     retry_due = False
     if eligible and retry is not None and retry.astimezone(slot.tzinfo).date() <= slot.date():
-        next_run = max(retry, slot - lead)
-        retry_due = next_run <= now
+        next_run = max(retry.astimezone(UTC), slot.astimezone(UTC) - lead).astimezone(slot.tzinfo)
+        retry_due = next_run.astimezone(UTC) <= now.astimezone(UTC)
     elif available or (eligible and prepared):
         next_run = slot
     else:
@@ -169,8 +169,9 @@ def claim_due_scan(session: Session, settings: Settings, now: datetime) -> str |
         return None
     initial_slot = preparation_slot(now, settings, initial_prefs)
     lead = PAPER_PREPARE_LEAD if settings.desktop_managed else timedelta()
+    now_utc = now.astimezone(UTC)
     if (
-        initial_slot - lead > now
+        initial_slot.astimezone(UTC) - lead > now_utc
         or (initial_prefs.enabled_since and initial_slot < initial_prefs.enabled_since)
     ):
         return None
@@ -200,7 +201,7 @@ def claim_due_scan(session: Session, settings: Settings, now: datetime) -> str |
     prefs = read_preferences(settings)
     slot = preparation_slot(now, settings, prefs)
     if (
-        not prefs.enabled or slot - lead > now
+        not prefs.enabled or slot.astimezone(UTC) - lead > now_utc
         or (prefs.enabled_since and slot < prefs.enabled_since)
     ):
         return None

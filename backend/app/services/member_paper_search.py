@@ -16,7 +16,7 @@ from app.db.models import JobRun, MemberProfile, Paper
 from app.schemas.llm import DirectionContext
 from app.services.follow_service import PAPER_SOURCES, paper_sources_payload
 from app.services.jobs import create_job
-from app.services.material_candidates import paper_readable
+from app.services.material_candidates import paper_readable, readable_papers_filter
 from app.services.paper_budgets import cached_query
 from app.services.paper_discovery import candidate_payload
 from app.services.paper_ingestion import PaperIdentityConflict, persist_candidate
@@ -412,14 +412,14 @@ def run_search(session: Session, settings: Settings, job: JobRun) -> dict[str, A
                     Paper.doi.ilike(pattern, escape="\\"),
                 ))
             conditions.append(or_(*alternatives))
-        query = select(Paper).where(and_(*conditions) if mode == "all" else or_(*conditions))
+        query = select(Paper.id).where(and_(*conditions) if mode == "all" else or_(*conditions))
         if year:
             query = query.where(func.extract("year", Paper.published_at) == year)
-        ids = [
-            paper.id
-            for paper in session.scalars(query.order_by(Paper.published_at.desc(), Paper.id))
-            if paper_readable(session, paper, account_id)
-        ]
+        if account_id is not None:
+            query = query.where(readable_papers_filter(account_id))
+        ids = list(
+            session.scalars(query.order_by(Paper.published_at.desc(), Paper.id).limit(500))
+        )
     reasons: dict[str, str] = {}
     if personalized:
         exclusions = list(dict.fromkeys([

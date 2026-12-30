@@ -8,7 +8,7 @@ from celery import Task, chord, group
 from celery.exceptions import SoftTimeLimitExceeded
 from redis import Redis
 from redis.exceptions import LockError
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -51,6 +51,8 @@ logger = logging.getLogger(__name__)
 _KIND_MIN_TIMEOUT_MINUTES: dict[str, int] = {
     "daily_digest": 35,
     "feishu_digest": 35,
+    "feishu_search": 35,
+    "feishu_test_digest": 35,
     "manual_digest": 35,
     "retry_daily_digest": 35,
     "scheduled_prepare": 35,
@@ -60,9 +62,15 @@ _KIND_MIN_TIMEOUT_MINUTES: dict[str, int] = {
     "manual_news_digest": 25,
     "manual_reanalyze": 25,
     "paper_discovery": 25,
+    "member_paper_search": 25,
+    "material_candidate": 25,
+    "material_paper_analysis": 25,
 }
 _TERMINAL_JOB_STATUSES = frozenset(
     {JobStatus.COMPLETED.value, JobStatus.FAILED.value, JobStatus.CANCELLED.value}
+)
+_RESEARCH_RECONCILED_KINDS = frozenset(
+    {"member_paper_search", "material_candidate", "material_paper_analysis"}
 )
 
 
@@ -194,6 +202,16 @@ def terminal_failure_message(error: Exception) -> str:
     return f"任务在自动重试后仍然失败：{message[:200]}"
 
 
+def _is_final_retry(task: Task, *, max_retries: int = 3) -> bool:
+    return int(task.request.retries) >= max_retries
+
+
+def _mark_retry_pending(job: JobRun, exc: Exception) -> None:
+    job.status = JobStatus.PENDING.value
+    job.error = str(exc)[:4000]
+    job.result = {**(job.result or {}), "last_retry_error": str(exc)[:1000]}
+
+
 def _with_retry(task: Task, exc: Exception) -> NoReturn:
     retries = int(task.request.retries)
     if retries >= 3:
@@ -265,69 +283,79 @@ def start_personalized_digest(
                 # Stale lock from our own prior run; reclaim it with a fresh TTL.
                 redis.set(key, job.id, ex=3600)
         try:
-            paper_ids = PipelineService(
-                session,
-                cancel_check=lambda: cancellation_requested(job_id),
-            ).discover_personalized(job)
+            try:
+                paper_ids = PipelineService(
+                    session,
+                    cancel_check=lambda: cancellation_requested(job_id),
+                ).discover_personalized(job)
+            except SoftTimeLimitExceeded:
+                session.rollback()
+                current = session.get(JobRun, job_id)
+                paper_ids = candidate_paper_ids_from_job(current)
+                if not paper_ids:
+                    _release_personalized_slot(job.chat_id, job.id)
+                    if current is not None:
+                        mark_job_failed(
+                            current, "Soft time limit during discovery with no candidates"
+                        )
+                        _fail_member_runs(session, job_id, RuntimeError("soft time limit"))
+                        session.commit()
+                    raise
+                logger.warning(
+                    "Personalized discovery job %s hit soft time limit; continuing with %d papers",
+                    job_id,
+                    len(paper_ids),
+                )
+                job = current or job
+
+            if not paper_ids:
+                task = finalize_personalized_digest.delay(
+                    [], job_id, push_when_ready, source_message_id
+                )
+                job.celery_task_id = task.id
+                session.commit()
+                return {"queued": True, "papers": 0, "callback_task_id": task.id}
+
+            header = group(
+                analyze_personalized_paper.s(job_id, paper_id).set(queue="llm")
+                for paper_id in paper_ids
+            )
+            callback = finalize_personalized_digest.s(
+                job_id, push_when_ready, source_message_id
+            ).set(
+                queue="core",
+                link_error=[
+                    fail_personalized_chord.s(
+                        job_id=job_id, source_message_id=source_message_id
+                    ).set(queue="core")
+                ],
+            )
+            async_result = chord(header)(callback)
+            job.celery_task_id = async_result.id
+            session.commit()
+            return {
+                "queued": True,
+                "papers": len(paper_ids),
+                "callback_task_id": async_result.id,
+            }
         except JobCancelledError:
             _release_personalized_slot(job.chat_id, job.id)
             return _cancel_job(session, job_id)
         except SoftTimeLimitExceeded:
-            session.rollback()
-            current = session.get(JobRun, job_id)
-            paper_ids = candidate_paper_ids_from_job(current)
-            if not paper_ids:
-                _release_personalized_slot(job.chat_id, job.id)
-                if current is not None:
-                    mark_job_failed(current, "Soft time limit during discovery with no candidates")
-                    _fail_member_runs(session, job_id, RuntimeError("soft time limit"))
-                    session.commit()
-                raise
-            logger.warning(
-                "Personalized discovery job %s hit soft time limit; continuing with %d papers",
-                job_id,
-                len(paper_ids),
-            )
-            job = current or job
+            raise
         except Exception as exc:
             _release_personalized_slot(job.chat_id, job.id)
             session.rollback()
             current = session.get(JobRun, job_id)
             if current is not None:
-                mark_job_failed(current, str(exc))
-                _fail_member_runs(session, job_id, exc)
+                if _is_final_retry(self):
+                    mark_job_failed(current, str(exc))
+                    _fail_member_runs(session, job_id, exc)
+                else:
+                    _mark_retry_pending(current, exc)
                 session.commit()
             logger.exception("Personalized discovery job %s failed", job_id)
             _with_retry(self, exc)
-
-        if not paper_ids:
-            task = finalize_personalized_digest.delay(
-                [], job_id, push_when_ready, source_message_id
-            )
-            job.celery_task_id = task.id
-            session.commit()
-            return {"queued": True, "papers": 0, "callback_task_id": task.id}
-
-        header = group(
-            analyze_personalized_paper.s(job_id, paper_id).set(queue="llm")
-            for paper_id in paper_ids
-        )
-        callback = finalize_personalized_digest.s(job_id, push_when_ready, source_message_id).set(
-            queue="core",
-            link_error=[
-                fail_personalized_chord.s(
-                    job_id=job_id, source_message_id=source_message_id
-                ).set(queue="core")
-            ],
-        )
-        async_result = chord(header)(callback)
-        job.celery_task_id = async_result.id
-        session.commit()
-        return {
-            "queued": True,
-            "papers": len(paper_ids),
-            "callback_task_id": async_result.id,
-        }
 
 
 @celery_app.task(
@@ -481,6 +509,28 @@ def start_continuous_ingest(self: Task, job_id: str) -> dict[str, object]:
                 session,
                 cancel_check=lambda: cancellation_requested(job_id),
             ).discover_continuous_ingest(job)
+            if not paper_ids:
+                task = finalize_continuous_ingest.delay([], job_id)
+                job.celery_task_id = task.id
+                session.commit()
+                return {"queued": True, "papers": 0, "callback_task_id": task.id}
+
+            header = group(
+                analyze_personalized_paper.s(job_id, paper_id).set(queue="llm")
+                for paper_id in paper_ids
+            )
+            callback = finalize_continuous_ingest.s(job_id).set(
+                queue="core",
+                link_error=[fail_continuous_chord.s(job_id=job_id).set(queue="core")],
+            )
+            async_result = chord(header)(callback)
+            job.celery_task_id = async_result.id
+            session.commit()
+            return {
+                "queued": True,
+                "papers": len(paper_ids),
+                "callback_task_id": async_result.id,
+            }
         except JobCancelledError:
             _release_personalized_slot(job.chat_id, job.id)
             return _cancel_job(session, job_id)
@@ -489,33 +539,13 @@ def start_continuous_ingest(self: Task, job_id: str) -> dict[str, object]:
             session.rollback()
             current = session.get(JobRun, job_id)
             if current is not None:
-                mark_job_failed(current, str(exc))
+                if _is_final_retry(self):
+                    mark_job_failed(current, str(exc))
+                else:
+                    _mark_retry_pending(current, exc)
                 session.commit()
             logger.exception("Continuous ingest discovery job %s failed", job_id)
             _with_retry(self, exc)
-
-        if not paper_ids:
-            task = finalize_continuous_ingest.delay([], job_id)
-            job.celery_task_id = task.id
-            session.commit()
-            return {"queued": True, "papers": 0, "callback_task_id": task.id}
-
-        header = group(
-            analyze_personalized_paper.s(job_id, paper_id).set(queue="llm")
-            for paper_id in paper_ids
-        )
-        callback = finalize_continuous_ingest.s(job_id).set(
-            queue="core",
-            link_error=[fail_continuous_chord.s(job_id=job_id).set(queue="core")],
-        )
-        async_result = chord(header)(callback)
-        job.celery_task_id = async_result.id
-        session.commit()
-        return {
-            "queued": True,
-            "papers": len(paper_ids),
-            "callback_task_id": async_result.id,
-        }
 
 
 @celery_app.task(bind=True, name="research_radar.finalize_continuous_ingest")
@@ -623,7 +653,13 @@ def dispatch_continuous_ingest() -> dict[str, object]:
                 session.rollback()
                 skipped.append(chat.chat_id)
                 continue
-            task = start_continuous_ingest.delay(job.id)
+            try:
+                task = start_continuous_ingest.delay(job.id)
+            except Exception as exc:
+                mark_job_failed(job, f"Task queue unavailable: {type(exc).__name__}")
+                session.commit()
+                logger.exception("Failed to enqueue continuous_ingest job %s", job.id)
+                continue
             job.celery_task_id = task.id
             session.commit()
             dispatched.append(job.id)
@@ -658,7 +694,13 @@ def dispatch_news_ingest() -> dict[str, object]:
         except IntegrityError:
             session.rollback()
             return {"status": "skipped"}
-        task = run_news_ingest.delay(job.id)
+        try:
+            task = run_news_ingest.delay(job.id)
+        except Exception as exc:
+            mark_job_failed(job, f"Task queue unavailable: {type(exc).__name__}")
+            session.commit()
+            logger.exception("Failed to enqueue news_ingest job %s", job.id)
+            return {"status": "failed", "job_id": job.id}
         job.celery_task_id = task.id
         session.commit()
         return {"status": "dispatched", "job_id": job.id}
@@ -705,7 +747,10 @@ def run_news_ingest(self: Task, job_id: str) -> dict[str, object]:
             session.rollback()
             current = session.get(JobRun, job_id)
             if current is not None:
-                mark_job_failed(current, str(exc))
+                if _is_final_retry(self):
+                    mark_job_failed(current, str(exc))
+                else:
+                    _mark_retry_pending(current, exc)
                 session.commit()
             logger.exception("News ingest job %s failed", job_id)
             _with_retry(self, exc)
@@ -736,7 +781,10 @@ def run_news_digest(self: Task, job_id: str, *, force: bool = False) -> dict[str
                     **current.result,
                     "error_stage": current.result.get("stage", "preparing"),
                 }
-                mark_job_failed(current, str(exc))
+                if _is_final_retry(self):
+                    mark_job_failed(current, str(exc))
+                else:
+                    _mark_retry_pending(current, exc)
                 session.commit()
             logger.exception("News digest job %s failed", job_id)
             _with_retry(self, exc)
@@ -770,7 +818,10 @@ def prepare_news_digest(self: Task, job_id: str) -> dict[str, object]:
                     **current.result,
                     "error_stage": current.result.get("stage", "preparing"),
                 }
-                mark_job_failed(current, str(exc))
+                if _is_final_retry(self):
+                    mark_job_failed(current, str(exc))
+                else:
+                    _mark_retry_pending(current, exc)
                 session.commit()
             logger.exception("News prepare job %s failed", job_id)
             _with_retry(self, exc)
@@ -796,7 +847,10 @@ def push_news_prepared(self: Task, job_id: str) -> dict[str, object]:
                     **current.result,
                     "error_stage": current.result.get("stage", "delivering"),
                 }
-                mark_job_failed(current, str(exc))
+                if _is_final_retry(self):
+                    mark_job_failed(current, str(exc))
+                else:
+                    _mark_retry_pending(current, exc)
                 session.commit()
             logger.exception("News push job %s failed", job_id)
             _with_retry(self, exc)
@@ -885,10 +939,13 @@ def run_digest(
                     **current.result,
                     "retry_errors": [*history, str(exc)[:1000]][-3:],
                 }
-                mark_job_failed(current, str(exc))
+                if _is_final_retry(self):
+                    mark_job_failed(current, str(exc))
+                else:
+                    _mark_retry_pending(current, exc)
                 session.commit()
             logger.exception("Digest job %s failed", job_id)
-            if int(self.request.retries) >= 3 and source_message_id:
+            if _is_final_retry(self) and source_message_id:
                 try:
                     FeishuService().reply_text(
                         source_message_id,
@@ -927,9 +984,11 @@ def prepare_digest(self: Task, job_id: str) -> dict[str, object]:
             session.rollback()
             current = session.get(JobRun, job_id)
             if current is not None:
-                mark_job_failed(current, str(exc))
-                if int(self.request.retries) >= 3:
+                if _is_final_retry(self):
+                    mark_job_failed(current, str(exc))
                     _fail_member_runs(session, job_id, exc)
+                else:
+                    _mark_retry_pending(current, exc)
                 session.commit()
             logger.exception("Scheduled prepare job %s failed", job_id)
             _with_retry(self, exc)
@@ -971,9 +1030,11 @@ def push_prepared(
             session.rollback()
             current = session.get(JobRun, job_id)
             if current is not None:
-                mark_job_failed(current, str(exc))
-                if int(self.request.retries) >= 3:
+                if _is_final_retry(self):
+                    mark_job_failed(current, str(exc))
                     _fail_member_runs(session, job_id, exc)
+                else:
+                    _mark_retry_pending(current, exc)
                 session.commit()
             logger.exception("Scheduled push job %s failed", job_id)
             _with_retry(self, exc)
@@ -1001,7 +1062,10 @@ def analyze_existing_paper(self: Task, job_id: str, paper_id: int) -> dict[str, 
             session.rollback()
             current = session.get(JobRun, job_id)
             if current is not None:
-                mark_job_failed(current, str(exc))
+                if _is_final_retry(self):
+                    mark_job_failed(current, str(exc))
+                else:
+                    _mark_retry_pending(current, exc)
                 session.commit()
             _with_retry(self, exc)
 
@@ -1028,7 +1092,10 @@ def repush_paper(self: Task, job_id: str, push_log_id: int) -> dict[str, object]
             session.rollback()
             current = session.get(JobRun, job_id)
             if current is not None:
-                mark_job_failed(current, str(exc))
+                if _is_final_retry(self):
+                    mark_job_failed(current, str(exc))
+                else:
+                    _mark_retry_pending(current, exc)
                 session.commit()
             _with_retry(self, exc)
 
@@ -1037,9 +1104,11 @@ def repush_paper(self: Task, job_id: str, push_log_id: int) -> dict[str, object]
 def retry_push(job_id: str) -> dict[str, object]:
     """Delayed re-attempt after rate limiting; uses job.result.chats."""
     try:
-        _redis().delete(f"news_push_retry:{job_id}")
+        redis_client = _redis()
+        for retry_key in (f"push_retry:{job_id}", f"news_push_retry:{job_id}"):
+            redis_client.delete(retry_key)
     except Exception:
-        logger.warning("Failed to clear news_push_retry key before retry for job %s", job_id)
+        logger.warning("Failed to clear push_retry keys before retry for job %s", job_id)
     with SessionLocal() as session:
         job = session.get(JobRun, job_id)
         if job is None:
@@ -1142,7 +1211,13 @@ def schedule_prepare() -> dict[str, str]:
         for chat_id in chat_ids:
             job = create_job(session, "scheduled_prepare", chat_id)
             session.commit()
-            task = prepare_digest.delay(job.id)
+            try:
+                task = prepare_digest.delay(job.id)
+            except Exception as exc:
+                mark_job_failed(job, f"Task queue unavailable: {type(exc).__name__}")
+                session.commit()
+                logger.exception("Failed to enqueue scheduled_prepare job %s", job.id)
+                continue
             job.celery_task_id = task.id
             session.commit()
             task_ids[chat_id] = task.id
@@ -1246,21 +1321,31 @@ def _dispatch_paper_chat(
 
         daily_job, created = _daily_job(session, chat, target_date, push_at)
         if created and now < push_at:
-            task = (
-                start_personalized_digest.delay(daily_job.id, push_when_ready=False)
-                if personalized
-                else prepare_digest.delay(daily_job.id)
-            )
+            try:
+                task = (
+                    start_personalized_digest.delay(daily_job.id, push_when_ready=False)
+                    if personalized
+                    else prepare_digest.delay(daily_job.id)
+                )
+            except Exception as exc:
+                mark_job_failed(daily_job, f"Task queue unavailable: {type(exc).__name__}")
+                session.commit()
+                raise
             daily_job.celery_task_id = task.id
             session.commit()
             prepared.append(daily_job.id)
             continue
         if created:
-            task = (
-                start_personalized_digest.delay(daily_job.id, push_when_ready=True)
-                if personalized
-                else run_digest.delay(daily_job.id)
-            )
+            try:
+                task = (
+                    start_personalized_digest.delay(daily_job.id, push_when_ready=True)
+                    if personalized
+                    else run_digest.delay(daily_job.id)
+                )
+            except Exception as exc:
+                mark_job_failed(daily_job, f"Task queue unavailable: {type(exc).__name__}")
+                session.commit()
+                raise
             daily_job.celery_task_id = task.id
             daily_job.result = {**daily_job.result, "catchup_dispatched_at": now.isoformat()}
             session.commit()
@@ -1276,7 +1361,14 @@ def _dispatch_paper_chat(
                 "catchup_retry_at": now.isoformat(),
             }
             session.commit()
-            retry_job_id, _task_id = enqueue_digest("retry_daily_digest", chat.chat_id)
+            try:
+                retry_job_id, _task_id = enqueue_digest("retry_daily_digest", chat.chat_id)
+            except Exception:
+                reverted = dict(daily_job.result or {})
+                reverted.pop("catchup_retry_at", None)
+                daily_job.result = reverted
+                session.commit()
+                raise
             recovered.append(retry_job_id)
             continue
         if daily_job.status == JobStatus.COMPLETED.value and not daily_job.result.get(
@@ -1287,7 +1379,14 @@ def _dispatch_paper_chat(
                 "push_dispatched_at": now.isoformat(),
             }
             session.commit()
-            task = push_prepared.delay(daily_job.id)
+            try:
+                task = push_prepared.delay(daily_job.id)
+            except Exception:
+                reverted = dict(daily_job.result or {})
+                reverted.pop("push_dispatched_at", None)
+                daily_job.result = reverted
+                session.commit()
+                raise
             daily_job.celery_task_id = task.id
             session.commit()
             pushed.append(daily_job.id)
@@ -1351,13 +1450,23 @@ def _dispatch_news_chat(
         content_date = news_content_date(target_date)
         news_job, created = _news_job(session, chat, content_date, push_at)
         if created and now < push_at:
-            task = prepare_news_digest.delay(news_job.id)
+            try:
+                task = prepare_news_digest.delay(news_job.id)
+            except Exception as exc:
+                mark_job_failed(news_job, f"Task queue unavailable: {type(exc).__name__}")
+                session.commit()
+                raise
             news_job.celery_task_id = task.id
             session.commit()
             prepared.append(news_job.id)
             continue
         if created:
-            task = run_news_digest.delay(news_job.id)
+            try:
+                task = run_news_digest.delay(news_job.id)
+            except Exception as exc:
+                mark_job_failed(news_job, f"Task queue unavailable: {type(exc).__name__}")
+                session.commit()
+                raise
             news_job.celery_task_id = task.id
             news_job.result = {**news_job.result, "catchup_dispatched_at": now.isoformat()}
             session.commit()
@@ -1371,7 +1480,14 @@ def _dispatch_news_chat(
                 "catchup_retry_at": now.isoformat(),
             }
             session.commit()
-            retry_job_id, _task_id = enqueue_news_digest(chat.chat_id, force=True)
+            try:
+                retry_job_id, _task_id = enqueue_news_digest(chat.chat_id, force=True)
+            except Exception:
+                reverted = dict(news_job.result or {})
+                reverted.pop("catchup_retry_at", None)
+                news_job.result = reverted
+                session.commit()
+                raise
             recovered.append(retry_job_id)
             continue
         if news_job.status == JobStatus.COMPLETED.value and not news_job.result.get(
@@ -1387,7 +1503,14 @@ def _dispatch_news_chat(
                 "push_dispatched_at": now.isoformat(),
             }
             session.commit()
-            task = push_news_prepared.delay(news_job.id)
+            try:
+                task = push_news_prepared.delay(news_job.id)
+            except Exception:
+                reverted = dict(news_job.result or {})
+                reverted.pop("push_dispatched_at", None)
+                news_job.result = reverted
+                session.commit()
+                raise
             news_job.celery_task_id = task.id
             session.commit()
             pushed.append(news_job.id)
@@ -1473,23 +1596,43 @@ def reconcile_stuck_jobs() -> dict[str, object]:
     now = datetime.now(UTC)
     base_timeout = _get_settings().stuck_job_timeout_minutes
     cutoff = now - timedelta(minutes=base_timeout)
+    pending_orphan_cutoff = now - timedelta(minutes=10)
     reconciled: list[str] = []
     with SessionLocal() as session:
-        stuck = list(
-            session.scalars(
-                select(JobRun).where(
-                    JobRun.status.in_([
-                        JobStatus.RUNNING.value,
-                        JobStatus.CANCEL_REQUESTED.value,
-                    ]),
-                    or_(
-                        and_(JobRun.started_at.is_not(None), JobRun.started_at < cutoff),
-                        and_(JobRun.started_at.is_(None), JobRun.created_at < cutoff),
+        stuck_stmt = (
+            select(JobRun)
+            .where(
+                or_(
+                    and_(
+                        JobRun.status.in_(
+                            [
+                                JobStatus.RUNNING.value,
+                                JobStatus.CANCEL_REQUESTED.value,
+                            ]
+                        ),
+                        or_(
+                            and_(JobRun.started_at.is_not(None), JobRun.started_at < cutoff),
+                            and_(JobRun.started_at.is_(None), JobRun.created_at < cutoff),
+                        ),
+                    ),
+                    and_(
+                        JobRun.status == JobStatus.PENDING.value,
+                        JobRun.celery_task_id.is_(None),
+                        JobRun.kind.not_in(_RESEARCH_RECONCILED_KINDS),
+                        JobRun.created_at < pending_orphan_cutoff,
                     ),
                 )
             )
+            .with_for_update(skip_locked=True)
         )
+        stuck = list(session.scalars(stuck_stmt))
         for job in stuck:
+            if job.status == JobStatus.PENDING.value:
+                if job.celery_task_id is not None:
+                    continue
+                mark_job_failed(job, "Reconciled: pending job never enqueued to Celery")
+                reconciled.append(job.id)
+                continue
             if job.status not in {JobStatus.RUNNING.value, JobStatus.CANCEL_REQUESTED.value}:
                 continue
             scan_id = (job.parameters or {}).get("scan_id")
@@ -1536,6 +1679,20 @@ def reconcile_stuck_jobs() -> dict[str, object]:
                     if ref_time >= kind_cutoff:
                         continue
             mark_job_failed(job, f"Reconciled: stuck in running since {job.started_at}")
+            if job.kind == "material_candidate":
+                from app.db.models_research_updates import MaterialRecommendationCandidate
+
+                candidate_id = (job.parameters or {}).get("candidate_id")
+                generation = (job.parameters or {}).get("generation")
+                if isinstance(candidate_id, str):
+                    origin = session.get(MaterialRecommendationCandidate, candidate_id)
+                    if (
+                        origin is not None
+                        and origin.generation == generation
+                        and origin.status == "processing"
+                    ):
+                        origin.status = "failed"
+                        origin.error = "任务执行超时，请重试"
             if job.kind == SCAN_KIND:
                 for child in session.scalars(
                     select(JobRun).where(
@@ -1568,8 +1725,13 @@ def enqueue_digest(
     max_results: int | None = None,
     requester_open_id: str | None = None,
     source_message_id: str | None = None,
+    *,
+    session: Session | None = None,
 ) -> tuple[str, str]:
-    with SessionLocal() as session:
+    from contextlib import nullcontext
+
+    ctx = nullcontext(session) if session is not None else SessionLocal()
+    with ctx as db:
         parameters: dict[str, object] = {}
         if query is not None:
             parameters["query"] = query
@@ -1586,7 +1748,7 @@ def enqueue_digest(
         # manual triggers must always create a visible job, even if today's scheduled
         # digest already completed.
         if uses_daily_dedupe(kind, query, chat_id) and chat_id:
-            chat = session.scalar(select(FeishuChat).where(FeishuChat.chat_id == chat_id))
+            chat = db.scalar(select(FeishuChat).where(FeishuChat.chat_id == chat_id))
             if chat is not None:
                 zone = ZoneInfo(chat.timezone)
                 local_now = datetime.now(UTC).astimezone(zone)
@@ -1595,13 +1757,13 @@ def enqueue_digest(
                     digest_date, chat.push_time, tzinfo=zone
                 ).astimezone(UTC)
                 dedupe_key = daily_dedupe_key(chat_id, digest_date)
-                existing = session.scalar(select(JobRun).where(JobRun.dedupe_key == dedupe_key))
+                existing = db.scalar(select(JobRun).where(JobRun.dedupe_key == dedupe_key))
                 if existing is not None:
                     return existing.id, existing.celery_task_id or "reused"
                 kind = "daily_digest"
                 parameters["trigger"] = "manual"
         job = create_job(
-            session,
+            db,
             kind,
             chat_id,
             parameters=parameters,
@@ -1610,77 +1772,108 @@ def enqueue_digest(
             digest_date=digest_date,
         )
         try:
-            session.commit()
+            db.commit()
         except IntegrityError:
-            session.rollback()
+            db.rollback()
             if dedupe_key:
-                existing = session.scalar(select(JobRun).where(JobRun.dedupe_key == dedupe_key))
+                existing = db.scalar(select(JobRun).where(JobRun.dedupe_key == dedupe_key))
                 if existing is not None:
                     return existing.id, existing.celery_task_id or "reused"
             raise
         settings = get_settings()
-        if query is None and chat_id and (
-            is_local_delivery(settings, chat_id) or settings.personalized_digest_mode == "enabled"
-        ):
-            task = start_personalized_digest.delay(
-                job.id,
-                push_when_ready=True,
-                source_message_id=source_message_id,
-            )
-        else:
-            task = run_digest.delay(
-                job.id,
-                query=query,
-                max_results=max_results,
-                requester_open_id=requester_open_id,
-                source_message_id=source_message_id,
-            )
+        try:
+            if query is None and chat_id and (
+                is_local_delivery(settings, chat_id)
+                or settings.personalized_digest_mode == "enabled"
+            ):
+                task = start_personalized_digest.delay(
+                    job.id,
+                    push_when_ready=True,
+                    source_message_id=source_message_id,
+                )
+            else:
+                task = run_digest.delay(
+                    job.id,
+                    query=query,
+                    max_results=max_results,
+                    requester_open_id=requester_open_id,
+                    source_message_id=source_message_id,
+                )
+        except Exception as exc:
+            mark_job_failed(job, f"Task queue unavailable: {type(exc).__name__}")
+            db.commit()
+            raise
         job.celery_task_id = task.id
-        session.commit()
+        db.commit()
         return job.id, task.id
 
 
-def enqueue_news_digest(chat_id: str, *, force: bool = False) -> tuple[str, str]:
-    with SessionLocal() as session:
-        chat = session.scalar(select(FeishuChat).where(FeishuChat.chat_id == chat_id))
+def enqueue_news_digest(
+    chat_id: str, *, force: bool = False, session: Session | None = None
+) -> tuple[str, str]:
+    from contextlib import nullcontext
+
+    ctx = nullcontext(session) if session is not None else SessionLocal()
+    with ctx as db:
+        chat = db.scalar(select(FeishuChat).where(FeishuChat.chat_id == chat_id))
         if chat is None:
             raise ValueError(f"Chat {chat_id} does not exist")
         zone = ZoneInfo(chat.timezone)
         local_now = datetime.now(UTC).astimezone(zone)
         content_date = news_content_date(local_now.date())
         job = create_job(
-            session,
+            db,
             "manual_news_digest",
             chat_id,
             digest_date=content_date,
             parameters={"trigger": "manual", "force": force},
         )
-        session.commit()
-        task = run_news_digest.delay(job.id, force=True)
+        db.commit()
+        try:
+            task = run_news_digest.delay(job.id, force=True)
+        except Exception as exc:
+            mark_job_failed(job, f"Task queue unavailable: {type(exc).__name__}")
+            db.commit()
+            raise
         job.celery_task_id = task.id
-        session.commit()
+        db.commit()
         return job.id, task.id
 
 
-def enqueue_paper_analysis(paper_id: int, chat_id: str | None = None) -> tuple[str, str]:
-    with SessionLocal() as session:
+def enqueue_paper_analysis(
+    paper_id: int, chat_id: str | None = None, *, session: Session | None = None
+) -> tuple[str, str]:
+    from contextlib import nullcontext
+
+    ctx = nullcontext(session) if session is not None else SessionLocal()
+    with ctx as db:
         job = create_job(
-            session,
+            db,
             "manual_reanalyze",
             chat_id,
             parameters={"paper_id": paper_id},
         )
-        session.commit()
-        task = analyze_existing_paper.delay(job.id, paper_id)
+        db.commit()
+        try:
+            task = analyze_existing_paper.delay(job.id, paper_id)
+        except Exception as exc:
+            mark_job_failed(job, f"Task queue unavailable: {type(exc).__name__}")
+            db.commit()
+            raise
         job.celery_task_id = task.id
-        session.commit()
+        db.commit()
         return job.id, task.id
 
 
-def enqueue_member_digest(member_profile_id: int, chat_id: str) -> tuple[str, str]:
-    with SessionLocal() as session:
+def enqueue_member_digest(
+    member_profile_id: int, chat_id: str, *, session: Session | None = None
+) -> tuple[str, str]:
+    from contextlib import nullcontext
+
+    ctx = nullcontext(session) if session is not None else SessionLocal()
+    with ctx as db:
         job = create_job(
-            session,
+            db,
             "manual_member_digest",
             chat_id,
             parameters={
@@ -1688,28 +1881,41 @@ def enqueue_member_digest(member_profile_id: int, chat_id: str) -> tuple[str, st
                 "trigger": "admin_member_test",
             },
         )
-        session.commit()
-        task = start_personalized_digest.delay(job.id, push_when_ready=True)
+        db.commit()
+        try:
+            task = start_personalized_digest.delay(job.id, push_when_ready=True)
+        except Exception as exc:
+            mark_job_failed(job, f"Task queue unavailable: {type(exc).__name__}")
+            db.commit()
+            raise
         job.celery_task_id = task.id
-        session.commit()
+        db.commit()
         return job.id, task.id
 
 
-def enqueue_repush(push_log_id: int) -> tuple[str, str]:
-    with SessionLocal() as session:
-        log = session.get(PushLog, push_log_id)
+def enqueue_repush(push_log_id: int, *, session: Session | None = None) -> tuple[str, str]:
+    from contextlib import nullcontext
+
+    ctx = nullcontext(session) if session is not None else SessionLocal()
+    with ctx as db:
+        log = db.get(PushLog, push_log_id)
         if log is None:
             raise ValueError("Push log does not exist")
         job = create_job(
-            session,
+            db,
             "manual_repush",
             log.chat_id,
             parameters={"push_log_id": push_log_id, "paper_id": log.paper_id},
         )
-        session.commit()
-        task = repush_paper.delay(job.id, push_log_id)
+        db.commit()
+        try:
+            task = repush_paper.delay(job.id, push_log_id)
+        except Exception as exc:
+            mark_job_failed(job, f"Task queue unavailable: {type(exc).__name__}")
+            db.commit()
+            raise
         job.celery_task_id = task.id
-        session.commit()
+        db.commit()
         return job.id, task.id
 
 
@@ -2053,3 +2259,31 @@ def check_digest_alerts() -> dict[str, object]:
     if records:
         logger.info("emitted %d new alert(s)", len(records))
     return {"evaluated": True, "new_alerts": len(records)}
+
+
+@celery_app.task(name="research_radar.cleanup_stale_records")
+def cleanup_stale_records() -> dict[str, int]:
+    """Daily maintenance: prune expired paper query cache rows and aged audit logs."""
+    from app.db.models import AdminAuditLog
+    from app.db.models_paper_insights import PaperQueryCache
+
+    now = datetime.now(UTC)
+    cache_cutoff = now - timedelta(days=7)
+    audit_cutoff = now - timedelta(days=90)
+    with SessionLocal() as session:
+        cache_res = session.execute(
+            delete(PaperQueryCache).where(PaperQueryCache.expires_at < cache_cutoff)
+        )
+        audit_res = session.execute(
+            delete(AdminAuditLog).where(AdminAuditLog.created_at < audit_cutoff)
+        )
+        session.commit()
+    purged_cache = int(getattr(cache_res, "rowcount", 0) or 0)
+    purged_audit = int(getattr(audit_res, "rowcount", 0) or 0)
+    if purged_cache or purged_audit:
+        logger.info(
+            "cleanup_stale_records: query_cache=%d audit_logs=%d",
+            purged_cache,
+            purged_audit,
+        )
+    return {"purged_query_cache": purged_cache, "purged_audit_logs": purged_audit}

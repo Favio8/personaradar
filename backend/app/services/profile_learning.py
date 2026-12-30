@@ -392,7 +392,13 @@ def update_inferred_profile(session: Session, member_profile_id: int) -> dict[st
             if event.event_type == "feedback_deep_dive":
                 if latest_deep_dive[paper_id] is not event:
                     continue
-                if paper_id in latest_not_relevant_idx and idx < latest_not_relevant_idx[paper_id]:
+                current_interest = latest_interest.get(paper_id)
+                if (
+                    current_interest is not None
+                    and current_interest.event_type == "feedback_not_relevant"
+                    and paper_id in latest_not_relevant_idx
+                    and idx < latest_not_relevant_idx[paper_id]
+                ):
                     continue
         raw_topics = payload.get("topics")
         topics: list[str] = []
@@ -527,6 +533,8 @@ def daily_decay_all(session: Session) -> dict[str, int]:
             profiles_touched += 1
         session.flush()
         next_id = profiles[-1].id
+        if isinstance(session, Session):
+            session.commit()
         if next_id is None or next_id <= last_id:
             break
         last_id = next_id

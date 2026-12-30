@@ -113,8 +113,32 @@ class MessageHandler:
 
         if incoming.chat_type == "p2p":
             if incoming.message_type != "text":
-                # Voice/image/sticker DMs used to be dropped silently; tell the
-                # member that only text commands work instead.
+                # Deduplicate non-text DMs via CommandLog so Feishu redeliveries do not spam.
+                with SessionLocal() as session:
+                    if session.scalar(
+                        select(CommandLog.id).where(CommandLog.message_id == incoming.message_id)
+                    ):
+                        logger.info("Ignoring duplicate non-text Feishu DM %s", incoming.message_id)
+                        return
+                    session.add(
+                        CommandLog(
+                            message_id=incoming.message_id,
+                            chat_id=incoming.chat_id,
+                            open_id=incoming.open_id,
+                            command=f"non_text:{incoming.message_type}"[:64],
+                            raw_message="",
+                            response=DM_NON_TEXT_TEXT,
+                            status="completed",
+                        )
+                    )
+                    try:
+                        session.commit()
+                    except IntegrityError:
+                        session.rollback()
+                        logger.info(
+                            "Ignoring concurrently duplicated non-text DM %s", incoming.message_id
+                        )
+                        return
                 self._feishu.reply_text(incoming.message_id, DM_NON_TEXT_TEXT)
                 return
             self._handle_direct_chat(incoming, parsed.type, parsed.argument, cleaned)
@@ -167,10 +191,10 @@ class MessageHandler:
                 session.rollback()
                 logger.info("Ignoring concurrently duplicated message %s", incoming.message_id)
                 return
-            except Exception as exc:
+            except Exception:
                 session.rollback()
                 logger.exception("Failed to handle Feishu message %s", incoming.message_id)
-                self._feishu.reply_text(incoming.message_id, f"命令处理失败：{exc}")
+                self._feishu.reply_text(incoming.message_id, "命令处理失败，请稍后重试。")
                 return
 
         self._feishu.reply_text(incoming.message_id, response)
@@ -289,6 +313,7 @@ class MessageHandler:
                         chat.chat_id,
                         chat.chat_name,
                         profile.enabled
+                        and chat.enabled
                         and subscriptions.get(chat.chat_id) is not None
                         and subscriptions[chat.chat_id].enabled,
                     )
@@ -345,10 +370,10 @@ class MessageHandler:
                 session.rollback()
                 logger.info("Ignoring concurrently duplicated message %s", incoming.message_id)
                 return
-            except Exception as exc:
+            except Exception:
                 session.rollback()
                 logger.exception("Failed to handle Feishu DM %s", incoming.message_id)
-                self._feishu.reply_text(incoming.message_id, f"命令处理失败：{exc}")
+                self._feishu.reply_text(incoming.message_id, "命令处理失败，请稍后重试。")
                 return
 
         self._feishu.reply_text(incoming.message_id, response)

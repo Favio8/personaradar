@@ -873,7 +873,10 @@ def _sync_deep_note_to_recommendation(
     if not isinstance(rec_id, int) or synthesized_deep is None:
         return
     try:
-        rec = session.get(MemberRecommendation, rec_id)
+        try:
+            rec = session.get(MemberRecommendation, rec_id, with_for_update=True)
+        except TypeError:
+            rec = session.get(MemberRecommendation, rec_id)
         if (
             rec is None
             or rec.paper_id != row.paper_id
@@ -886,15 +889,20 @@ def _sync_deep_note_to_recommendation(
         summary = session.scalar(select(PaperSummary).where(PaperSummary.paper_id == row.paper_id))
         evidence = dict(rec.combined_evidence or {})
         snapshot = evidence.get("decision_snapshot")
-        updated = dict(snapshot) if isinstance(snapshot, dict) else {}
-        updated["deep_note"] = synthesized_deep
         doc_id = context.get("document_id")
-        if isinstance(doc_id, str) and doc_id and not updated.get("document_id"):
-            updated["document_id"] = doc_id
-        note_html, note_ver = render_child_note_html(paper, summary, updated, use_saved=False)
-        updated["local_note_html"] = note_html
-        updated["note_version"] = note_ver
-        evidence["decision_snapshot"] = updated
+        if isinstance(snapshot, dict):
+            updated = dict(snapshot)
+            updated["deep_note"] = synthesized_deep
+            if isinstance(doc_id, str) and doc_id and not updated.get("document_id"):
+                updated["document_id"] = doc_id
+            note_html, note_ver = render_child_note_html(paper, summary, updated, use_saved=False)
+            updated["local_note_html"] = note_html
+            updated["note_version"] = note_ver
+            evidence["decision_snapshot"] = updated
+        else:
+            evidence["zotero_deep_note"] = synthesized_deep
+            if isinstance(doc_id, str) and doc_id:
+                evidence["document_id"] = doc_id
         rec.combined_evidence = evidence
     except Exception:  # noqa: BLE001 - best-effort sync back to workbench
         logger.warning("Failed to sync synthesized deep note back to recommendation %s", rec_id)
@@ -1043,12 +1051,29 @@ def execute_zotero_export(
     row = session.execute(query.with_for_update()).scalar_one()
     if row.status == "succeeded" or (row.status == "running" and not export_is_stale(row)):
         return row
+    prior_readback_mismatch = row.error_code == "readback_mismatch"
     row.status = "running"
     attempt = ExportAttempt(export_id, datetime.now(UTC))
     row.updated_at = attempt.stamp
     row.finished_at = row.error_code = row.error_message = None
     row.retryable = False
     session.commit()
+
+    def _clear_stale_receipt(target_row: ZoteroExport, stale_target: str | None) -> None:
+        if stale_target == "parent":
+            target_row.item_key = None
+            target_row.note_key = None
+            target_row.recommendation_note_key = None
+            target_row.pdf_attachment_key = None
+            target_row.pdf_md5 = None
+            target_row.pdf_status = "pending"
+        elif stale_target == "note":
+            target_row.note_key = None
+        elif stale_target == "recommendation_note":
+            target_row.recommendation_note_key = None
+        elif stale_target == "notes":
+            target_row.note_key = None
+            target_row.recommendation_note_key = None
 
     # The committed running claim excludes duplicate tasks. Reload each receipt
     # without holding a row lock during PDF downloads, model calls or Zotero I/O.
@@ -1067,76 +1092,102 @@ def execute_zotero_export(
         # Different destinations can enqueue the same paper. Serialize parent lookup/creation.
         paper = session.execute(select(Paper).where(Paper.id == row.paper_id)).scalar_one()
         summary = session.scalar(select(PaperSummary).where(PaperSummary.paper_id == row.paper_id))
-        if not row.item_key:
-            _serialize_item_write(session, row)
-            known_item_key = session.scalar(
-                select(ZoteroExport.item_key).where(
-                    ZoteroExport.paper_id == row.paper_id,
-                    ZoteroExport.member_profile_id == row.member_profile_id,
-                    ZoteroExport.mode == row.mode,
-                    ZoteroExport.library_id == row.library_id,
-                    ZoteroExport.item_key.is_not(None),
-                ).order_by(ZoteroExport.updated_at.desc()).limit(1)
-            )
-            row.item_key = client.ensure_parent_in_collection(
-                paper=paper, collection_key=row.collection_key,
-                write_token=hashlib.sha256(f"{export_id}/parent".encode()).hexdigest()[:32],
-                known_item_key=known_item_key,
-            )
-            attempt.checkpoint(session, row)
-            row = attempt.current(session)
-        if row.pdf_status not in {"saved", "skipped"}:
-            try:
-                row = write_pdf_attachment(session, settings, client, paper, row, attempt)
-            except ZoteroClientError as exc:
-                pdf_error = exc
-            attempt.checkpoint(session, row)
-            row = attempt.current(session)
-        # Refresh note_context if PDF acquisition just persisted full text that was absent
-        # at enqueue time (e.g., daily_digest papers whose PDF was fetched during export).
-        if (
-            row.note_context is not None
-            and not row.note_html
-            and not row.note_context.get("has_fulltext")
-        ):
-            rec_id = row.note_context.get("recommendation_id")
-            rec = session.scalar(
-                select(MemberRecommendation).where(
-                    MemberRecommendation.id == rec_id,
-                    MemberRecommendation.member_profile_id == row.member_profile_id,
-                    MemberRecommendation.paper_id == row.paper_id,
+        recovered_stale = False
+        while True:
+            if not row.item_key:
+                _serialize_item_write(session, row)
+                known_item_key = session.scalar(
+                    select(ZoteroExport.item_key).where(
+                        ZoteroExport.paper_id == row.paper_id,
+                        ZoteroExport.member_profile_id == row.member_profile_id,
+                        ZoteroExport.mode == row.mode,
+                        ZoteroExport.library_id == row.library_id,
+                        ZoteroExport.item_key.is_not(None),
+                    ).order_by(ZoteroExport.updated_at.desc()).limit(1)
                 )
-            ) if isinstance(rec_id, int) else None
-            evidence = rec.combined_evidence if rec else {}
-            snapshot = (evidence or {}).get("decision_snapshot")
-            refreshed = build_note_context(
-                session,
-                paper,
-                rec,
-                snapshot if isinstance(snapshot, dict) else {},
-                summary=summary,
-            )
-            if refreshed.get("has_fulltext"):
-                refreshed["recommendation_id"] = rec_id
-                if isinstance(row.note_context.get("legacy_note"), dict):
-                    refreshed["legacy_note"] = row.note_context["legacy_note"]
-                row.note_context = refreshed
-                row.note_version = reading_version(refreshed)
+                row.item_key = client.ensure_parent_in_collection(
+                    paper=paper, collection_key=row.collection_key,
+                    write_token=hashlib.sha256(f"{export_id}/parent".encode()).hexdigest()[:32],
+                    known_item_key=known_item_key,
+                )
                 attempt.checkpoint(session, row)
                 row = attempt.current(session)
-        if row.note_context is not None:
-            row = _write_paired_notes(session, settings, client, row, attempt)
-        else:
-            _write_legacy_note(session, client, row, paper, summary, attempt)
-            row = attempt.current(session)
-        if row.status == "succeeded":
-            return row
-        client.verify_readback(
-            item_key=str(row.item_key),
-            collection_key=row.collection_key,
-            note_key=str(row.note_key),
-            recommendation_note_key=row.recommendation_note_key,
-        )
+            if row.pdf_status not in {"saved", "skipped"}:
+                try:
+                    row = write_pdf_attachment(session, settings, client, paper, row, attempt)
+                except ZoteroClientError as exc:
+                    pdf_error = exc
+                attempt.checkpoint(session, row)
+                row = attempt.current(session)
+            # Refresh note_context if PDF acquisition just persisted full text that was absent
+            # at enqueue time (e.g., daily_digest papers whose PDF was fetched during export).
+            if (
+                row.note_context is not None
+                and not row.note_html
+                and not row.note_context.get("has_fulltext")
+            ):
+                rec_id = row.note_context.get("recommendation_id")
+                rec = session.scalar(
+                    select(MemberRecommendation).where(
+                        MemberRecommendation.id == rec_id,
+                        MemberRecommendation.member_profile_id == row.member_profile_id,
+                        MemberRecommendation.paper_id == row.paper_id,
+                    )
+                ) if isinstance(rec_id, int) else None
+                evidence = rec.combined_evidence if rec else {}
+                snapshot = (evidence or {}).get("decision_snapshot")
+                refreshed = build_note_context(
+                    session,
+                    paper,
+                    rec,
+                    snapshot if isinstance(snapshot, dict) else {},
+                    summary=summary,
+                )
+                if refreshed.get("has_fulltext"):
+                    old_ctx = row.note_context
+                    refreshed["recommendation_id"] = rec_id
+                    for keep_key in ("legacy_note", "legacy_recommendation_note"):
+                        if isinstance(old_ctx.get(keep_key), dict):
+                            refreshed[keep_key] = old_ctx[keep_key]
+                    if "pdf_attempt_nonce" in old_ctx:
+                        refreshed["pdf_attempt_nonce"] = old_ctx["pdf_attempt_nonce"]
+                    row.note_context = refreshed
+                    row.note_version = reading_version(refreshed)
+                    row.dedupe_key = _dedupe_key(
+                        row.mode, row.library_id, paper, row.collection_key, row.note_version
+                    )
+                    attempt.checkpoint(session, row)
+                    row = attempt.current(session)
+            if row.note_context is not None:
+                row = _write_paired_notes(session, settings, client, row, attempt)
+            else:
+                _write_legacy_note(session, client, row, paper, summary, attempt)
+                row = attempt.current(session)
+            if row.status == "succeeded":
+                return row
+            try:
+                client.verify_readback(
+                    item_key=str(row.item_key),
+                    collection_key=row.collection_key,
+                    note_key=str(row.note_key),
+                    recommendation_note_key=row.recommendation_note_key,
+                )
+                break
+            except ZoteroClientError as readback_exc:
+                if (
+                    readback_exc.code == "readback_mismatch"
+                    and readback_exc.stale_target
+                    and prior_readback_mismatch
+                    and not recovered_stale
+                ):
+                    # On retry after a prior readback mismatch, clear the stale key
+                    # and recreate once instead of looping forever.
+                    _clear_stale_receipt(row, readback_exc.stale_target)
+                    attempt.checkpoint(session, row)
+                    row = attempt.current(session)
+                    recovered_stale = True
+                    continue
+                raise
         if row.trigger == "manual" and not row.feedback_recorded:
             # Match the enqueue lock order (member, then receipt).
             session.execute(
@@ -1168,6 +1219,10 @@ def execute_zotero_export(
         except ExportSuperseded:
             return session.execute(query).scalar_one()
         if isinstance(exc, ZoteroClientError):
+            if exc.code == "readback_mismatch" and exc.stale_target and (
+                exc.stale_definite or prior_readback_mismatch
+            ):
+                _clear_stale_receipt(row, exc.stale_target)
             row.status = "partial" if row.item_key else "failed"
             row.retryable, row.error_code, row.error_message = exc.retryable, exc.code, exc.message
         else:

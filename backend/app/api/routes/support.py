@@ -103,8 +103,10 @@ def build_router(scope: Literal["member", "admin", "agent"]) -> APIRouter:
     active = APIRouter(dependencies=[Depends(ensure_enabled)])
 
     @router.get("/meta")
-    def meta(actor: Actor) -> dict[str, Any]:
+    def meta(actor: Actor, session: Database) -> dict[str, Any]:
         config = get_settings()
+        if actor.kind == "agent":
+            session.commit()
         return {
             "enabled": config.support_tickets_enabled,
             "release": config.app_release,

@@ -80,11 +80,21 @@ def _clean_core_method(raw: Any) -> str:
 
 
 class ZoteroClientError(RuntimeError):
-    def __init__(self, code: str, message: str, retryable: bool = False):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        retryable: bool = False,
+        *,
+        stale_target: str | None = None,
+        stale_definite: bool = False,
+    ):
         super().__init__(message)
         self.code = code
         self.message = message
         self.retryable = retryable
+        self.stale_target = stale_target
+        self.stale_definite = stale_definite
 
 
 def _arxiv_url_id(url: str) -> str:
@@ -765,15 +775,29 @@ class ZoteroClient:
         except ZoteroClientError as exc:
             if exc.code != "version_conflict":
                 raise
-            # The previous POST may have committed before its response reached us.
-            response = self._request("GET", self.base + "/items/" + key, missing="version_conflict")
-            data = _json(response).get("data", {})
+            # The previous POST may have committed before its response reached us,
+            # or the deterministic key may belong to a deleted tombstone.
+            try:
+                response = self._request(
+                    "GET", self.base + "/items/" + key, missing="readback_mismatch"
+                )
+                data = _json(response).get("data", {})
+            except ZoteroClientError as read_exc:
+                if read_exc.code != "readback_mismatch":
+                    raise
+                data = {"deleted": True}
             if (
-                data.get("itemType") == "note"
+                not data.get("deleted")
+                and data.get("itemType") == "note"
                 and data.get("parentItem") == parent_item_key
                 and _published_note_matches(data.get("note"), note_html)
             ):
                 return key
+            if data.get("deleted"):
+                fallback_payload = {
+                    k: v for k, v in payload.items() if k not in {"key", "version"}
+                }
+                return self._create(fallback_payload, uuid4().hex)
             raise
 
     def update_generated_child_note(
@@ -1190,16 +1214,58 @@ class ZoteroClient:
         self, *, item_key: str, collection_key: str, note_key: str,
         recommendation_note_key: str | None = None,
     ) -> None:
-        parent = self._read_item(item_key)
+        try:
+            parent = self._read_item(item_key)
+        except ZoteroClientError as exc:
+            if exc.code == "readback_mismatch":
+                raise ZoteroClientError(
+                    "readback_mismatch",
+                    "父条目回读失败，条目可能已在 Zotero 中被删除",
+                    True,
+                    stale_target="parent",
+                    stale_definite=False,
+                ) from exc
+            raise
         if parent.get("deleted") or collection_key not in parent.get("collections", []):
-            raise ZoteroClientError("readback_mismatch", "父条目回读缺少目标目录", True)
-        keys = [note_key, recommendation_note_key] if recommendation_note_key else [note_key]
-        if len(set(keys)) != len(keys):
-            raise ZoteroClientError("readback_mismatch", "两份笔记返回了相同的回执", True)
-        for key in keys:
-            note = self._read_item(key)
+            raise ZoteroClientError(
+                "readback_mismatch",
+                "父条目回读缺少目标目录",
+                True,
+                stale_target="parent",
+                stale_definite=True,
+            )
+        targets: list[tuple[str, str]] = [("note", note_key)]
+        if recommendation_note_key:
+            if recommendation_note_key == note_key:
+                raise ZoteroClientError(
+                    "readback_mismatch",
+                    "两份笔记返回了相同的回执",
+                    True,
+                    stale_target="notes",
+                    stale_definite=True,
+                )
+            targets.append(("recommendation_note", recommendation_note_key))
+        for target_name, key in targets:
+            try:
+                note = self._read_item(key)
+            except ZoteroClientError as exc:
+                if exc.code == "readback_mismatch":
+                    raise ZoteroClientError(
+                        "readback_mismatch",
+                        "子笔记回读未关联目标论文",
+                        True,
+                        stale_target=target_name,
+                        stale_definite=False,
+                    ) from exc
+                raise
             if (
                 note.get("deleted") or note.get("itemType") != "note"
                 or note.get("parentItem") != item_key
             ):
-                raise ZoteroClientError("readback_mismatch", "子笔记回读未关联目标论文", True)
+                raise ZoteroClientError(
+                    "readback_mismatch",
+                    "子笔记回读未关联目标论文",
+                    True,
+                    stale_target=target_name,
+                    stale_definite=True,
+                )

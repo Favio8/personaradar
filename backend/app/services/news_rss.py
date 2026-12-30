@@ -276,7 +276,9 @@ class NewsRssService:
                 redis.delete(key + ":failures")
                 return result
             except NewsRssError as exc:
-                failures = int(redis.incr(key + ":failures"))
+                from app.api.security import atomic_incr_with_ttl
+
+                failures = atomic_incr_with_ttl(redis, key + ":failures", 86400)
                 retry_at = next_backoff(failures, now, exc.retry_after)
                 redis.set(key + ":next", "1", ex=max(1800, int((retry_at - now).total_seconds())))
                 raise

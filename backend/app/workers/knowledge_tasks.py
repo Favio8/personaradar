@@ -159,6 +159,7 @@ def reconcile_topic_knowledge() -> dict[str, int]:
                 select(TopicKnowledgeVersion)
                 .where(TopicKnowledgeVersion.status.in_(["queued", "building"]))
                 .limit(100)
+                .with_for_update(skip_locked=True)
             )
         )
         for version in unfinished:

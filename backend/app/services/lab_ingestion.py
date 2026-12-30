@@ -13,6 +13,7 @@ from typing import Any
 from uuid import uuid4
 
 from pypdf import PdfReader
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
@@ -446,13 +447,32 @@ def _ingest_pdf_page(
     data: bytes,
     fetch_meta: dict[str, object],
 ) -> LabDirectionMaterial:
+    from sqlalchemy.exc import IntegrityError
+
     settings = _settings()
     if material.file_id is None:
         storage_key, digest = _save_pdf(material.direction_id, data, settings)
         existing = find_duplicate(session, material.direction_id, [f"file:{digest}"])
+        active_file = (
+            session.scalar(
+                select(LabMaterialFile).where(
+                    LabMaterialFile.direction_id == material.direction_id,
+                    LabMaterialFile.sha256 == digest,
+                    LabMaterialFile.deleted_at.is_(None),
+                )
+            )
+            if existing is None
+            else None
+        )
         if existing is not None:
             remove_storage_key(storage_key, settings)
             material.duplicate_of_material_id = existing.id
+        elif active_file is not None:
+            remove_storage_key(storage_key, settings)
+            if active_file.material_id and active_file.material_id != material.id:
+                material.duplicate_of_material_id = active_file.material_id
+            else:
+                material.file_id = active_file.id
         else:
             file_row = LabMaterialFile(
                 direction_id=material.direction_id,
@@ -464,9 +484,24 @@ def _ingest_pdf_page(
                 uploaded_by_account_id=material.contributed_by_account_id,
                 material_id=material.id,
             )
-            session.add(file_row)
-            session.flush()
-            material.file_id = file_row.id
+            try:
+                with session.begin_nested():
+                    session.add(file_row)
+                    session.flush()
+                material.file_id = file_row.id
+            except IntegrityError:
+                remove_storage_key(storage_key, settings)
+                conflict = session.scalar(
+                    select(LabMaterialFile).where(
+                        LabMaterialFile.direction_id == material.direction_id,
+                        LabMaterialFile.sha256 == digest,
+                        LabMaterialFile.deleted_at.is_(None),
+                    )
+                )
+                if conflict is not None and conflict.material_id != material.id:
+                    material.duplicate_of_material_id = conflict.material_id
+                elif conflict is not None:
+                    material.file_id = conflict.id
     payload = dict(material.extracted_payload or {})
     payload.update(fetch_meta)
     material.extracted_payload = payload

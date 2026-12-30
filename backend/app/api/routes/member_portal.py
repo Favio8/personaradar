@@ -201,7 +201,11 @@ def _profile_topics(profile_data: object, layer: str) -> list[str]:
         return []
     topics: list[str] = []
     for item in layer_value.get("directions") or []:
-        topic = str(item.get("topic", "")).strip() if isinstance(item, dict) else str(item).strip()
+        topic = (
+            str(item.get("name") or item.get("topic") or "").strip()
+            if isinstance(item, dict)
+            else str(item).strip()
+        )
         if topic:
             topics.append(topic)
     return list(dict.fromkeys(topics))
@@ -484,7 +488,15 @@ def get_follow_matches(
     limit: int = Query(default=50, ge=1, le=100),
 ) -> dict[str, object]:
     _require_follows_enabled()
-    return {"items": follow_matches(session, open_id=principal.open_id, days=days, limit=limit)}
+    return {
+        "items": follow_matches(
+            session,
+            open_id=principal.open_id,
+            account_id=principal.account_id,
+            days=days,
+            limit=limit,
+        )
+    }
 
 
 def _require_source_prefs_enabled() -> None:
@@ -947,7 +959,7 @@ def list_recommendations(
             ).order_by(MemberFeedback.created_at.desc(), MemberFeedback.id.desc())
         ):
             selected = feedback_map.setdefault(int(paper_id), [])
-            if settings.single_user_mode and action in INTEREST_ACTIONS and any(
+            if action in INTEREST_ACTIONS and any(
                 value in INTEREST_ACTIONS for value in selected
             ):
                 continue

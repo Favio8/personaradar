@@ -1,9 +1,12 @@
 """Durable portal searches and explicitly submitted material work."""
 
 import logging
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 from sqlalchemy import select, update
+from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.models import JobRun
@@ -20,21 +23,32 @@ JOB_TASKS = {
 }
 
 
-def dispatch_research_job(job_id: str) -> bool:
-    with SessionLocal() as session:
-        job = session.scalar(select(JobRun).where(JobRun.id == job_id).with_for_update())
+def dispatch_research_job(job_id: str, *, session: Session | None = None) -> bool:
+    ctx = nullcontext(session) if session is not None else SessionLocal()
+    with ctx as db:
+        job = db.scalar(select(JobRun).where(JobRun.id == job_id).with_for_update())
         if job is None or job.status != "pending" or job.celery_task_id:
             return False
         task_name = JOB_TASKS.get(job.kind)
         if task_name is None:
             return False
+        # Claim a temporary dispatch token and release the row lock before broker I/O.
+        dispatch_token = f"dispatching:{uuid4().hex[:12]}"
+        job.celery_task_id = dispatch_token
+        db.commit()
         try:
-            result = celery_app.signature(task_name, args=[job.id]).apply_async()
+            result = celery_app.signature(task_name, args=[job_id]).apply_async()
         except Exception as exc:
-            logger.warning("Research dispatch deferred job=%s error=%s", job.id, type(exc).__name__)
+            logger.warning("Research dispatch deferred job=%s error=%s", job_id, type(exc).__name__)
+            locked = db.scalar(select(JobRun).where(JobRun.id == job_id).with_for_update())
+            if locked is not None and locked.celery_task_id == dispatch_token:
+                locked.celery_task_id = None
+                db.commit()
             return False
-        job.celery_task_id = str(result.id)
-        session.commit()
+        locked = db.scalar(select(JobRun).where(JobRun.id == job_id).with_for_update())
+        if locked is not None and locked.celery_task_id == dispatch_token:
+            locked.celery_task_id = str(result.id)
+            db.commit()
         return True
 
 
@@ -146,6 +160,9 @@ def run_material_analysis(job_id: str) -> dict[str, object]:
     return _run(job_id, "material_paper_analysis")
 
 
+_MAX_RECOVERY_ATTEMPTS = 3
+
+
 @celery_app.task(name="research_radar.reconcile_research_updates")
 def reconcile_research_updates() -> dict[str, object]:
     from app.services.material_candidates import create_analysis_jobs
@@ -155,9 +172,9 @@ def reconcile_research_updates() -> dict[str, object]:
     with SessionLocal() as session:
         rows = list(
             session.scalars(
-                select(JobRun).where(
-                    JobRun.kind.in_(JOB_TASKS), JobRun.status.in_(["pending", "running"])
-                )
+                select(JobRun)
+                .where(JobRun.kind.in_(JOB_TASKS), JobRun.status.in_(["pending", "running"]))
+                .with_for_update(skip_locked=True)
             )
         )
         ids = []
@@ -165,10 +182,34 @@ def reconcile_research_updates() -> dict[str, object]:
             if job.status == "running":
                 if not job.started_at or job.started_at > now - timedelta(minutes=20):
                     continue
+                raw_attempts = (job.result or {}).get("recovery_attempts")
+                attempts = (raw_attempts if isinstance(raw_attempts, int) else 0) + 1
+                if attempts > _MAX_RECOVERY_ATTEMPTS:
+                    message = "任务多次超时未完成，请重新提交"
+                    mark_job_failed(job, message)
+                    if job.kind == "material_candidate":
+                        origin = session.get(
+                            MaterialRecommendationCandidate,
+                            str((job.parameters or {}).get("candidate_id") or ""),
+                        )
+                        if (
+                            origin is not None
+                            and origin.generation == (job.parameters or {}).get("generation")
+                            and origin.status != "withdrawn"
+                        ):
+                            origin.status, origin.error = "failed", message
+                    continue
+                job.result = {**(job.result or {}), "recovery_attempts": attempts}
                 job.status, job.celery_task_id, job.started_at = "pending", None, None
-            elif job.created_at < now - timedelta(minutes=5):
+                ids.append(job.id)
+            elif job.celery_task_id is None:
+                ids.append(job.id)
+            elif (
+                job.celery_task_id.startswith("dispatching:")
+                and job.created_at < now - timedelta(minutes=5)
+            ):
                 job.celery_task_id = None
-            ids.append(job.id)
+                ids.append(job.id)
         session.commit()
         if settings.material_candidates_enabled:
             for origin in session.scalars(

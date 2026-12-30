@@ -40,9 +40,9 @@ def check_due_web_sources(
     settings = settings or get_settings()
     now = now or datetime.now(UTC)
     cutoff = now - timedelta(minutes=max(settings.member_follow_web_interval_minutes, 5))
-    due = list(
+    due_ids = list(
         session.scalars(
-            select(WebSourceWatch)
+            select(WebSourceWatch.id)
             .where(
                 WebSourceWatch.enabled.is_(True),
                 or_(
@@ -55,26 +55,62 @@ def check_due_web_sources(
         )
     )
     stats = {"checked": 0, "baseline": 0, "changed": 0, "items": 0, "failed": 0, "skipped": 0}
-    for watch in due:
+    for watch_id in due_ids:
+        watch = session.scalar(
+            select(WebSourceWatch)
+            .where(
+                WebSourceWatch.id == watch_id,
+                WebSourceWatch.enabled.is_(True),
+                or_(
+                    WebSourceWatch.last_checked_at.is_(None),
+                    WebSourceWatch.last_checked_at <= cutoff,
+                ),
+            )
+            .with_for_update(skip_locked=True)
+        )
+        if watch is None:
+            continue
         feed = session.get(NewsFeed, watch.feed_id)
         entity = session.get(FollowedEntity, watch.entity_id)
         if feed is None or not feed.enabled or entity is None or entity.status != "active":
             watch.enabled = False
             stats["skipped"] += 1
+            session.commit()
             continue
         watch.last_checked_at = now
+        watch_url = watch.url
+        feed_id = feed.id
         stats["checked"] += 1
+        # Commit claim to release the row lock before outbound HTTP fetch.
+        session.commit()
         try:
-            page = fetch_page_fn(watch.url, settings=settings)
+            page = fetch_page_fn(watch_url, settings=settings)
         except FetchError as exc:
-            watch.last_error = str(exc)[:500]
-            feed.last_error = f"web watch: {exc}"[:2000]
-            feed.fetch_failures += 1
+            watch = session.get(WebSourceWatch, watch_id)
+            feed = session.get(NewsFeed, feed_id)
+            if watch is not None:
+                watch.last_error = str(exc)[:500]
+            if feed is not None:
+                feed.last_error = f"web watch: {exc}"[:2000]
+                feed.fetch_failures += 1
             stats["failed"] += 1
+            session.commit()
             continue
         except Exception as exc:  # noqa: BLE001 - one bad site must not stop the batch
-            watch.last_error = str(exc)[:500]
+            watch = session.get(WebSourceWatch, watch_id)
+            if watch is not None:
+                watch.last_error = str(exc)[:500]
             stats["failed"] += 1
+            session.commit()
+            continue
+        watch = session.get(WebSourceWatch, watch_id)
+        feed = session.get(NewsFeed, feed_id)
+        if watch is None or feed is None:
+            continue
+        if not (page.text or "").strip():
+            watch.last_error = "页面未提取到有效文本"
+            stats["failed"] += 1
+            session.commit()
             continue
         digest = text_hash(page.text)
         watch.last_error = None
@@ -91,7 +127,7 @@ def check_due_web_sources(
         feed.last_success_at = now
         feed.last_error = None
         feed.fetch_failures = 0
-    session.flush()
+        session.commit()
     return stats
 
 

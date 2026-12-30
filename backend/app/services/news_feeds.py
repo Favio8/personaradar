@@ -33,7 +33,7 @@ def normalize_feed_url(url: str) -> str:
         assert_public_http_url(clean, resolve=False)
     except UnsafeUrlError as exc:
         raise NewsFeedPrefError(str(exc)) from exc
-    if (parsed.hostname or "").lower() == "aihot.news":
+    if (parsed.hostname or "").rstrip(".").lower() == "aihot.news":
         from app.services.aihot import is_aihot_feed_url
 
         normalized = "https://aihot.news" + parsed.path

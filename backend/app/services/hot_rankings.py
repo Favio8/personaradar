@@ -98,8 +98,11 @@ def resolve_publisher(url: str | None, aliases: dict[str, str]) -> str | None:
     if not safe:
         return None
     parsed = urlparse(safe)
-    host = (parsed.hostname or "").encode("idna").decode("ascii").lower()
-    if host == "aihot.news":
+    try:
+        host = (parsed.hostname or "").rstrip(".").encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return None
+    if not host or host == "aihot.news":
         return None
     if host == "mp.weixin.qq.com":
         biz = parse_qs(parsed.query).get("__biz", [""])[0].strip()

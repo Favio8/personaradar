@@ -4,16 +4,18 @@ import asyncio
 import logging
 import os
 import re
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlsplit
 
 from app.core.config import Settings, get_settings
-from app.services.safe_http import safe_article_url
+from app.services.safe_http import UnsafeUrlError, assert_public_http_url, safe_article_url
 from app.services.topic_sources import LABELS, plain_text
 
 logger = logging.getLogger(__name__)
+_GPTR_ENV_LOCK = threading.Lock()
 
 _ENV_KEYS = (
     "RETRIEVER",
@@ -145,15 +147,25 @@ def make_capped_tavily(
                     session.commit()
             except PaidSearchBlocked:
                 return []
-            # GPT Researcher scrapes retriever results. AIHOT is consumed only by its API.
-            results = [
-                item
-                for item in payload.get("results", [])
-                if isinstance(item, dict)
-                and (urlsplit(str(item.get("url") or "")).hostname or "").lower() != "aihot.news"
-            ]
+            # GPT Researcher consumes retriever results. AIHOT is consumed only by its API,
+            # and every URL is validated against public-IP SSRF rules before leaving this boundary.
+            results: list[dict[str, Any]] = []
+            for item in payload.get("results", []):
+                if not isinstance(item, dict):
+                    continue
+                raw_url = str(item.get("url") or item.get("href") or "")
+                clean_url = safe_article_url(raw_url)
+                if not clean_url:
+                    continue
+                if (urlsplit(clean_url).hostname or "").rstrip(".").lower() == "aihot.news":
+                    continue
+                try:
+                    assert_public_http_url(clean_url, resolve=True)
+                except UnsafeUrlError:
+                    continue
+                results.append(item)
             if captured is not None:
-                captured.extend(item for item in results if isinstance(item, dict))
+                captured.extend(results)
             return results
 
     return CappedTavily
@@ -221,28 +233,29 @@ def map_sources(
 
 @contextmanager
 def researcher_env(settings: Settings) -> Iterator[None]:
-    previous = {key: os.environ.get(key) for key in _ENV_KEYS}
-    model = settings.openai_model.strip()
-    embed_model = settings.topic_embedding_model.strip()
-    if ":" not in embed_model:
-        embed_model = f"openai:{embed_model}"
-    os.environ["RETRIEVER"] = "tavily"
-    os.environ["TAVILY_API_KEY"] = settings.topic_tavily_api_key.get_secret_value()
-    os.environ["OPENAI_API_KEY"] = settings.openai_api_key.get_secret_value()
-    os.environ["OPENAI_BASE_URL"] = settings.openai_base_url
-    os.environ["FAST_LLM"] = f"openai:{model}"
-    os.environ["SMART_LLM"] = f"openai:{model}"
-    os.environ["STRATEGIC_LLM"] = f"openai:{model}"
-    os.environ["EMBEDDING"] = embed_model
-    os.environ["IMAGE_GENERATION_ENABLED"] = "false"
-    try:
-        yield
-    finally:
-        for key, value in previous.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+    with _GPTR_ENV_LOCK:
+        previous = {key: os.environ.get(key) for key in _ENV_KEYS}
+        model = settings.openai_model.strip()
+        embed_model = settings.topic_embedding_model.strip()
+        if ":" not in embed_model:
+            embed_model = f"openai:{embed_model}"
+        os.environ["RETRIEVER"] = "tavily"
+        os.environ["TAVILY_API_KEY"] = settings.topic_tavily_api_key.get_secret_value()
+        os.environ["OPENAI_API_KEY"] = settings.openai_api_key.get_secret_value()
+        os.environ["OPENAI_BASE_URL"] = settings.openai_base_url
+        os.environ["FAST_LLM"] = f"openai:{model}"
+        os.environ["SMART_LLM"] = f"openai:{model}"
+        os.environ["STRATEGIC_LLM"] = f"openai:{model}"
+        os.environ["EMBEDDING"] = embed_model
+        os.environ["IMAGE_GENERATION_ENABLED"] = "false"
+        try:
+            yield
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
 
 def _apply_embedding_override(researcher: Any, settings: Settings) -> None:
@@ -277,6 +290,29 @@ def _tavily_sources(
             verbose=False,
         )
         researcher.retrievers = [make_capped_tavily(limit, captured, paid)]
+        # Disable GPTResearcher's unguarded requests/BS4 direct scraping (SSRF bypass);
+        # rely solely on Tavily's raw_content collected via PaidSearchService.
+        scraper_manager = getattr(researcher, "scraper_manager", None)
+        if scraper_manager is not None and hasattr(scraper_manager, "browse_urls"):
+
+            async def _safe_browse_urls(urls: list[str]) -> list[dict[str, Any]]:
+                allowed = set(urls)
+                return [
+                    {
+                        "url": str(item.get("url") or item.get("href") or ""),
+                        "raw_content": str(
+                            item.get("raw_content") or item.get("content") or item.get("body") or ""
+                        ),
+                        "title": str(item.get("title") or ""),
+                    }
+                    for item in captured
+                    if str(item.get("url") or item.get("href") or "") in allowed
+                    and str(
+                        item.get("raw_content") or item.get("content") or item.get("body") or ""
+                    ).strip()
+                ]
+
+            scraper_manager.browse_urls = _safe_browse_urls
         _apply_embedding_override(researcher, settings)
         try:
             asyncio.run(researcher.conduct_research())

@@ -127,25 +127,59 @@ def cleanup_expired(session: Session, *, settings: Settings | None = None, limit
         deleted += 1
     # A failed DB commit can leave a private upload without a database row.
     # Only expired files in our generated account/UUID layout are eligible.
+    # Check DB references in bounded batches instead of loading the entire table.
     import re
 
-    known = set(session.scalars(select(DirectionFile.storage_key)))
     cutoff = (datetime.now(UTC) - timedelta(hours=settings.rd_upload_retention_hours)).timestamp()
-    for path in root.glob("*/*.pdf"):
-        if deleted >= limit:
+    root_resolved = root.resolve()
+    candidates: list[tuple[str, Path]] = []
+    try:
+        account_dirs = list(root.iterdir()) if root.is_dir() else []
+    except OSError:
+        account_dirs = []
+    for account_dir in account_dirs:
+        if len(candidates) >= limit * 2:
             break
-        key = path.relative_to(root).as_posix()
-        if (
-            key in known
-            or not re.fullmatch(r"\d+/[a-f0-9]{32}\.pdf", key)
-            or not path.resolve().is_relative_to(root.resolve())
-        ):
-            continue
         try:
-            if path.stat().st_mtime < cutoff:
-                path.unlink()
-                deleted += 1
+            if not account_dir.is_dir():
+                continue
+            pdf_paths = list(account_dir.iterdir())
         except OSError:
             continue
+        for path in pdf_paths:
+            if len(candidates) >= limit * 2:
+                break
+            try:
+                resolved = path.resolve()
+                if not resolved.is_relative_to(root_resolved):
+                    continue
+                key = path.relative_to(root).as_posix()
+                if not re.fullmatch(r"\d+/[a-f0-9]{32}\.pdf", key):
+                    continue
+                if path.is_file() and path.stat().st_mtime < cutoff:
+                    candidates.append((key, path))
+            except OSError:
+                continue
+    for idx in range(0, len(candidates), 200):
+        if deleted >= limit:
+            break
+        batch = candidates[idx : idx + 200]
+        known = set(
+            session.scalars(
+                select(DirectionFile.storage_key).where(
+                    DirectionFile.storage_key.in_([key for key, _ in batch])
+                )
+            )
+        )
+        for key, path in batch:
+            if deleted >= limit:
+                break
+            if key in known:
+                continue
+            try:
+                path.unlink()
+                deleted += 1
+            except OSError:
+                continue
     session.flush()
     return deleted

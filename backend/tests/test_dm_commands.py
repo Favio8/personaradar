@@ -185,7 +185,7 @@ def test_build_incoming_message_non_text_p2p_passes_through() -> None:
 
 
 def test_dm_non_text_message_gets_text_only_hint(monkeypatch: pytest.MonkeyPatch) -> None:
-    session = FakeSessionCM(execute_results=[[]])
+    session = FakeSessionCM(scalar_results=[None])
     patch_sessions(monkeypatch, session)
     feishu = FakeFeishu()
 
@@ -194,7 +194,17 @@ def test_dm_non_text_message_gets_text_only_hint(monkeypatch: pytest.MonkeyPatch
     )
 
     assert feishu.replies == [("om_dm_1", DM_NON_TEXT_TEXT)]
-    assert not session.added
+    logs = [item for item in session.added if isinstance(item, CommandLog)]
+    assert len(logs) == 1
+    assert not any(isinstance(item, MemberProfile) for item in session.added)
+    assert session.committed
+
+    dup_session = FakeSessionCM(scalar_results=[1])
+    patch_sessions(monkeypatch, dup_session)
+    MessageHandler(feishu=feishu).handle(  # type: ignore[arg-type]
+        make_incoming("", message_type="image")
+    )
+    assert len(feishu.replies) == 1
 
 
 def test_dm_only_disabled_profiles_gets_disabled_hint(

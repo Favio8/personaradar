@@ -1,5 +1,6 @@
 import logging
 import time
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from threading import Event, Thread
 from typing import Any, cast
@@ -41,15 +42,18 @@ TASK_MODELS: dict[str, type[TopicReport] | type[TopicDelivery] | type[TopicDiscu
 }
 
 
-def enqueue_topic(kind: str, row_id: str, generation: int) -> None:
+def enqueue_topic(
+    kind: str, row_id: str, generation: int, *, session: Any | None = None
+) -> None:
     try:
         run_topic.apply_async(
             args=[kind, row_id, generation], queue="topic_research" if kind == "report" else "llm"
         )
     except Exception:
         model = TASK_MODELS[kind]
-        with SessionLocal() as session:
-            session.execute(
+        ctx = nullcontext(session) if session is not None else SessionLocal()
+        with ctx as db:
+            db.execute(
                 update(model)
                 .where(
                     model.id == row_id,
@@ -58,7 +62,7 @@ def enqueue_topic(kind: str, row_id: str, generation: int) -> None:
                 )
                 .values(status="failed", error="任务队列暂不可用，请稍后重试")
             )
-            session.commit()
+            db.commit()
 
 
 def _update(kind: str, row_id: str, generation: int, **values: Any) -> None:
@@ -199,7 +203,7 @@ def _academic_report(row_id: str, generation: int) -> None:
         warnings=warnings,
         stage=f"已整理 {len(sources)} 篇学术文献，生成综述",
     )
-    llm = LlmService()
+    llm = LlmService(deadline_monotonic=time.monotonic() + 500)
     from app.services.topic_quality import evaluate_topic_sources
 
     sources = evaluate_topic_sources(
@@ -406,7 +410,7 @@ def _report(row_id: str, generation: int) -> None:
             stage=f"检索与整理证据：已发现 {len(sources)} 条资料",
         )
     elif classic:
-        llm = LlmService()
+        llm = LlmService(deadline_monotonic=scoring_deadline)
         _update("report", row_id, generation, stage="拆解检索问题")
         try:
             plan = llm.plan_topic(topic, instructions)
@@ -488,7 +492,7 @@ def _report(row_id: str, generation: int) -> None:
         )
     sources = _balanced_candidates(sources, 64)
     if sources and llm is None:
-        llm = LlmService()
+        llm = LlmService(deadline_monotonic=scoring_deadline)
     from app.core.redis import get_redis
     from app.services.source_notices import project_sources
 
@@ -532,6 +536,9 @@ def _report(row_id: str, generation: int) -> None:
         with SessionLocal() as session:
             sources = _collapse_same_facts(sources, llm, session)
             session.commit()
+    for idx, source in enumerate(sources):
+        if not source.get("candidate_key"):
+            source["candidate_key"] = str(source.get("url") or source.get("id") or f"src-{idx}")
     eligible = [s for s in sources if s.get("citable")]
     eligible.sort(
         key=lambda s: (
@@ -642,7 +649,7 @@ def _question(row_id: str, generation: int) -> None:
             "question": row.content,
         }
         sources = [s for s in report.sources if s.get("citable", True)]
-    answer = LlmService().answer_topic(context)
+    answer = LlmService(deadline_monotonic=time.monotonic() + 480).answer_topic(context)
     validate_citations(answer.source_ids, sources)
     from app.services.topics import validate_output_urls
 

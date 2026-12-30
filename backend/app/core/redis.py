@@ -12,14 +12,15 @@ _MAX_CONNECTIONS = 50
 
 
 @cache
-def _pool(decode_responses: bool) -> ConnectionPool:
+def _pool(redis_url: str, decode_responses: bool) -> ConnectionPool:
     return ConnectionPool.from_url(
-        get_settings().redis_url,
+        redis_url,
         max_connections=_MAX_CONNECTIONS,
         decode_responses=decode_responses,
     )
 
 
-def get_redis(decode_responses: bool = False) -> Redis:
+def get_redis(decode_responses: bool = False, *, redis_url: str | None = None) -> Redis:
     """Return a Redis client backed by the shared, bounded connection pool."""
-    return Redis(connection_pool=_pool(decode_responses))
+    url = redis_url or get_settings().redis_url
+    return Redis(connection_pool=_pool(url, decode_responses))

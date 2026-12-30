@@ -262,7 +262,7 @@ def validate_context(
                 if record is not None and actor.kind == "member":
                     profile = session.get(MemberProfile, record.member_profile_id)
                     if profile is None or profile.open_id != actor.open_id:
-                        raise SupportError("bad_reference", "你无权关联该推荐记录", 404)
+                        raise SupportError("bad_reference", "关联论文或推荐不存在", 404)
                 row = session.get(Paper, record.paper_id) if record is not None else None
             if row is None or not paper_readable(session, row, actor.account_id):
                 raise SupportError("bad_reference", "关联论文或推荐不存在", 404)
@@ -275,17 +275,22 @@ def validate_context(
             )
             label = get_report(session, principal, ref.id).topic
         else:
+            from app.services.lab_directions import LabDirectionError
+
             try:
                 identity = int(ref.id)
             except ValueError as exc:
                 raise SupportError("bad_reference", "关联方向编号无效", 422) from exc
             if not 0 < identity <= 2**63 - 1:
                 raise SupportError("bad_reference", "关联方向编号无效", 422)
-            direction = (
-                load_for_member(session, actor.account_id, identity)
-                if actor.account_id is not None
-                else load_direction(session, identity)
-            )
+            try:
+                direction = (
+                    load_for_member(session, actor.account_id, identity)
+                    if actor.account_id is not None
+                    else load_direction(session, identity)
+                )
+            except LabDirectionError as exc:
+                raise SupportError("bad_reference", "关联方向不存在", 404) from exc
             label = direction.name
         value["resource_refs"].append({**ref.model_dump(), "label": label[:255]})
     return value
@@ -590,8 +595,29 @@ def assign(
     if ticket.status in {"resolved", "closed"}:
         raise SupportError("invalid_transition", "请重开工单后转派", 409)
     new_key, new_name = actor.key, actor.name
+    old_agent_id = (
+        ticket.handler_key.removeprefix("agent:")
+        if ticket.handler_key and ticket.handler_key.startswith("agent:")
+        else None
+    )
+    lock_ids = sorted(
+        {tid for tid in (payload.agent_token_id, old_agent_id) if isinstance(tid, str) and tid}
+    )
+    locked_tokens = (
+        {
+            tok.id: tok
+            for tok in session.scalars(
+                select(SupportAgentToken)
+                .where(SupportAgentToken.id.in_(lock_ids))
+                .order_by(SupportAgentToken.id)
+                .with_for_update()
+            )
+        }
+        if lock_ids
+        else {}
+    )
     if payload.agent_token_id:
-        agent = session.get(SupportAgentToken, payload.agent_token_id)
+        agent = locked_tokens.get(payload.agent_token_id)
         if (
             agent is None
             or agent.revoked_at is not None
@@ -602,12 +628,8 @@ def assign(
         if agent.access_scope == "selected":
             agent.ticket_ids = list(dict.fromkeys([*agent.ticket_ids, ticket.id]))
         new_key, new_name = f"agent:{agent.id}", agent.name
-    if (
-        ticket.handler_key
-        and ticket.handler_key.startswith("agent:")
-        and ticket.handler_key != new_key
-    ):
-        old = session.get(SupportAgentToken, ticket.handler_key.removeprefix("agent:"))
+    if old_agent_id and ticket.handler_key != new_key:
+        old = locked_tokens.get(old_agent_id)
         if old is not None and old.access_scope == "selected":
             old.ticket_ids = [identity for identity in old.ticket_ids if identity != ticket.id]
     before = ticket.handler_key

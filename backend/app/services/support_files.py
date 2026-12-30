@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from PIL import Image, UnidentifiedImageError
 from pypdf import PdfReader
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -327,35 +327,79 @@ def cleanup_expired(session: Session, settings: Settings) -> dict[str, int]:
     for row in rows:
         for key in [row.storage_key, row.preview_key]:
             if key:
-                storage_path(settings, key).unlink(missing_ok=True)
-                removed += 1
+                try:
+                    storage_path(settings, key).unlink(missing_ok=True)
+                    removed += 1
+                except OSError:
+                    continue
+    # Prune expired, unconsumed upload sessions that no longer hold active attachments.
+    active_session_ids = select(SupportAttachment.upload_session_id).where(
+        SupportAttachment.deleted_at.is_(None)
+    )
+    session_res = session.execute(
+        delete(SupportUploadSession).where(
+            SupportUploadSession.expires_at < now,
+            SupportUploadSession.result_ticket_id.is_(None),
+            SupportUploadSession.result_entry_id.is_(None),
+            ~SupportUploadSession.id.in_(active_session_ids),
+        )
+    )
+    expired_sessions = int(getattr(session_res, "rowcount", 0) or 0)
+    session.commit()
     # A failed outer transaction can leave an unreferenced file. Only our UUID
     # layout and files older than the staging lifetime are eligible for cleanup.
-    known = set(
-        session.scalars(
-            select(SupportAttachment.storage_key).where(SupportAttachment.deleted_at.is_(None))
-        )
-    )
-    known.update(
-        value
-        for value in session.scalars(
-            select(SupportAttachment.preview_key).where(SupportAttachment.deleted_at.is_(None))
-        )
-        if value
-    )
-    cutoff = now - timedelta(hours=settings.support_staged_upload_hours)
+    # Check DB references in bounded batches instead of loading the entire table.
+    cutoff_ts = (now - timedelta(hours=settings.support_staged_upload_hours)).timestamp()
     root = Path(settings.support_upload_dir).resolve()
-    for directory in ["files", "previews"]:
-        for path in (root / directory).glob("*"):
-            key = f"{directory}/{path.name}"
+    candidates: list[str] = []
+    for directory in ("files", "previews"):
+        dir_path = root / directory
+        if not dir_path.is_dir():
+            continue
+        try:
+            entries = list(dir_path.iterdir())
+        except OSError:
+            continue
+        for path in entries:
+            if len(candidates) >= 800:
+                break
+            if not re.fullmatch(r"[0-9a-f]{32}\.[a-z]+(?:\.upload)?", path.name):
+                continue
+            try:
+                if path.is_file() and path.stat().st_mtime < cutoff_ts:
+                    candidates.append(f"{directory}/{path.name}")
+            except OSError:
+                continue
+    for idx in range(0, len(candidates), 200):
+        if removed >= 400:
+            break
+        batch = candidates[idx : idx + 200]
+        known: set[str] = set()
+        for skey, pkey in session.execute(
+            select(SupportAttachment.storage_key, SupportAttachment.preview_key).where(
+                SupportAttachment.deleted_at.is_(None),
+                or_(
+                    SupportAttachment.storage_key.in_(batch),
+                    SupportAttachment.preview_key.in_(batch),
+                ),
+            )
+        ):
+            if skey:
+                known.add(skey)
+            if pkey:
+                known.add(pkey)
+        for key in batch:
             if removed >= 400:
                 break
-            if (
-                key not in known
-                and re.fullmatch(r"[0-9a-f]{32}\.[a-z]+(?:\.upload)?", path.name)
-                and path.is_file()
-                and path.stat().st_mtime < cutoff.timestamp()
-            ):
+            if key in known:
+                continue
+            try:
                 storage_path(settings, key).unlink(missing_ok=True)
                 removed += 1
-    return {"expired_rows": len(rows), "removed_files": removed}
+            except OSError:
+                continue
+    return {
+        "expired_rows": len(rows),
+        "expired_sessions": expired_sessions,
+        "removed_files": removed,
+    }
